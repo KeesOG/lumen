@@ -293,6 +293,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("lastlog") => return lastlog(args.get(1).map(String::as_str)),
+        Some("flip") if args.len() == 3 => return flip(&args[1], &args[2]),
         Some("buffers") => return buffers(),
         Some("wakeups") => return wakeups(),
         Some("aidl") if args.len() > 1 => {
@@ -554,6 +555,26 @@ fn pin_cost() -> Result<(), Box<dyn std::error::Error>> {
     let wrong = pinkey::unwrap(b"246811", &blob, &chip);
     println!("round trip: {}  wrong PIN: {:?}", opened == key, wrong.err().map(|e| e.to_string()));
     Ok(())
+}
+
+/// Dev: flips one bit of the byte at `offset` of `path` (a block device or file), written through. For proving
+/// on a phone that what checks storage (dm-verity, set-up mode) notices a change: never for anything else.
+fn flip(path: &str, offset: &str) {
+    use std::os::unix::fs::FileExt;
+    let r = (|| -> std::io::Result<(u8, u8)> {
+        let at: u64 = offset.parse().map_err(|_| std::io::Error::other("offset: a number of bytes"))?;
+        let f = fs::OpenOptions::new().read(true).write(true).open(path)?;
+        let mut b = [0u8; 1];
+        f.read_exact_at(&mut b, at)?;
+        let new = [b[0] ^ 1];
+        f.write_all_at(&new, at)?;
+        f.sync_all()?;
+        Ok((b[0], new[0]))
+    })();
+    match r {
+        Ok((old, new)) => println!("flip: {path} byte {offset}: {old:#04x} -> {new:#04x}"),
+        Err(e) => println!("flip: {path}: {e}"),
+    }
 }
 
 /// The boot before this one, as the kernel kept it (pstore: on phones whose kernel and bootloader set a ramoops

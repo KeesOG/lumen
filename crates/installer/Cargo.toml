@@ -11,10 +11,12 @@ name = "lumen-install"
 path = "src/main.rs"
 
 [dependencies]
+avb = { path = "../avb" }
 bootimg = { path = "../bootimg" }
 fastboot = { path = "../fastboot" }
 imgsig = { path = "../imgsig" }
 lumlink = { path = "../lumlink" }
+lumproto = { path = "../lumproto" }
 usbhost = { path = "../usbhost" }
 
 [lints]

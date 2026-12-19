@@ -20,6 +20,20 @@ lumen-install: Lumen on a phone, through the phone's own bootloader
               --vendor-boot FILE  the phone's vendor_boot image, when it has one
               --limit SECONDS     how long Lumen runs before the phone restarts into its own system
                                   (default 300, at least 30, at most 3600)
+  install   write Lumen to the phone's start-up partition (`init_boot` where the phone has one, else `boot`),
+            only on models Lumen is proven on. The phone's own image is kept on this computer first, as the
+            way back. Installing erases the phone's data: Lumen cannot read another system's data and makes
+            the data partition new when you choose a PIN.
+              --boot FILE         the phone's own image of that partition (maker's factory download or backup)
+              --ramdisk FILE, --key FILE, --vendor-boot FILE   as for `try`
+              --vbmeta FILE       a `vbmeta*` image of the phone's factory download (may be given more than
+                                  once): Lumen then checks the maker's partitions block by block
+              --programs FILE     Lumen's programs image, sent once the phone waits for it (as `programs`)
+              --keep DIR          where the phone's own image is kept (default: your data folder)
+              --erase-my-data     do not ask before writing
+  restore   write the phone's own image back, from where `install` kept it
+              --image FILE        another copy of the phone's own image
+              --keep DIR          where `install` kept it
   programs  send Lumen's programs to a phone that started Lumen and waits in set-up mode (its start-up light
             stays on): the phone keeps them only if they are the ones its signed start-up names
               --image FILE        Lumen's programs image (`lumen-system.img`)
@@ -29,8 +43,8 @@ lumen-install: Lumen on a phone, through the phone's own bootloader
 Put the phone in fastboot mode first (on most phones: power off, then hold Volume Down + Power; some use
 Volume Up) and connect it with a data cable.
 
-Not built yet: install (writing the start-up image itself), restore. No release has been made yet, so there is no project key built in: `try`
-takes the key of your own build (`cargo xtask image` writes the ramdisk, its signature and the key).
+No release has been made yet, so there is no project key built in: `try` and `install`
+take the key of your own build (`cargo xtask image` writes the ramdisk, its signature and the key).
 See docs/INSTALL.md.";
 
 /// The interface class every fastboot bootloader shows on USB.
@@ -79,6 +93,9 @@ struct Facts {
     sizes: Vec<(String, u64)>,
     /// The bootloader's own name for its kind (`is-userspace: yes` is the recovery's fastboot, not the bootloader).
     userspace: bool,
+    /// For the folder the phone's own image is kept in; stays on this computer.
+    serial: String,
+    max_download: Option<u64>,
 }
 
 fn yes(value: &str) -> Option<bool> {
@@ -110,6 +127,43 @@ fn facts(vars: &[(String, String)]) -> Facts {
     }
     f.sizes.sort();
     f
+}
+
+/// Whether `install` would write to this phone, and why or why not: said by `check`, and by `install` before
+/// it does anything. Each reason is one the person can act on.
+fn verdict(f: &Facts) -> (bool, String) {
+    let no = |why: &str| (false, format!("Can Lumen be installed on this phone?  No: {why}"));
+    if f.unlocked == Some(false) {
+        return no("its bootloader is locked. Unlocking is your own step, in the phone's developer settings and \
+                   its bootloader; it erases the phone.");
+    }
+    if f.userspace {
+        return no("this is the recovery's fastboot. Restart the phone into its bootloader and ask again.");
+    }
+    match known::find(&f.product) {
+        None => no("not yet. Lumen has no record of this model, so nothing is written to it. You can help \
+                    without risk: add its firmware to the firmware check (docs/INSTALL.md)."),
+        Some(m) if m.support != known::Support::Proven => no(&format!(
+            "not yet. Lumen has not been tested on a {} ({}): its firmware passes Lumen's firmware check, but no \
+             phone of this model has run Lumen, so nothing is written to it. `try` starts Lumen once without \
+             writing anything, where the bootloader allows it.",
+            m.name, m.id
+        )),
+        Some(m) => match target(f) {
+            Err(e) => no(&e),
+            Ok((partition, size)) => (
+                true,
+                format!(
+                    "Can Lumen be installed on this phone?  Yes: Lumen runs on the {} ({}) as the installed \
+                     system. It goes to `{partition}` ({} MiB); the phone's own image is kept for the way back; \
+                     the phone's data is erased.",
+                    m.name,
+                    m.id,
+                    size >> 20
+                ),
+            ),
+        },
+    }
 }
 
 fn report(f: &Facts) -> String {
@@ -159,6 +213,8 @@ fn report(f: &Facts) -> String {
         ),
         None => {}
     }
+    line(String::new());
+    line(verdict(f).1);
     line("Nothing was written to the phone.".into());
     out
 }
@@ -204,17 +260,24 @@ fn try_args(args: &[String]) -> Result<Try, String> {
     Ok(t)
 }
 
+/// Lumen's ramdisk, only when it carries the signature of `key` (D102: never an unsigned one).
+fn signed_ramdisk(ramdisk: &str, key: &str) -> Result<(Vec<u8>, imgsig::Public), String> {
+    let text = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
+    let public = imgsig::Public::parse(&text(key)?).map_err(|e| format!("{key}: {e}"))?;
+    let bytes = std::fs::read(ramdisk).map_err(|e| format!("{ramdisk}: {e}"))?;
+    let sig =
+        text(&format!("{ramdisk}.sig")).map_err(|e| format!("{e}\nA ramdisk without its signature is refused."))?;
+    public
+        .verify_for(imgsig::RAMDISK_CONTEXT, &bytes, &sig)
+        .map_err(|e| format!("{ramdisk}: {e}: refused, this is not the ramdisk that key signed"))?;
+    Ok((bytes, public))
+}
+
 /// The image `try` starts: the phone's own kernel with Lumen's ramdisk in try mode. Everything is checked on the
 /// PC before the phone is asked anything: the ramdisk's signature first (D102: never an unsigned one).
 fn try_image(t: &Try) -> Result<(Vec<u8>, String), String> {
     let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
-    let text = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
-    let key = imgsig::Public::parse(&text(&t.key)?).map_err(|e| format!("{}: {e}", t.key))?;
-    let ramdisk = read(&t.ramdisk)?;
-    let sig =
-        text(&format!("{}.sig", t.ramdisk)).map_err(|e| format!("{e}\nA ramdisk without its signature is refused."))?;
-    key.verify_for(imgsig::RAMDISK_CONTEXT, &ramdisk, &sig)
-        .map_err(|e| format!("{}: {e}: refused, this is not the ramdisk that key signed", t.ramdisk))?;
+    let (ramdisk, key) = signed_ramdisk(&t.ramdisk, &t.key)?;
     let boot = read(&t.boot)?;
     let vendor_boot = t.vendor_boot.as_deref().map(read).transpose()?;
     let vendor_ramdisk = vendor_boot.as_deref().map(bootimg::phone::vendor_ramdisk).transpose()?;
@@ -304,11 +367,15 @@ fn programs(args: &[String]) -> Result<(), String> {
         [flag, file] if flag == "--image" => file,
         _ => return Err("programs --image FILE".into()),
     };
-    let file = std::fs::File::open(image).map_err(|e| format!("{image}: {e}"))?;
-    let size = file.metadata().map_err(|e| format!("{image}: {e}"))?.len();
-    let mut phone = lumlink::open(None).map_err(|e| {
+    let phone = lumlink::open(None).map_err(|e| {
         format!("{e}\nThe phone must have started Lumen and be waiting in set-up mode, connected with a data cable.")
     })?;
+    send_programs(phone, image)
+}
+
+fn send_programs(mut phone: lumlink::Conn, image: &str) -> Result<(), String> {
+    let file = std::fs::File::open(image).map_err(|e| format!("{image}: {e}"))?;
+    let size = file.metadata().map_err(|e| format!("{image}: {e}"))?.len();
     println!("Sending Lumen's programs ({} KiB); the phone checks them.", size >> 10);
     let mut said = Vec::new();
     let status = lumlink::try_call(&mut phone, &["system-image"], Some(Box::new(file)), &mut io::sink(), &mut said)?;
@@ -321,26 +388,306 @@ fn programs(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The bootloader's facts, with the sizes of the start-up partitions asked one by one where `getvar all` did not
+/// tell them.
+fn read_facts(phone: &mut Client<Usb>) -> Facts {
+    let mut vars = phone.getvar_all().unwrap_or_default();
+    for n in ["product", "unlocked", "secure", "current-slot", "is-userspace", "serialno", "max-download-size"] {
+        if !vars.iter().any(|(k, _)| k == n)
+            && let Some(v) = phone.getvar(n).ok().filter(|v| !v.is_empty())
+        {
+            vars.push((n.to_string(), v));
+        }
+    }
+    let slot = facts(&vars).slot;
+    for base in ["init_boot", "boot"] {
+        for name in slot.iter().map(|s| format!("{base}_{s}")).chain([base.to_string()]) {
+            let var = format!("partition-size:{name}");
+            if !vars.iter().any(|(k, _)| *k == var)
+                && let Some(v) = phone.getvar(&var).ok().filter(|v| fastboot::number(v).is_some_and(|n| n > 0))
+            {
+                vars.push((var, v));
+            }
+        }
+    }
+    let mut f = facts(&vars);
+    f.serial = vars.iter().find(|(k, _)| k == "serialno").map(|(_, v)| v.clone()).unwrap_or_default();
+    f.max_download = vars.iter().find(|(k, _)| k == "max-download-size").and_then(|(_, v)| fastboot::number(v));
+    f
+}
+
+/// The partition Lumen's ramdisk lives in on this phone, by the name its bootloader gave it, and its size:
+/// `init_boot` where the phone has one (D101), else `boot`; the booted slot's on a phone with two.
+fn target(f: &Facts) -> Result<(String, u64), String> {
+    for base in ["init_boot", "boot"] {
+        let slotted = f.slot.as_ref().map(|s| format!("{base}_{s}"));
+        let found = slotted
+            .and_then(|n| f.sizes.iter().find(|(name, _)| *name == n))
+            .or_else(|| f.sizes.iter().find(|(name, _)| name == base));
+        if let Some((name, size)) = found {
+            return Ok((name.clone(), *size));
+        }
+    }
+    Err("this bootloader does not tell the size of `boot` or `init_boot`: an image cannot be fitted safely".into())
+}
+
+/// Where the phone's own image is kept: `--keep`, or a folder per phone under the user's data folder.
+fn keep_dir(given: Option<&str>, f: &Facts) -> std::path::PathBuf {
+    if let Some(dir) = given {
+        return dir.into();
+    }
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+    let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();
+    let mut name = clean(&f.product);
+    if !clean(&f.serial).is_empty() {
+        name = format!("{name}-{}", clean(&f.serial));
+    }
+    base.join("lumen-install").join(if name.is_empty() { "phone".to_string() } else { name })
+}
+
+/// What stops a write before anything is sent: a locked bootloader, the recovery's fastboot.
+fn writable(f: &Facts) -> Result<(), String> {
+    if f.unlocked == Some(false) {
+        return Err("the bootloader is locked: it writes and starts only its maker's system. Nothing was sent.".into());
+    }
+    if f.userspace {
+        return Err("this is the recovery's fastboot: restart into the bootloader first. Nothing was sent.".into());
+    }
+    Ok(())
+}
+
+/// Sends `image` and has the bootloader write it to `partition`.
+fn write(phone: &mut Client<Usb>, f: &Facts, partition: &str, image: &[u8]) -> Result<(), String> {
+    if let Some(most) = f.max_download.filter(|m| (image.len() as u64) > *m) {
+        return Err(format!(
+            "the image is {} KiB, this bootloader takes {} KiB at most. Nothing was written.",
+            image.len() / 1024,
+            most / 1024
+        ));
+    }
+    phone.download(image).map_err(|e| format!("sending the image: {e}. Nothing was written to the phone."))?;
+    phone.flash(partition).map_err(|e| {
+        format!("the bootloader did not confirm writing `{partition}` ({e}): do not restart the phone, run the command again")
+    })?;
+    Ok(())
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Install {
+    boot: String,
+    ramdisk: String,
+    key: String,
+    vendor_boot: Option<String>,
+    vbmeta: Vec<String>,
+    programs: Option<String>,
+    keep: Option<String>,
+    image: Option<String>,
+    erase: bool,
+}
+
+fn install_args(args: &[String], restore: bool) -> Result<Install, String> {
+    let mut i = Install::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match (a.as_str(), restore) {
+            ("--keep", _) => i.keep = Some(value()?),
+            ("--image", true) => i.image = Some(value()?),
+            ("--boot", false) => i.boot = value()?,
+            ("--ramdisk", false) => i.ramdisk = value()?,
+            ("--key", false) => i.key = value()?,
+            ("--vendor-boot", false) => i.vendor_boot = Some(value()?),
+            ("--vbmeta", false) => i.vbmeta.push(value()?),
+            ("--programs", false) => i.programs = Some(value()?),
+            ("--erase-my-data", false) => i.erase = true,
+            (other, _) => return Err(format!("unknown option {other:?} (see `lumen-install help`)")),
+        }
+    }
+    if !restore {
+        for (name, v) in [("--boot", &i.boot), ("--ramdisk", &i.ramdisk), ("--key", &i.key)] {
+            if v.is_empty() {
+                return Err(format!("install needs {name} (see `lumen-install help`)"));
+            }
+        }
+    }
+    Ok(i)
+}
+
+/// The dm-verity lines of the maker's vbmeta images (D104): plain values, judged by the phone.
+fn pin_lines(files: &[String]) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for p in files {
+        let bytes = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+        let v = avb::parse(&bytes).map_err(|e| format!("{p}: not a vbmeta image: {e}"))?;
+        lines.extend(v.hashtrees.iter().map(avb::Hashtree::pin_line));
+    }
+    Ok(lines)
+}
+
+/// How long `install` waits for the phone to come up in set-up mode before it leaves the programs to
+/// `lumen-install programs`.
+const SETUP_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+fn install(args: &[String]) -> Result<(), String> {
+    let i = install_args(args, false)?;
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
+    // Everything that can be checked on the PC comes before the phone is asked anything.
+    let (ramdisk, key) = signed_ramdisk(&i.ramdisk, &i.key)?;
+    let boot = read(&i.boot)?;
+    let vendor_boot = i.vendor_boot.as_deref().map(read).transpose()?;
+    let vendor_ramdisk = vendor_boot.as_deref().map(bootimg::phone::vendor_ramdisk).transpose()?;
+    let pins = pin_lines(&i.vbmeta)?;
+    if let Some(p) = &i.programs {
+        std::fs::metadata(p).map_err(|e| format!("{p}: {e}"))?;
+    }
+    let mut phone = connect()?;
+    let f = read_facts(&mut phone);
+    // The answer first, before anything else is said or done.
+    let (can, why) = verdict(&f);
+    if !can {
+        return Err(format!("{why}\nNothing was sent to the phone."));
+    }
+    println!("{why}\n");
+    writable(&f)?;
+    let model = known::find(&f.product)
+        .filter(|m| m.support == known::Support::Proven)
+        .ok_or("this model is not marked proven. Nothing was sent.")?;
+    let (partition, room) = target(&f)?;
+    let room = usize::try_from(room).map_err(|_| "partition size".to_string())?;
+    let stock =
+        bootimg::phone::Stock { image: &boot, vendor_ramdisk, room: Some(room), skips_ramdisk: model.skips_ramdisk };
+    let archive = if pins.is_empty() { ramdisk } else { bootimg::phone::phone_archive(&ramdisk, &pins) };
+    let built = bootimg::phone::image(&stock, &archive).map_err(|e| format!("{}: {e}", i.boot))?;
+    // The way back first: the phone's own image, kept before anything is written. An earlier copy is the
+    // original and stays.
+    let dir = keep_dir(i.keep.as_deref(), &f);
+    let kept = dir.join(format!("{partition}.img"));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    match std::fs::read(&kept) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::write(&kept, &boot).map_err(|e| format!("{}: {e}", kept.display()))?;
+            if std::fs::read(&kept).ok().as_deref() != Some(boot.as_slice()) {
+                return Err(format!("{}: the copy does not read back. Nothing was sent.", kept.display()));
+            }
+        }
+        Err(e) => return Err(format!("{}: {e}. Nothing was sent.", kept.display())),
+    }
+    println!(
+        "Phone: {} ({}). Lumen's ramdisk is signed by key {} (ml-dsa-87 + ed25519).\n\
+         Image: {} KiB for `{partition}` ({} KiB), from {} (header v{}), ramdisk as {:?}; {} dm-verity values \
+         of the maker's partitions.\n\
+         The phone's own image is kept in {} (`lumen-install restore` writes it back).\n\n\
+         Installing erases this phone's data: Lumen cannot read another system's data and makes the data \
+         partition new when you choose a PIN. (Data of an earlier Lumen on this phone stays.)",
+        model.name,
+        model.id,
+        key.id(),
+        built.bytes.len() / 1024,
+        room / 1024,
+        i.boot,
+        built.header_version,
+        built.packing,
+        pins.len(),
+        kept.display()
+    );
+    if !i.erase {
+        println!("Type `erase` and Enter to write, anything else to stop:");
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+        if line.trim() != "erase" {
+            return Err("stopped. Nothing was written to the phone.".into());
+        }
+    }
+    write(&mut phone, &f, &partition, &built.bytes)?;
+    println!("Written to `{partition}`. The phone restarts into Lumen.");
+    let _ = phone.reboot();
+    let Some(programs) = &i.programs else {
+        println!(
+            "If Lumen's start-up light stays on, it waits for its programs: `lumen-install programs --image FILE`."
+        );
+        return Ok(());
+    };
+    println!("Waiting for the phone to ask for Lumen's programs (up to {} s)…", SETUP_WAIT.as_secs());
+    let start = std::time::Instant::now();
+    let conn = loop {
+        match lumlink::open(None) {
+            Ok(c) => break c,
+            Err(e) if start.elapsed() > SETUP_WAIT => {
+                println!(
+                    "Lumen is written. The phone did not ask for its programs in that time ({e}).\n\
+                     - Lumen's welcome or PIN screen shows: it has them already, nothing more to do.\n\
+                     - Its start-up light stays on: `lumen-install programs --image {programs}`"
+                );
+                return Ok(());
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_secs(2)),
+        }
+    };
+    match send_programs(conn, programs) {
+        // The phone started straight into Lumen: the programs it holds are the ones this ramdisk names.
+        Err(e) if e.contains(lumproto::NOT_IN_SETUP) => {
+            println!("The phone has Lumen's programs already and started with them.");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn restore(args: &[String]) -> Result<(), String> {
+    let i = install_args(args, true)?;
+    let mut phone = connect()?;
+    let f = read_facts(&mut phone);
+    writable(&f)?;
+    let (partition, room) = target(&f)?;
+    let from = match &i.image {
+        Some(p) => std::path::PathBuf::from(p),
+        None => keep_dir(i.keep.as_deref(), &f).join(format!("{partition}.img")),
+    };
+    let image = std::fs::read(&from).map_err(|e| {
+        format!("{}: {e}\nGive the phone's own image of `{partition}` with --image. Nothing was sent.", from.display())
+    })?;
+    if image.len() as u64 > room {
+        return Err(format!(
+            "{}: {} KiB, `{partition}` holds {} KiB: not this phone's image. Nothing was sent.",
+            from.display(),
+            image.len() / 1024,
+            room / 1024
+        ));
+    }
+    // An image of this kind at least: the bootloader would start whatever is written here.
+    let stock = bootimg::phone::Stock { image: &image, vendor_ramdisk: None, room: None, skips_ramdisk: false };
+    if let Err(e) = bootimg::phone::image(&stock, &[]) {
+        return Err(format!("{}: not a boot image ({e}). Nothing was sent.", from.display()));
+    }
+    println!("Writing {} ({} KiB) back to `{partition}`…", from.display(), image.len() / 1024);
+    write(&mut phone, &f, &partition, &image)?;
+    println!(
+        "Written. The phone restarts into its own system. That system cannot read Lumen's data and will ask to \
+         erase the phone."
+    );
+    let _ = phone.reboot();
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("try") => try_it(args.get(1..).unwrap_or_default()),
         Some("check") => {
             let mut phone = connect()?;
-            let vars = match phone.getvar_all() {
-                Ok(vars) if !vars.is_empty() => vars,
-                // A bootloader without `getvar all`: ask for the few values one by one.
-                _ => ["product", "unlocked", "secure", "current-slot", "is-userspace"]
-                    .iter()
-                    .filter_map(|n| Some((n.to_string(), phone.getvar(n).ok().filter(|v| !v.is_empty())?)))
-                    .collect(),
-            };
-            if vars.is_empty() {
+            // `getvar all`, and where a bootloader has none, the few values asked one by one.
+            let f = read_facts(&mut phone);
+            if f == Facts::default() {
                 return Err("the bootloader answers no question about itself".into());
             }
-            print!("{}", report(&facts(&vars)));
+            print!("{}", report(&f));
             Ok(())
         }
         Some("programs") => programs(args.get(1..).unwrap_or_default()),
+        Some("install") => install(args.get(1..).unwrap_or_default()),
+        Some("restore") => restore(args.get(1..).unwrap_or_default()),
         Some("reboot") => {
             connect()?.reboot().map_err(|e| e.to_string())?;
             println!("The phone restarts into its normal system.");
@@ -498,5 +845,105 @@ mod tests {
         let f = facts(&vars(&[("version", "0.5")]));
         assert_eq!(f, Facts::default());
         assert!(report(&f).contains("not told") && report(&f).contains("Unknown model"));
+    }
+
+    fn sized(slot: Option<&str>, sizes: &[(&str, u64)]) -> Facts {
+        Facts {
+            slot: slot.map(str::to_string),
+            sizes: sizes.iter().map(|(n, s)| (n.to_string(), *s)).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_partition_written_is_init_boot_where_the_phone_has_one_in_the_booted_slot() {
+        // One slot, no init_boot: boot.
+        assert_eq!(target(&sized(None, &[("boot", 32 << 20), ("recovery", 32 << 20)])), Ok(("boot".into(), 32 << 20)));
+        // Two slots with init_boot: the booted slot's init_boot, never boot, never the other slot.
+        let two = [("boot_a", 64 << 20), ("boot_b", 64 << 20), ("init_boot_a", 8 << 20), ("init_boot_b", 8 << 20)];
+        assert_eq!(target(&sized(Some("b"), &two)), Ok(("init_boot_b".into(), 8 << 20)));
+        // A bootloader that lists the plain name on a phone with slots: as it names it.
+        assert_eq!(target(&sized(Some("a"), &[("boot", 64 << 20)])), Ok(("boot".into(), 64 << 20)));
+        // The other slot alone is not a place to write, and without a size nothing is fitted.
+        assert!(target(&sized(Some("a"), &[("boot_b", 64 << 20)])).is_err());
+        assert!(target(&sized(None, &[("recovery", 32 << 20)])).is_err());
+    }
+
+    #[test]
+    fn install_needs_its_three_files_and_restore_takes_none_of_them() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let i = install_args(
+            &args(&[
+                "--boot",
+                "b",
+                "--ramdisk",
+                "r",
+                "--key",
+                "k",
+                "--vbmeta",
+                "v1",
+                "--vbmeta",
+                "v2",
+                "--erase-my-data",
+            ]),
+            false,
+        )
+        .unwrap();
+        assert_eq!((i.vbmeta.len(), i.erase, i.programs.is_none()), (2, true, true));
+        assert!(install_args(&args(&["--boot", "b", "--ramdisk", "r"]), false).unwrap_err().contains("--key"));
+        assert!(install_args(&args(&["--image", "x"]), false).is_err());
+        assert_eq!(install_args(&args(&["--image", "x"]), true).unwrap().image.as_deref(), Some("x"));
+        assert!(install_args(&args(&["--boot", "b"]), true).is_err());
+        // Asking is the default: nothing but the option itself skips the question.
+        assert!(!install_args(&args(&["--boot", "b", "--ramdisk", "r", "--key", "k"]), false).unwrap().erase);
+    }
+
+    #[test]
+    fn the_kept_image_has_a_folder_per_phone_made_of_safe_characters_only() {
+        let f = Facts { product: "k62/../v1".into(), serial: "AB 12;rm".into(), ..Default::default() };
+        let dir = keep_dir(None, &f);
+        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("k62v1-AB12rm"));
+        assert_eq!(dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()), Some("lumen-install"));
+        assert_eq!(keep_dir(Some("/x/y"), &f), std::path::PathBuf::from("/x/y"));
+        assert_eq!(keep_dir(None, &Facts::default()).file_name().and_then(|n| n.to_str()), Some("phone"));
+    }
+
+    #[test]
+    fn a_locked_bootloader_or_the_recoverys_fastboot_is_never_written_to() {
+        assert!(writable(&Facts { unlocked: Some(false), ..Default::default() }).is_err());
+        assert!(writable(&Facts { unlocked: Some(true), userspace: true, ..Default::default() }).is_err());
+        assert!(writable(&Facts { unlocked: Some(true), ..Default::default() }).is_ok());
+    }
+
+    #[test]
+    fn the_answer_to_can_it_be_installed_names_the_reason() {
+        let ask = |f: &Facts| verdict(f);
+        // Locked, or the recovery's fastboot: no, whatever the model.
+        let (can, why) = ask(&Facts { unlocked: Some(false), ..Default::default() });
+        assert!(!can && why.contains("locked"), "{why}");
+        let (can, why) = ask(&Facts { unlocked: Some(true), userspace: true, ..Default::default() });
+        assert!(!can && why.contains("recovery"), "{why}");
+        // A model Lumen has no record of: not yet, and nothing is written.
+        let (can, why) = ask(&Facts { product: "never-heard-of".into(), unlocked: Some(true), ..Default::default() });
+        assert!(!can && why.contains("no record") && why.contains("not yet"), "{why}");
+        // The model marked proven in `devices/`: yes, when the partition's size is known.
+        let proven = known::PROFILES.iter().find_map(|(_, p)| {
+            let name = p.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "fastboot_product"))?.1;
+            let name = name.split('#').next()?.trim().trim_matches('"').split(',').next()?.trim().to_string();
+            known::find(&name).filter(|m| m.support == known::Support::Proven).map(|_| name)
+        });
+        if let Some(product) = proven {
+            let with = Facts {
+                product: product.clone(),
+                unlocked: Some(true),
+                sizes: vec![("boot".into(), 32 << 20)],
+                ..Default::default()
+            };
+            let (can, why) = ask(&with);
+            assert!(can && why.contains("`boot` (32 MiB)") && why.contains("erased"), "{why}");
+            // The same model with no size told: no.
+            let (can, why) = ask(&Facts { product, unlocked: Some(true), ..Default::default() });
+            assert!(!can && why.contains("size"), "{why}");
+        }
     }
 }

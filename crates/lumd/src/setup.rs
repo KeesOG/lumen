@@ -52,7 +52,7 @@ fn target() -> Result<(String, avb::Hashtree), String> {
     if crate::OPEN && fs::metadata(NODE).is_ok() {
         return Ok((NODE.to_string(), values(&fs::read_to_string(PINS).map_err(|e| format!("{PINS}: {e}"))?)?));
     }
-    Err("this phone is not in set-up mode".into())
+    Err(lumproto::NOT_IN_SETUP.into())
 }
 
 /// Whether an OPEN's payload asks for the one service of set-up mode.
@@ -97,6 +97,7 @@ pub fn receive(
     target: &mut (impl Read + Write + Seek),
     values: &avb::Hashtree,
     chunks: impl Iterator<Item = Chunk>,
+    said: &mut dyn FnMut(u8),
 ) -> Result<u64, String> {
     let io = |e: io::Error| e.to_string();
     let tree_len = values.built_tree_len().ok_or("the pinned values are not of an image Lumen builds")?;
@@ -108,6 +109,7 @@ pub fn receive(
     target.seek(SeekFrom::Start(0)).map_err(io)?;
     let mut got = 0u64;
     let mut ended = false;
+    let mut percent = None;
     for c in chunks {
         match c {
             Chunk::Data(b) => {
@@ -116,6 +118,11 @@ pub fn receive(
                     .filter(|n| *n <= total)
                     .ok_or(format!("more than the image's {total} bytes sent"))?;
                 target.write_all(&b).map_err(io)?;
+                let now = got.checked_mul(100).and_then(|n| n.checked_div(total)).and_then(|p| u8::try_from(p).ok());
+                if now != percent {
+                    percent = now;
+                    said(now.unwrap_or(0).min(lumproto::setup_said::FULL));
+                }
             }
             Chunk::End => {
                 ended = true;
@@ -131,6 +138,7 @@ pub fn receive(
         return Err(format!("{got} bytes sent, the image is {total}"));
     }
     target.flush().map_err(io)?;
+    said(lumproto::setup_said::CHECKING);
     // Read back what the storage holds now; sizes are the signed values', checked against the partition above.
     let len = |n: u64| usize::try_from(n).map_err(|_| "image larger than memory".to_string());
     let mut data = vec![0u8; len(values.image_size)?];
@@ -164,9 +172,16 @@ pub fn serve(service: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
         Kind::Kill => Some(Chunk::Cancelled),
         _ => None,
     });
+    // Init's set-up screen shows how far this is; init holds the pipe open, so this never waits.
+    let mut pipe = fs::OpenOptions::new().write(true).open(DONE).ok();
+    let mut said = |b: u8| {
+        if let Some(p) = pipe.as_mut() {
+            let _ = p.write_all(&[b]);
+        }
+    };
     let r = fs::OpenOptions::new().read(true).write(true).open(&node).map_err(|e| format!("{node}: {e}")).and_then(
         |mut f| {
-            let n = receive(&mut f, &values, chunks)?;
+            let n = receive(&mut f, &values, chunks, &mut said)?;
             f.sync_all().map_err(|e| e.to_string())?;
             Ok(n)
         },
@@ -176,12 +191,13 @@ pub fn serve(service: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
             crate::log(&format!("set-up: programs image written and proven ({n} bytes); handing over to init"));
             exit(out, id, 0, &format!("{n} bytes written and proven against the signed root; Lumen starts now"));
             // Init waits on this pipe to open the partition (through dm-verity: it takes no one's word).
-            let _ = fs::OpenOptions::new().write(true).open(DONE).and_then(|mut f| f.write_all(b"1"));
+            said(lumproto::setup_said::DONE);
             if active() {
                 std::process::exit(0); // the set-up bridge has nothing more to do
             }
         }
         Err(e) => {
+            said(lumproto::setup_said::REFUSED);
             crate::log(&format!("set-up: image refused: {e}"));
             exit(out, id, 1, &format!("refused: {e}"));
         }
@@ -212,7 +228,11 @@ mod tests {
     fn the_named_image_is_written_and_proven() {
         let (img, values) = image(300);
         let mut p = partition(img.len() + 8192);
-        assert_eq!(receive(&mut p, &values, chunks(&img, 1000)), Ok(img.len() as u64));
+        let mut said = Vec::new();
+        assert_eq!(receive(&mut p, &values, chunks(&img, 1000), &mut |b| said.push(b)), Ok(img.len() as u64));
+        // The screen hears every percent once, in order, then that the check began.
+        assert_eq!(said.last(), Some(&lumproto::setup_said::CHECKING));
+        assert!(said.windows(2).all(|w| w[0] < w[1]) && said.contains(&100) && said.len() > 50, "{said:?}");
         assert_eq!(&p.get_ref()[..img.len()], &img[..]);
         // The pin line as the ramdisk carries it reads back to values this module accepts.
         assert_eq!(super::values(&format!("# c\nvendor 1 2 3\n{}\n", values.pin_line())).unwrap().root, values.root);
@@ -224,7 +244,7 @@ mod tests {
         let (img, values) = image(300);
         let room = img.len() + 8192;
         let refused = |sent: Vec<Chunk>, why: &str| {
-            let e = receive(&mut partition(room), &values, sent.into_iter()).unwrap_err();
+            let e = receive(&mut partition(room), &values, sent.into_iter(), &mut |_| {}).unwrap_err();
             assert!(e.contains(why), "{e}");
         };
         let all = |img: &[u8]| chunks(img, 4096).collect::<Vec<_>>();
@@ -248,12 +268,12 @@ mod tests {
         refused(vec![Chunk::End], "0 bytes sent");
         // A partition smaller than the image: nothing is written.
         let mut small = partition(img.len() - 1);
-        assert!(receive(&mut small, &values, chunks(&img, 4096)).unwrap_err().contains("the partition"));
+        assert!(receive(&mut small, &values, chunks(&img, 4096), &mut |_| {}).unwrap_err().contains("the partition"));
         assert!(small.get_ref().iter().all(|b| *b == 0xEE));
         // Sending more than the image never writes past the image's length.
         let mut p = partition(room);
         let flood = (0..2000).map(|_| Chunk::Data(vec![1; 4096]));
-        assert!(receive(&mut p, &values, flood).is_err());
+        assert!(receive(&mut p, &values, flood, &mut |_| {}).is_err());
         assert!(p.get_ref()[img.len()..].iter().all(|b| *b == 0xEE));
     }
 }

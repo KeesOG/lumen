@@ -79,9 +79,10 @@ Rules the tools keep on every phone:
 
 ## 6. The installer for everyone (D102)
 
-A dedicated program, `lumen-install`, is the way onto any phone. Three steps are built (`check`, `try`, and
-`programs`: it sends Lumen's programs to a phone that started Lumen and waits in set-up mode; the phone keeps
-them only if they are the ones its signed start-up names. Proven on the reference phone only). `check` only reads; try
+A dedicated program, `lumen-install`, is the way onto any phone. All its steps are built: `check`, `try`,
+`install`, `restore`, and `programs` (it sends Lumen's programs to a phone that started Lumen and waits in
+set-up mode; the phone keeps them only if they are the ones its signed start-up names). `install`, `restore`
+and `programs` are proven on the reference phone only. `check` only reads; try
 it on any phone with a bootloader in fastboot mode, it cannot change anything:
 
 ```
@@ -113,14 +114,23 @@ What is proven and what is not:
   helpers in try mode as always, with their data partitions read-only.
 - No release exists yet, so no project key is built in: `try` takes the key of your own build.
 
+The whole install is one command (the phone in fastboot mode):
+
+```
+cargo xtask image --limit 0 --base boot --phone-values --split   # your own build: ramdisk, signature, programs
+cargo run -p installer -- install --boot <the phone's boot.img> \
+    --ramdisk .private/boot/lumen-ramdisk.cpio --key .private/keys/image.pub \
+    --vbmeta <vbmeta.img> --programs .private/boot/lumen-system.img
+```
+
 The steps:
 
 | Step | What happens | Written to the phone |
 |---|---|---|
 | `lumen-install check` (built) | Finds the phone in fastboot mode, reads its model, lock state, slot and partition sizes, and says what is known about that model | Nothing |
 | `lumen-install try` (built; from memory not proven on a real phone) | Asks the bootloader to start Lumen once from memory in try mode, with a time limit that returns to your old system | Nothing |
-| `lumen-install install` (not built) | Only on models marked proven: keeps the original boot image, writes Lumen's, tells you first that user data is erased | `boot` or `init_boot` |
-| `lumen-install restore` (not built) | Puts the original boot image back | `boot` or `init_boot` |
+| `lumen-install install` (built; reference phone only) | Only on models marked proven: checks the ramdisk's signature, keeps the phone's own image on your computer, tells you that the phone's data is erased and asks, writes Lumen's image, then sends Lumen's programs when the phone asks for them | `boot` or `init_boot`; the phone itself then writes its programs partition |
+| `lumen-install restore` (built; proven only by writing an earlier Lumen image back, not the maker's) | Puts the phone's own image back from where `install` kept it | `boot` or `init_boot` |
 
 A release is the installer plus one signed file that is the same for every phone. The installer builds your
 phone's image on your computer from the phone's own boot image, which you take from the maker's factory

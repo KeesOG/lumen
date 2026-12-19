@@ -211,7 +211,8 @@ fn main() {
             }
             Early::Charging(screen) => {
                 // The vendor's drivers come first: the charger, the fuel gauge and its driver half live there.
-                let stored = storage_and_modules();
+                // The screen is the charging screen's: set-up, if it comes to that, has none.
+                let stored = storage_and_modules(&mut None);
                 vendor::storage_ready();
                 let v = if stored { vendor_and_services(None) } else { None };
                 tell(Work::Charging(v));
@@ -452,16 +453,17 @@ fn reap_forever() -> ! {
 /// The worker's sequence: logical partitions, the vendor's setup, device permissions; then the vendor's services
 /// for the loop (None when a step failed: no service managers then, as before D39).
 fn boot_storage_and_vendor(splash: splash::Splash) -> Option<(vendorrc::Scripts, vendorrc::Names)> {
-    if !storage_and_modules() {
+    let mut splash = Some(splash);
+    if !storage_and_modules(&mut splash) {
         return None;
     }
-    let splash = pin_and_data(Some(splash));
+    let splash = pin_and_data(splash);
     // The light breathes on while the system starts (D75), until the vendor's display service takes the screen.
     vendor_and_services(splash.or_else(|| Some(splash::start(false))))
 }
 
 /// Logical partitions and Lumen's own modules; false when storage failed (nothing of the vendor can start).
-fn storage_and_modules() -> bool {
+fn storage_and_modules(splash: &mut Option<splash::Splash>) -> bool {
     // The vendor's modules in the ramdisk first (GKI phones): the storage driver is one of them.
     let (lines, vendor_modules) = kmods::first_stage();
     for l in lines {
@@ -488,7 +490,7 @@ fn storage_and_modules() -> bool {
             }
             // An image whose programs live on their own partition, and that partition is not (yet) the one the
             // signed ramdisk names: set-up mode (D105), until it is.
-            setup::until_programs();
+            setup::until_programs(splash);
             // The vendor's policy is read beside the rest (D82): it is needed when the vendor's services start.
             hal::read_policy_early();
         }

@@ -20,6 +20,8 @@ pub struct Model {
     /// doing it or not doing it. A bootloader's own answer cannot be trusted for this: some accept and then start
     /// the installed system.
     pub boots_from_memory: Option<bool>,
+    /// This model's bootloader tells the kernel to skip the ramdisk (`bootimg::phone::Stock::skips_ramdisk`).
+    pub skips_ramdisk: bool,
 }
 
 /// The value of `key = "value"` under `[section]` in a profile.
@@ -56,7 +58,8 @@ pub fn find_in(profiles: &[(&str, &str)], product: &str) -> Option<Model> {
             _ => None,
         };
         let name = value(profile, "device", "name").unwrap_or(id).to_string();
-        Some(Model { id: id.to_string(), name, support, boots_from_memory })
+        let skips_ramdisk = value(profile, "boot", "skip_initramfs") == Some("true");
+        Some(Model { id: id.to_string(), name, support, boots_from_memory, skips_ramdisk })
     })
 }
 

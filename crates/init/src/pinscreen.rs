@@ -226,9 +226,9 @@ pub fn duration(secs: f64) -> String {
 pub struct Layout {
     /// Pixels per layout unit.
     pub u: f32,
-    w: f32,
+    pub(crate) w: f32,
     /// Centre of the top keypad row.
-    pad_top: f32,
+    pub(crate) pad_top: f32,
 }
 
 const COL: f32 = 96.0;

@@ -932,10 +932,12 @@ dependencies = [
 name = "installer"
 version = "0.1.0"
 dependencies = [
+ "avb",
  "bootimg",
  "fastboot",
  "imgsig",
  "lumlink",
+ "lumproto",
  "usbhost",
 ]
 

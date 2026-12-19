@@ -17,6 +17,21 @@ pub const MAX_PAYLOAD: usize = 1 << 20;
 pub const CHUNK: usize = 16 * 1024;
 /// USB interface class/subclass/protocol that marks a Lumen bridge (vendor class, 'L', v1).
 pub const USB_CLASS: (u8, u8, u8) = (0xff, 0x4c, 0x01);
+/// What the set-up receiver tells init's set-up screen (D105), one byte each over a pipe on the phone. Init shows
+/// it and believes none of it: what is mounted is decided by dm-verity alone.
+pub mod setup_said {
+    /// 0..=100: that many percent of the image arrived.
+    pub const FULL: u8 = 100;
+    /// Everything arrived; what the storage holds is being read back and checked.
+    pub const CHECKING: u8 = 101;
+    /// It was not the image this phone's signed start-up names.
+    pub const REFUSED: u8 = 102;
+    /// Written and proven: init may open the partition now.
+    pub const DONE: u8 = 103;
+}
+
+/// What a phone answers to the set-up service (D105) when it is not waiting for Lumen's programs: it has them.
+pub const NOT_IN_SETUP: &str = "this phone is not in set-up mode";
 const MAGIC: [u8; 2] = *b"LM";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
