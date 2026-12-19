@@ -935,6 +935,7 @@ dependencies = [
  "bootimg",
  "fastboot",
  "imgsig",
+ "lumlink",
  "usbhost",
 ]
 

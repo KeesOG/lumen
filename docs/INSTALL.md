@@ -79,7 +79,9 @@ Rules the tools keep on every phone:
 
 ## 6. The installer for everyone (D102)
 
-A dedicated program, `lumen-install`, is the way onto any phone. Two steps are built. `check` only reads; try
+A dedicated program, `lumen-install`, is the way onto any phone. Three steps are built (`check`, `try`, and
+`programs`: it sends Lumen's programs to a phone that started Lumen and waits in set-up mode; the phone keeps
+them only if they are the ones its signed start-up names. Proven on the reference phone only). `check` only reads; try
 it on any phone with a bootloader in fastboot mode, it cannot change anything:
 
 ```

@@ -20,13 +20,16 @@ lumen-install: Lumen on a phone, through the phone's own bootloader
               --vendor-boot FILE  the phone's vendor_boot image, when it has one
               --limit SECONDS     how long Lumen runs before the phone restarts into its own system
                                   (default 300, at least 30, at most 3600)
+  programs  send Lumen's programs to a phone that started Lumen and waits in set-up mode (its start-up light
+            stays on): the phone keeps them only if they are the ones its signed start-up names
+              --image FILE        Lumen's programs image (`lumen-system.img`)
   reboot    restart the phone into its normal system
   help      this text
 
 Put the phone in fastboot mode first (on most phones: power off, then hold Volume Down + Power; some use
 Volume Up) and connect it with a data cable.
 
-Not built yet: install, restore. No release has been made yet, so there is no project key built in: `try`
+Not built yet: install (writing the start-up image itself), restore. No release has been made yet, so there is no project key built in: `try`
 takes the key of your own build (`cargo xtask image` writes the ramdisk, its signature and the key).
 See docs/INSTALL.md.";
 
@@ -293,6 +296,31 @@ fn try_it(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Set-up mode's other end (D105): the programs image goes to the phone's bridge over USB. The phone decides:
+/// it writes the image, reads it back and keeps it only when its hash tree ends in the root its signed ramdisk
+/// carries. Nothing here is trusted by the phone, so nothing here needs a key.
+fn programs(args: &[String]) -> Result<(), String> {
+    let image = match args {
+        [flag, file] if flag == "--image" => file,
+        _ => return Err("programs --image FILE".into()),
+    };
+    let file = std::fs::File::open(image).map_err(|e| format!("{image}: {e}"))?;
+    let size = file.metadata().map_err(|e| format!("{image}: {e}"))?.len();
+    let mut phone = lumlink::open(None).map_err(|e| {
+        format!("{e}\nThe phone must have started Lumen and be waiting in set-up mode, connected with a data cable.")
+    })?;
+    println!("Sending Lumen's programs ({} KiB); the phone checks them.", size >> 10);
+    let mut said = Vec::new();
+    let status = lumlink::try_call(&mut phone, &["system-image"], Some(Box::new(file)), &mut io::sink(), &mut said)?;
+    let said = String::from_utf8_lossy(&said).replace("lum: ", "");
+    let said = said.trim();
+    if status != 0 {
+        return Err(format!("the phone did not keep the programs: {said}"));
+    }
+    println!("The phone says: {said}");
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("try") => try_it(args.get(1..).unwrap_or_default()),
@@ -312,6 +340,7 @@ fn run(args: &[String]) -> Result<(), String> {
             print!("{}", report(&facts(&vars)));
             Ok(())
         }
+        Some("programs") => programs(args.get(1..).unwrap_or_default()),
         Some("reboot") => {
             connect()?.reboot().map_err(|e| e.to_string())?;
             println!("The phone restarts into its normal system.");

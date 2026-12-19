@@ -238,11 +238,31 @@ fn a_partition_is_added_in_every_slot_on_free_sectors() {
     // Asked again: it is there, nothing to write. A larger one under the same name is refused.
     let again = add_partition(&new, "lumen", 1 << 20).unwrap();
     assert_eq!((again.start, again.sectors, again.writes.len()), (4146, 2048, 0));
-    assert!(add_partition(&new, "lumen", 2 << 20).is_err());
     // A second partition goes behind the last extent in use.
     let b = add_partition(&new, "more", 1 << 20).unwrap();
     assert_eq!(b.start, 8272);
-    no_overlap(&written(&new, &b.writes));
+    let two = written(&new, &b.writes);
+    no_overlap(&two);
+    // The first must hold more now: it moves to a run that fits (its old sectors count as free, but 4146..8192
+    // is too short for 3 MiB), in every slot; nothing else changes.
+    let grown = add_partition(&two, "lumen", 3 << 20).unwrap();
+    assert_eq!((grown.start, grown.sectors, grown.writes.len()), (8272 + 2048, 6144, 4));
+    let three = written(&two, &grown.writes);
+    no_overlap(&three);
+    for slot in 0..2 {
+        let (old, m) = (parse(&two, slot).unwrap(), parse(&three, slot).unwrap());
+        assert_eq!(m.partitions.len(), old.partitions.len());
+        for (n, o) in m.partitions.iter().zip(&old.partitions) {
+            assert_eq!(n.name, o.name);
+            assert_eq!(n == o, o.name != "lumen");
+        }
+        assert_eq!(m.partition("lumen").unwrap().sectors(), 6144);
+    }
+    // Growing where it lies when the room behind it is free: 1.5 MiB fits from 4146 (to 7218, before 8192).
+    let stay = add_partition(&new, "lumen", 3 << 19).unwrap();
+    assert_eq!((stay.start, stay.sectors), (4146, 3072));
+    // A partition in pieces is not this code's to resize.
+    assert!(add_partition(&d, "system", 64 << 20).is_err());
 }
 
 #[test]

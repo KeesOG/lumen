@@ -68,8 +68,12 @@ fn main() {
     }
     #[cfg(feature = "dev")]
     log("open bridge (D42): no authentication");
-    inject::init();
-    events::start();
+    // The set-up receiver of a release image takes one image and nothing else (D105, D90 least privilege): it
+    // makes no input devices and reads none.
+    if OPEN || !setup::active() {
+        inject::init();
+        events::start();
+    }
     let mut workers = Vec::new();
     if let Some(port) = tcp {
         workers.push(thread::spawn(move || serve_tcp(port)));

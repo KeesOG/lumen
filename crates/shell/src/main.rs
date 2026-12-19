@@ -788,6 +788,9 @@ fn args() -> Result<Args, String> {
 }
 
 fn main() {
+    // Said by the development build only: also how `xtask image` tells it from the one that ships (D42, S29).
+    #[cfg(feature = "dev")]
+    eprintln!("shell: development build (takes options)");
     if let Err(e) = args().and_then(run) {
         eprintln!("shell: {e}");
         std::process::exit(1);

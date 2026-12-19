@@ -396,7 +396,7 @@ struct Extra {
 
 /// What a release image must not contain (D42): the open bridge (its dev build logs this line) and the
 /// world-writable program directory.
-const DEV_ONLY: [&str; 2] = ["open bridge (D42)", "/tmp/lumen"];
+const DEV_ONLY: [&str; 3] = ["open bridge (D42)", "/tmp/lumen", "shell: development build"];
 
 /// The ramdisk files (path, bytes) that would make an image a dev image: a program with the open bridge in it, or
 /// one that names the dev program directory.
@@ -670,7 +670,8 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
     files.push(("lumen/bin/wifid".into(), read(build(device, "wifid")?)?));
     // The shell (D83) links the vendor's GPU and composer libraries: /lumen/bin is the vendor linker namespace for
     // Lumen's programs. A test image without it (to run a pushed one): `--conf shell=`.
-    files.push(("lumen/bin/shell".into(), read(build(device, "shell")?)?));
+    // Its build follows the image's (S29): the release shell takes no options.
+    files.push(("lumen/bin/shell".into(), read(build_as(device, "shell", dev)?)?));
     for c in &extra.with {
         files.push((format!("lumen/{c}"), read(build(device, c)?)?));
     }
@@ -1057,5 +1058,8 @@ mod tests {
         assert!(dev_parts(&[f("lumen/lumd", b"lumd: approved computers only")]).is_empty());
         let found = dev_parts(&[f("init", b"..\0/tmp/lumen/\0.."), f("lumen/lumd", b"lumd: open bridge (D42): ..")]);
         assert_eq!(found, ["init names /tmp/lumen", "lumen/lumd names open bridge (D42)"]);
+        // The shell that takes development options (S29) names itself too.
+        let found = dev_parts(&[f("lumen/bin/shell", b"..\0shell: development build (takes options)\0")]);
+        assert_eq!(found, ["lumen/bin/shell names shell: development build"]);
     }
 }

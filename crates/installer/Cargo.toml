@@ -14,6 +14,7 @@ path = "src/main.rs"
 bootimg = { path = "../bootimg" }
 fastboot = { path = "../fastboot" }
 imgsig = { path = "../imgsig" }
+lumlink = { path = "../lumlink" }
 usbhost = { path = "../usbhost" }
 
 [lints]

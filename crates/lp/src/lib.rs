@@ -476,7 +476,10 @@ pub fn add_partition(d: &[u8], name: &str, bytes: u64) -> Result<Added, Error> {
             [Extent { sectors: have, target: Target::Linear { device, start } }] if same && *have >= sectors => {
                 Ok(Added { device: *device, start: *start, sectors: *have, writes: Vec::new() })
             }
-            _ => err(format!("a partition {name} is there already, too small or not the same in every slot")),
+            // Too small for what it must hold now: it gets a larger run (what it held is given up; the caller
+            // is about to write it anew).
+            [Extent { target: Target::Linear { .. }, .. }] if same => resize(&g, &raws, &metas, name, sectors),
+            _ => err(format!("a partition {name} is there already, in pieces or not the same in every slot")),
         };
     }
     if there.iter().any(Option::is_some) {
@@ -502,6 +505,92 @@ pub fn add_partition(d: &[u8], name: &str, bytes: u64) -> Result<Added, Error> {
         let kept = new.partitions.split_last().is_some_and(|(last, rest)| *last == added && rest == old.partitions);
         if !kept || new.block_devices != old.block_devices || new.version != old.version {
             return err("the new table does not read back as the old one plus the new partition");
+        }
+        for at in [*primary, *backup] {
+            writes.push((u64::try_from(at).map_err(|_| Error("offset".into()))?, copy.clone()));
+        }
+    }
+    Ok(Added { device, start, sectors, writes })
+}
+
+/// One slot's raw copy and where its primary and backup lie.
+type Slot<'a> = (Raw<'a>, usize, usize);
+
+/// Gives the one-extent partition `name` a run of `sectors`, in every slot: its extent entry is rewritten,
+/// nothing else. The run is chosen as for a new partition, with this partition's old sectors counted as free.
+fn resize(g: &Geometry, raws: &[Slot], metas: &[Metadata], name: &str, sectors: u64) -> Result<Added, Error> {
+    let without: Vec<Metadata> = metas
+        .iter()
+        .map(|m| Metadata {
+            partitions: m.partitions.iter().filter(|p| p.name != name).cloned().collect(),
+            ..m.clone()
+        })
+        .collect();
+    let (raw0, _, _) = raws.first().ok_or(Error("no metadata slot".into()))?;
+    let (device, start) = free_run(&without, raw0, sectors)
+        .ok_or(Error(format!("no free run of {sectors} sectors in the table's block devices")))?;
+    let max = g.metadata_max_size as usize;
+    let mut writes = Vec::new();
+    for ((raw, primary, backup), old) in raws.iter().zip(metas) {
+        let [(po, pn, ps), (eo, _, es), ..] = raw.desc;
+        // The partition's entry by name, then its (one) extent's entry.
+        let mut entry = None;
+        for i in 0..pn {
+            let o = po
+                .checked_add(i.checked_mul(ps).ok_or(Error("table overflow".into()))?)
+                .ok_or(Error("offset".into()))?;
+            if R(raw.tables).name(o)? == name {
+                entry = Some(o);
+            }
+        }
+        let entry = entry.ok_or(Error(format!("no partition {name}")))?;
+        let first = R(raw.tables).u32(entry.saturating_add(40))? as usize;
+        let at = eo
+            .checked_add(first.checked_mul(es).ok_or(Error("table overflow".into()))?)
+            .ok_or(Error("offset".into()))?;
+        let mut tables = raw.tables.to_vec();
+        let mut put = |at: usize, b: &[u8]| -> Result<(), Error> {
+            let end = at.checked_add(b.len()).ok_or(Error("offset overflow".into()))?;
+            tables.get_mut(at..end).ok_or(Error("extent entry out of the tables".into()))?.copy_from_slice(b);
+            Ok(())
+        };
+        put(at, &sectors.to_le_bytes())?;
+        put(at.saturating_add(8), &0u32.to_le_bytes())?;
+        put(at.saturating_add(12), &start.to_le_bytes())?;
+        put(at.saturating_add(20), &device.to_le_bytes())?;
+        let mut copy = raw.header.to_vec();
+        let mut head = |at: usize, b: &[u8]| -> Result<(), Error> {
+            let end = at.checked_add(b.len()).ok_or(Error("offset overflow".into()))?;
+            copy.get_mut(at..end).ok_or(Error("header too small".into()))?.copy_from_slice(b);
+            Ok(())
+        };
+        head(12, &[0u8; 32])?;
+        head(48, &crypto::sha256(&tables))?;
+        let sum = crypto::sha256(&copy);
+        copy.get_mut(12..44).ok_or(Error("header too small".into()))?.copy_from_slice(&sum);
+        copy.extend_from_slice(&tables);
+        if copy.len() > max {
+            return err("metadata larger than its slot");
+        }
+        copy.resize(max, 0);
+        // Read back: the old table, with only this partition's extent changed.
+        let mut check = vec![0u8; RESERVED + 2 * GEOMETRY_SIZE];
+        check.extend_from_slice(&copy);
+        let new = metadata_at(&check, RESERVED + 2 * GEOMETRY_SIZE, *g)?;
+        let want = Extent { sectors, target: Target::Linear { device, start } };
+        let kept = new.partitions.len() == old.partitions.len()
+            && new.partitions.iter().zip(&old.partitions).all(|(n, o)| {
+                if o.name == name {
+                    n.name == o.name
+                        && n.group == o.group
+                        && n.attributes == o.attributes
+                        && n.extents == [want.clone()]
+                } else {
+                    n == o
+                }
+            });
+        if !kept || new.block_devices != old.block_devices || new.version != old.version {
+            return err("the new table does not read back as the old one with the partition's new place");
         }
         for at in [*primary, *backup] {
             writes.push((u64::try_from(at).map_err(|_| Error("offset".into()))?, copy.clone()));

@@ -241,7 +241,7 @@ pub fn setup_node(bytes: u64) -> io::Result<(String, Vec<String>)> {
             f.sync_data()?;
         }
         lines.push(format!(
-            "partition {PROGRAMS} added to the table of logical partitions ({} copies written): {} sectors at {}",
+            "partition {PROGRAMS} written to the table of logical partitions ({} copies): {} sectors at {}",
             added.writes.len(),
             added.sectors,
             added.start
