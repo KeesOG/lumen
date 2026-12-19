@@ -5,7 +5,7 @@ apps anyone can write. It is built to hold in an age where AI finds and exploits
 Maintainer decisions are law: docs/DECISIONS.md. Never contradict one; propose a new decision instead.
 
 ## Every session
-1. Read `docs/STATUS.md` (≤ 40 lines). 2. Read the task file you pick up (`docs/tasks/<ID>.md`).
+1. Read `docs/STATUS.md` (≤ 40 lines of ≤ 120 characters). 2. Read the task file you pick up (`docs/tasks/<ID>.md`).
 Read DESIGN.md, ROADMAP.md or `devices/<id>/HARDWARE.md` only when the task needs them. Don't re-probe facts in HARDWARE.md.
 
 ## How we work
@@ -80,4 +80,4 @@ the same (`cargo run -p lum -- help`).
   device job at a time.
 
 ## Session end
-Update STATUS.md (newest state only) and ROADMAP status, then commit (attribution line from the system).
+Update STATUS.md (newest state only: replace lines, never append to them) and ROADMAP status, then commit (attribution line from the system).
