@@ -41,8 +41,8 @@ fn err<T>(m: impl Into<String>) -> Result<T, Error> {
 /// Little-endian reader over a byte range; reads past the end are errors, never panics.
 struct R<'a>(&'a [u8]);
 
-impl R<'_> {
-    fn bytes(&self, at: usize, n: usize) -> Result<&[u8], Error> {
+impl<'a> R<'a> {
+    fn bytes(&self, at: usize, n: usize) -> Result<&'a [u8], Error> {
         self.0
             .get(at..at.checked_add(n).ok_or(Error("offset overflow".into()))?)
             .ok_or(Error(format!("truncated at {at}+{n}")))
@@ -288,6 +288,226 @@ pub fn parse(d: &[u8], slot: u32) -> Result<Metadata, Error> {
     let at = |n: Option<u32>| n.and_then(|n| slot_at(&g, n)).ok_or(Error("slot offset overflow".into()));
     let (primary, backup) = (at(Some(slot))?, at(g.metadata_slot_count.checked_add(slot))?);
     metadata_at(d, primary, g).or_else(|e| metadata_at(d, backup, g).map_err(|b| Error(format!("{e}; backup: {b}"))))
+}
+
+/// What [`add_partition`] found or made.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Added {
+    /// The block device (index into `Metadata::block_devices`) and the sectors on it.
+    pub device: u32,
+    pub start: u64,
+    pub sectors: u64,
+    /// What to write to the table's partition, in this order (each slot's primary copy, then its backup: a
+    /// write cut short leaves the other copy whole, and a reader takes the one whose checksum holds). Byte
+    /// offset, bytes. Empty when the partition was already there.
+    pub writes: Vec<(u64, Vec<u8>)>,
+}
+
+/// One metadata copy as bytes: where its tables are, by the header's own descriptors.
+struct Raw<'a> {
+    header: &'a [u8],
+    tables: &'a [u8],
+    /// (offset, count, entry size) of partitions, extents, groups, block devices.
+    desc: [(usize, usize, usize); 4],
+}
+
+fn raw_at(d: &[u8], at: usize, g: Geometry) -> Result<Raw<'_>, Error> {
+    metadata_at(d, at, g)?; // every size and checksum below was checked by this
+    let r = R(d);
+    let header_size = r.u32(at.saturating_add(8))? as usize;
+    let tables_size = r.u32(at.saturating_add(44))? as usize;
+    let header = r.bytes(at, header_size)?;
+    let tables = r.bytes(at.saturating_add(header_size), tables_size)?;
+    let mut desc = [(0, 0, 0); 4];
+    for (i, slot) in desc.iter_mut().enumerate() {
+        let o = at.saturating_add(80).saturating_add(i.saturating_mul(12));
+        *slot = (r.u32(o)? as usize, r.u32(o.saturating_add(4))? as usize, r.u32(o.saturating_add(8))? as usize);
+    }
+    Ok(Raw { header, tables, desc })
+}
+
+/// A new copy of `raw` with one partition of one linear extent added. Entries keep their sizes and every byte
+/// this code does not know (flags of newer versions, group limits); only the two tables grow.
+fn with_partition(
+    raw: &Raw,
+    name: &str,
+    group: u32,
+    device: u32,
+    start: u64,
+    sectors: u64,
+    max: usize,
+) -> Result<Vec<u8>, Error> {
+    let [(po, pn, ps), (eo, en, es), (go, gn, gs), (bo, bn, bs)] = raw.desc;
+    let table = |off: usize, n: usize, size: usize| -> Result<&[u8], Error> {
+        R(raw.tables).bytes(off, n.checked_mul(size).ok_or(Error("table overflow".into()))?)
+    };
+    let small = |n: usize| u32::try_from(n).map_err(|_| Error("table too large".into()));
+    let mut partition = vec![0u8; ps];
+    let mut extent = vec![0u8; es];
+    let put = |to: &mut [u8], at: usize, b: &[u8]| -> Result<(), Error> {
+        let end = at.checked_add(b.len()).ok_or(Error("offset overflow".into()))?;
+        to.get_mut(at..end).ok_or(Error("entry too small".into()))?.copy_from_slice(b);
+        Ok(())
+    };
+    put(&mut partition, 0, name.as_bytes())?;
+    put(&mut partition, 36, &ATTR_READONLY.to_le_bytes())?;
+    put(&mut partition, 40, &small(en)?.to_le_bytes())?; // its extent is the new last one
+    put(&mut partition, 44, &1u32.to_le_bytes())?;
+    put(&mut partition, 48, &group.to_le_bytes())?;
+    put(&mut extent, 0, &sectors.to_le_bytes())?;
+    put(&mut extent, 8, &0u32.to_le_bytes())?; // linear
+    put(&mut extent, 12, &start.to_le_bytes())?;
+    put(&mut extent, 20, &device.to_le_bytes())?;
+    let mut tables = Vec::new();
+    let mut desc = [(0u32, 0u32, 0u32); 4];
+    let parts: [(&[u8], &[u8], usize, usize); 4] = [
+        (table(po, pn, ps)?, &partition, pn.saturating_add(1), ps),
+        (table(eo, en, es)?, &extent, en.saturating_add(1), es),
+        (table(go, gn, gs)?, &[], gn, gs),
+        (table(bo, bn, bs)?, &[], bn, bs),
+    ];
+    for (slot, (old, new, n, size)) in desc.iter_mut().zip(parts) {
+        *slot = (small(tables.len())?, small(n)?, small(size)?);
+        tables.extend_from_slice(old);
+        tables.extend_from_slice(new);
+    }
+    let mut out = raw.header.to_vec();
+    put(&mut out, 12, &[0u8; 32])?;
+    put(&mut out, 44, &small(tables.len())?.to_le_bytes())?;
+    put(&mut out, 48, &crypto::sha256(&tables))?;
+    for (i, (off, n, size)) in desc.into_iter().enumerate() {
+        let o = 80usize.saturating_add(i.saturating_mul(12));
+        put(&mut out, o, &off.to_le_bytes())?;
+        put(&mut out, o.saturating_add(4), &n.to_le_bytes())?;
+        put(&mut out, o.saturating_add(8), &size.to_le_bytes())?;
+    }
+    let sum = crypto::sha256(&out);
+    put(&mut out, 12, &sum)?;
+    out.extend_from_slice(&tables);
+    if out.len() > max {
+        return err(format!("no room in the metadata slot for one more partition ({} of {max} bytes)", out.len()));
+    }
+    out.resize(max, 0);
+    Ok(out)
+}
+
+/// The first free run of `sectors` on a block device of `meta`, by the device's own alignment, that no extent
+/// of any table in `all` uses. Device index and start sector.
+fn free_run(all: &[Metadata], raw: &Raw, sectors: u64) -> Option<(u32, u64)> {
+    let meta = all.first()?;
+    let (bo, _, bs) = raw.desc.get(3).copied()?;
+    for (i, bd) in meta.block_devices.iter().enumerate() {
+        let device = u32::try_from(i).ok()?;
+        // Alignment and its offset in bytes (0 = none), from the device's entry.
+        let entry = bo.checked_add(i.checked_mul(bs)?)?;
+        let align = u64::from(R(raw.tables).u32(entry.checked_add(8)?).ok()?).max(SECTOR);
+        let align_off = u64::from(R(raw.tables).u32(entry.checked_add(12)?).ok()?);
+        if !align.is_multiple_of(SECTOR) || !align_off.is_multiple_of(SECTOR) {
+            return None;
+        }
+        let (align, align_off) = (align.checked_div(SECTOR)?, align_off.checked_div(SECTOR)?);
+        let aligned = |s: u64| -> Option<u64> {
+            // The next sector at or after `s` that is `align_off` past a multiple of `align`.
+            let rem = s.checked_add(align)?.checked_sub(align_off.checked_rem(align)?)?.checked_rem(align)?;
+            if rem == 0 { Some(s) } else { s.checked_add(align.checked_sub(rem)?) }
+        };
+        let end = bd.size.checked_div(SECTOR)?;
+        let mut used: Vec<(u64, u64)> = all
+            .iter()
+            .flat_map(|m| &m.partitions)
+            .flat_map(|p| &p.extents)
+            .filter_map(|e| match e.target {
+                Target::Linear { device: d, start } if d == device => Some((start, start.checked_add(e.sectors)?)),
+                _ => None,
+            })
+            .collect();
+        used.sort_unstable();
+        let mut at = aligned(bd.first_logical_sector)?;
+        for (start, stop) in used {
+            if at.checked_add(sectors)? <= start {
+                break;
+            }
+            at = aligned(at.max(stop))?;
+        }
+        if at.checked_add(sectors)? <= end {
+            return Some((device, at));
+        }
+    }
+    None
+}
+
+/// Adds the read-only partition `name` of at least `bytes` to the table of logical partitions: in every
+/// metadata slot (a phone with two system slots has a table per slot; the partition is Lumen's own and the same
+/// in each), on sectors that no table uses. `d` is the head of the table's partition ([`needed_bytes`]).
+/// Nothing is written here: the result says what to write where. A partition of that name that is already
+/// large enough, in every slot and on the same sectors, is returned as it is (`writes` empty).
+///
+/// Every new copy is read back with this crate's own reader before it is handed out, and must show every old
+/// partition unchanged and the new one where it was put.
+pub fn add_partition(d: &[u8], name: &str, bytes: u64) -> Result<Added, Error> {
+    if name.is_empty() || name.len() > 35 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return err(format!("not a partition name: {name:?}"));
+    }
+    let g = geometry(d)?;
+    let block = u64::from(g.logical_block_size).max(SECTOR);
+    let sectors = bytes
+        .checked_next_multiple_of(block)
+        .and_then(|b| b.checked_div(SECTOR))
+        .filter(|s| *s > 0)
+        .ok_or(Error("partition size".into()))?;
+    let slot_offset = |n: Option<u32>| n.and_then(|n| slot_at(&g, n)).ok_or(Error("slot offset overflow".into()));
+    // Each slot's table as a reader takes it: the primary copy, or its backup.
+    let mut raws = Vec::new();
+    let mut metas = Vec::new();
+    for slot in 0..g.metadata_slot_count {
+        let (primary, backup) = (slot_offset(Some(slot))?, slot_offset(g.metadata_slot_count.checked_add(slot))?);
+        let at = if metadata_at(d, primary, g).is_ok() { primary } else { backup };
+        raws.push((raw_at(d, at, g)?, primary, backup));
+        metas.push(metadata_at(d, at, g)?);
+    }
+    let first = metas.first().ok_or(Error("no metadata slot".into()))?;
+    if metas.iter().any(|m| m.block_devices != first.block_devices) {
+        return err("the slots' tables name different block devices");
+    }
+    let there: Vec<Option<&Partition>> = metas.iter().map(|m| m.partition(name)).collect();
+    if let Some(Some(p)) = there.first() {
+        let same = there.iter().all(|o| *o == Some(*p));
+        return match p.extents.as_slice() {
+            [Extent { sectors: have, target: Target::Linear { device, start } }] if same && *have >= sectors => {
+                Ok(Added { device: *device, start: *start, sectors: *have, writes: Vec::new() })
+            }
+            _ => err(format!("a partition {name} is there already, too small or not the same in every slot")),
+        };
+    }
+    if there.iter().any(Option::is_some) {
+        return err(format!("a partition {name} is in some slots only"));
+    }
+    let (raw0, _, _) = raws.first().ok_or(Error("no metadata slot".into()))?;
+    let (device, start) = free_run(&metas, raw0, sectors)
+        .ok_or(Error(format!("no free run of {sectors} sectors in the table's block devices")))?;
+    let mut writes = Vec::new();
+    for ((raw, primary, backup), old) in raws.iter().zip(&metas) {
+        // The first group is the format's "default" (no size limit of its own).
+        let copy = with_partition(raw, name, 0, device, start, sectors, g.metadata_max_size as usize)?;
+        // Read it back as it will lie on the partition.
+        let mut check = vec![0u8; RESERVED + 2 * GEOMETRY_SIZE];
+        check.extend_from_slice(&copy);
+        let new = metadata_at(&check, RESERVED + 2 * GEOMETRY_SIZE, g)?;
+        let added = Partition {
+            name: name.to_string(),
+            attributes: ATTR_READONLY,
+            group: new.partitions.last().map(|p| p.group.clone()).unwrap_or_default(),
+            extents: vec![Extent { sectors, target: Target::Linear { device, start } }],
+        };
+        let kept = new.partitions.split_last().is_some_and(|(last, rest)| *last == added && rest == old.partitions);
+        if !kept || new.block_devices != old.block_devices || new.version != old.version {
+            return err("the new table does not read back as the old one plus the new partition");
+        }
+        for at in [*primary, *backup] {
+            writes.push((u64::try_from(at).map_err(|_| Error("offset".into()))?, copy.clone()));
+        }
+    }
+    Ok(Added { device, start, sectors, writes })
 }
 
 #[cfg(test)]

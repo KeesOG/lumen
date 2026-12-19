@@ -184,3 +184,162 @@ fn slots_beyond_an_address_are_refused() {
         let _ = parse(&d, count - 1);
     }
 }
+
+/// `d` after the writes of an [`Added`], as the phone's storage would hold them.
+fn written(d: &[u8], writes: &[(u64, Vec<u8>)]) -> Vec<u8> {
+    let mut d = d.to_vec();
+    for (at, bytes) in writes {
+        put(&mut d, *at as usize, bytes);
+    }
+    d
+}
+
+/// Every linear extent of every slot's table: none may share a sector with another partition's.
+fn no_overlap(d: &[u8]) {
+    let g = geometry(d).unwrap();
+    for slot in 0..g.metadata_slot_count {
+        let m = parse(d, slot).unwrap();
+        let mut runs: Vec<(u32, u64, u64)> = m
+            .partitions
+            .iter()
+            .flat_map(|p| &p.extents)
+            .filter_map(|e| match e.target {
+                Target::Linear { device, start } => Some((device, start, start + e.sectors)),
+                Target::Zero => None,
+            })
+            .collect();
+        runs.sort_unstable();
+        for w in runs.windows(2) {
+            assert!(w[0].0 != w[1].0 || w[0].2 <= w[1].1, "slot {slot}: {:?} and {:?} overlap", w[0], w[1]);
+        }
+    }
+}
+
+#[test]
+fn a_partition_is_added_in_every_slot_on_free_sectors() {
+    let d = image();
+    let a = add_partition(&d, "lumen", 1 << 20).unwrap();
+    // Extents in use: 2048..2148, 4096..4146, 8192..8272. The first gap of 2048 sectors starts at 4146.
+    assert_eq!((a.device, a.start, a.sectors), (0, 4146, 2048));
+    // Two slots, primary then backup each.
+    let base = (RESERVED + 2 * GEOMETRY_SIZE) as u64;
+    let at: Vec<u64> = a.writes.iter().map(|w| w.0).collect();
+    assert_eq!(at, [base, base + 2 * MAX as u64, base + MAX as u64, base + 3 * MAX as u64]);
+    assert!(a.writes.iter().all(|w| w.1.len() == MAX as usize));
+    let new = written(&d, &a.writes);
+    for slot in 0..2 {
+        let (old, m) = (parse(&d, slot).unwrap(), parse(&new, slot).unwrap());
+        assert_eq!(m.partitions[..2], old.partitions[..]);
+        let p = m.partition("lumen").unwrap();
+        assert_eq!((p.attributes, p.group.as_str(), p.sectors()), (ATTR_READONLY, "main", 2048));
+        assert_eq!(m.block_devices, old.block_devices);
+    }
+    no_overlap(&new);
+    // Asked again: it is there, nothing to write. A larger one under the same name is refused.
+    let again = add_partition(&new, "lumen", 1 << 20).unwrap();
+    assert_eq!((again.start, again.sectors, again.writes.len()), (4146, 2048, 0));
+    assert!(add_partition(&new, "lumen", 2 << 20).is_err());
+    // A second partition goes behind the last extent in use.
+    let b = add_partition(&new, "more", 1 << 20).unwrap();
+    assert_eq!(b.start, 8272);
+    no_overlap(&written(&new, &b.writes));
+}
+
+#[test]
+fn a_write_cut_short_leaves_a_table_that_reads() {
+    let d = image();
+    let a = add_partition(&d, "lumen", 1 << 20).unwrap();
+    // Power lost anywhere in the sequence, in the middle of a copy too: every slot still reads, as the old
+    // table or as the new one, never as something else.
+    for done in 0..=a.writes.len() {
+        for part in [0usize, 100, 2000] {
+            let mut cut = written(&d, &a.writes[..done]);
+            if let Some((at, bytes)) = a.writes.get(done) {
+                put(&mut cut, *at as usize, &bytes[..part]);
+            }
+            for slot in 0..2 {
+                let m = parse(&cut, slot).unwrap();
+                assert!(m.partitions.len() == 2 || m.partition("lumen").is_some(), "after {done} writes + {part}");
+                assert_eq!(m.partitions[..2], parse(&d, slot).unwrap().partitions[..]);
+            }
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_added_is_refused() {
+    let d = image();
+    // No room: the device is 16 MiB.
+    assert!(add_partition(&d, "lumen", 16 << 20).is_err());
+    assert!(add_partition(&d, "lumen", 0).is_err());
+    assert!(add_partition(&d, "lumen", u64::MAX).is_err());
+    // Names: plain ones only, at most 35 bytes.
+    for name in ["", "a/b", "lu men", &"x".repeat(36), "..", "lumen\0"] {
+        assert!(add_partition(&d, name, 4096).is_err(), "{name:?}");
+    }
+    // A table with no room for another entry (the slot is full).
+    let mut full = d.clone();
+    let mut n = 0;
+    while let Ok(a) = add_partition(&full, &format!("p{n}"), 4096) {
+        full = written(&full, &a.writes);
+        n += 1;
+    }
+    assert!(n > 10, "{n}");
+    assert_eq!(parse(&full, 0).unwrap().partitions.len(), 2 + n);
+    no_overlap(&full);
+    // Broken input returns.
+    for at in (0..d.len()).step_by(7) {
+        let mut b = d.clone();
+        b[at] ^= 0x55;
+        let _ = add_partition(&b, "lumen", 1 << 20);
+    }
+    for cut in [0, 100, 12288, 13000] {
+        assert!(add_partition(&d[..cut], "lumen", 1 << 20).is_err());
+    }
+}
+
+/// Real tables: the reference phone's (a head of `super` kept by the maintainer) and the corpus phones that ship
+/// one (`super_empty.img`: the geometry, then one slot, which fastboot writes to every slot).
+#[test]
+fn real_tables_if_present() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.private");
+    let mut heads: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Ok(d) = std::fs::read(format!("{root}/super/head.bin")) {
+        heads.push(("reference phone".into(), d));
+    }
+    for e in std::fs::read_dir(format!("{root}/corpus")).into_iter().flatten().flatten() {
+        let Ok(file) = std::fs::read(e.path().join("images/super_empty.img")) else { continue };
+        let (geo, meta) = file.split_at(4096);
+        let mut d = vec![0u8; 4096];
+        d.extend_from_slice(geo);
+        d.extend_from_slice(geo);
+        let g = geometry(&d).unwrap();
+        for _ in 0..2 * g.metadata_slot_count {
+            let mut slot = meta.to_vec();
+            slot.resize(g.metadata_max_size as usize, 0);
+            d.extend_from_slice(&slot);
+        }
+        heads.push((e.file_name().to_string_lossy().into_owned(), d));
+    }
+    for (name, d) in heads {
+        let g = geometry(&d).unwrap();
+        let old = parse(&d, 0).unwrap();
+        let a = add_partition(&d, "lumen", 64 << 20).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let new = written(&d, &a.writes);
+        for slot in 0..g.metadata_slot_count {
+            let m = parse(&new, slot).unwrap();
+            assert_eq!(m.partitions[..m.partitions.len() - 1], parse(&d, slot).unwrap().partitions[..], "{name}");
+            assert_eq!(m.partition("lumen").unwrap().sectors(), 64 << 11, "{name}");
+        }
+        no_overlap(&new);
+        println!(
+            "{name}: v{}.{}, {} slots, {} partitions; lumen at sector {} of device {}",
+            old.version.0,
+            old.version.1,
+            g.metadata_slot_count,
+            old.partitions.len(),
+            a.start,
+            a.device
+        );
+    }
+}
