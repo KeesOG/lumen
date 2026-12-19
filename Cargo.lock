@@ -1309,6 +1309,7 @@ name = "lumenapp"
 version = "0.1.0"
 dependencies = [
  "lumenc",
+ "style",
 ]
 
 [[package]]
@@ -1317,6 +1318,7 @@ version = "0.1.0"
 dependencies = [
  "appproto",
  "lsys",
+ "style",
 ]
 
 [[package]]

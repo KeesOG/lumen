@@ -30,6 +30,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
     let (time, date) = clock();
     // The user's choices are not kept yet (Settings gets Appearance in K1 step 7): Lumen's own, dark.
     let home = Home {
+        choices: style::Choices::default(),
         style: style::Style::default(),
         night: style::Style::default(),
         first: None,

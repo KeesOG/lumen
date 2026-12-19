@@ -289,6 +289,13 @@ impl Home {
                 self.wifi_sheet = Some(crate::home::WifiSheet::default());
                 self.wifi_ask = Some(crate::home::WifiAsk::Scan);
             }
+            Msg::SettingsRow(4) => {
+                // Dark or light, at once and everywhere: every view is rebuilt from the new style, apps' trees
+                // too. Not kept yet: the phone starts dark (K1 step 7 keeps the choices).
+                self.taps += 1;
+                let choices = style::Choices { dark: !self.choices.dark, ..self.choices };
+                self.set_look(&choices);
+            }
             Msg::SettingsRow(i) => {
                 self.taps += 1;
                 let (pin, dev) = self.pin_state.as_ref().map_or((false, false), |s| (s.pin, s.developer));
@@ -510,6 +517,7 @@ impl Home {
     /// in its dark form. Icons drawn in the old colours are dropped.
     pub fn set_look(&mut self, choices: &style::Choices) {
         let theme = style::Theme::default();
+        self.choices = *choices;
         self.style = theme.resolve(choices, None);
         self.night = theme.resolve(&style::Choices { dark: true, ..*choices }, None);
         self.wifi_icons.borrow_mut().clear();
@@ -700,6 +708,8 @@ impl Home {
                     (true, n) => format!("On until restart · {n} asking"),
                 };
                 items.push(line(0, "Wi-Fi".into(), wifi, Some(Msg::SettingsRow(0))));
+                let look = if self.choices.dark { "Dark · until restart" } else { "Light · until restart" };
+                items.push(line(4, "Appearance".into(), look.into(), Some(Msg::SettingsRow(4))));
                 items.push(line(1, "Change PIN".into(), pin.into(), Some(Msg::SettingsRow(1))));
                 items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
                 items.push(line(3, "About".into(), "This phone and its system".into(), Some(Msg::SettingsRow(3))));

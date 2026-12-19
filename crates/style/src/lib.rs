@@ -597,6 +597,11 @@ impl Style {
     pub fn elevation(&self, e: Elevation) -> f32 {
         self.elevation.get(e as usize).copied().unwrap_or(0.0)
     }
+    /// How strong shadows are, 0 to 1: full on dark pages, where a shadow is barely seen; less on light ones,
+    /// where the same shadow would be a dark smear.
+    pub fn shadow(&self) -> f32 {
+        if self.dark { 1.0 } else { 0.4 }
+    }
     pub fn spring(&self, m: Motion) -> Spring {
         self.spring.get(m as usize).copied().unwrap_or(Spring { response: 0.0, damping: 1.0 })
     }

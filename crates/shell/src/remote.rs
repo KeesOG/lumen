@@ -5,7 +5,7 @@
 use appproto::Msg;
 use std::collections::HashMap;
 use std::rc::Rc;
-use ui::{Align, Cross, FontRef, Main, Size, View, column, row, stack, text};
+use ui::{Align, Cross, Fonts, Main, Size, View, column, row, stack, text};
 
 /// Limits of one app's tree.
 pub const MAX_NODES: usize = 4096;
@@ -27,12 +27,44 @@ struct Node {
     padding: [f32; 4],
     spacing: f32,
     scroll: bool,
-    fill: Option<(u32, f32, f32)>,
-    label: Option<(String, f32, u32, u8, bool)>,
+    fill: Option<Fill>,
+    label: Option<Label>,
     tap: Option<u32>,
     look: Option<(f32, f32)>,
+    /// How changes of the node and its children move, if the app named a spring token.
+    spring: Option<style::Motion>,
     /// Shows the app's own pixels (D65), this many each way; the node's box is that size.
     surface: Option<(u32, u32)>,
+}
+
+/// A card: raw values, and the style tokens that take their place where the app named one this system knows
+/// (D110). A token is resolved when the tree becomes views, so a change of style restyles the app with no word to
+/// it.
+#[derive(Clone, Debug)]
+struct Fill {
+    color: u32,
+    radius: f32,
+    elevation: f32,
+    role: Option<style::Role>,
+    radius_role: Option<style::Radius>,
+    elevation_role: Option<style::Elevation>,
+}
+
+#[derive(Clone, Debug)]
+struct Label {
+    text: String,
+    size: f32,
+    color: u32,
+    align: u8,
+    bold: bool,
+    role: Option<style::Role>,
+    style: Option<style::TextRole>,
+}
+
+/// A token from its wire number: 0 is "the raw value", n is token n - 1; a number past the tokens this system
+/// knows (a newer app) is the raw value too.
+fn token<T>(n: u8, from: fn(u8) -> Option<T>) -> Option<T> {
+    n.checked_sub(1).and_then(from)
 }
 
 /// The tree as edited so far, and as last committed (what is shown).
@@ -130,7 +162,16 @@ impl Tree {
                 n.spacing = units(l.spacing, 1000.0);
                 n.scroll = l.scroll;
             }
-            Msg::Fill(f) => self.node(f.id)?.fill = Some((f.color, units(f.radius, 1000.0), units(f.elevation, 64.0))),
+            Msg::Fill(f) => {
+                self.node(f.id)?.fill = Some(Fill {
+                    color: f.color,
+                    radius: units(f.radius, 1000.0),
+                    elevation: units(f.elevation, 64.0),
+                    role: token(f.role, style::Role::from_u8),
+                    radius_role: token(f.radius_role, style::Radius::from_u8),
+                    elevation_role: token(f.elevation_role, style::Elevation::from_u8),
+                });
+            }
             Msg::Label(l) => {
                 if l.text.len() > MAX_TEXT {
                     return Err(format!("text longer than {MAX_TEXT} bytes"));
@@ -139,10 +180,22 @@ impl Tree {
                     return Err("label value out of range".into());
                 }
                 let size = units(l.size, 200.0).max(1.0);
-                self.node(l.id)?.label = Some((l.text, size, l.color, l.align, l.weight == 1));
+                self.node(l.id)?.label = Some(Label {
+                    text: l.text,
+                    size,
+                    color: l.color,
+                    align: l.align,
+                    bold: l.weight == 1,
+                    role: token(l.role, style::Role::from_u8),
+                    style: token(l.style, style::TextRole::from_u8),
+                });
             }
             Msg::Tap(t) => self.node(t.id)?.tap = (t.tag != 0).then_some(t.tag),
-            Msg::Look(l) => self.node(l.id)?.look = Some((units(l.opacity, 1.0), units(l.scale, 4.0))),
+            Msg::Look(l) => {
+                let n = self.node(l.id)?;
+                n.look = Some((units(l.opacity, 1.0), units(l.scale, 4.0)));
+                n.spring = token(l.spring, style::Motion::from_u8);
+            }
             Msg::Surface(f) => self.node(f.id)?.surface = crate::surface::size(f.width, f.height)?,
             Msg::Commit(_) => {
                 self.shown = Rc::new(self.nodes.clone());
@@ -170,23 +223,29 @@ impl Tree {
 }
 
 impl Shown {
-    /// The committed tree as views; a tap on a node with a tag sends `tap(tag)`.
-    pub fn view<M: Clone>(&self, regular: &FontRef, semibold: &FontRef, tap: &impl Fn(u32) -> M) -> View<M> {
-        self.build(0, regular, semibold, tap)
+    /// The committed tree as views in the style `st`: tokens the app named become that style's values. A tap on
+    /// a node with a tag sends `tap(tag)`.
+    pub fn view<M: Clone>(&self, st: &style::Style, fonts: &Fonts, tap: &impl Fn(u32) -> M) -> View<M> {
+        self.build(0, st, fonts, tap)
     }
 
-    fn build<M: Clone>(&self, id: u32, regular: &FontRef, semibold: &FontRef, tap: &impl Fn(u32) -> M) -> View<M> {
+    fn build<M: Clone>(&self, id: u32, st: &style::Style, fonts: &Fonts, tap: &impl Fn(u32) -> M) -> View<M> {
         let Some(n) = self.nodes.get(&id) else { return stack(vec![]) };
         // Depth is bounded by MAX_DEPTH, so this recursion is too.
-        let kids = n.children.iter().map(|&c| self.build(c, regular, semibold, tap)).collect();
+        let kids = n.children.iter().map(|&c| self.build(c, st, fonts, tap)).collect();
         let mut v = match n.axis {
             1 => row(kids),
             2 => stack(kids),
             _ => column(kids),
         };
-        if let Some((s, size, color, align, bold)) = &n.label {
-            let a = [Align::Start, Align::Center, Align::End][usize::from(*align).min(2)];
-            let mut t = text(s.clone(), if *bold { semibold } else { regular }, *size).color(rgba(*color)).align(a);
+        if let Some(l) = &n.label {
+            let a = [Align::Start, Align::Center, Align::End][usize::from(l.align).min(2)];
+            let (size, weight) = match l.style {
+                Some(t) => (st.text(t).size, st.text(t).weight),
+                None => (l.size, if l.bold { 600 } else { 400 }),
+            };
+            let color = l.role.map_or(rgba(l.color), |r| st.color(r));
+            let mut t = text(l.text.clone(), fonts.weight(weight), size).color(color).align(a);
             t.children = v.children;
             v = t;
         }
@@ -213,8 +272,15 @@ impl Shown {
                 v = v.pixels(p.clone());
             }
         }
-        if let Some((c, r, e)) = n.fill {
-            v = v.fill(rgba(c), r, e);
+        if let Some(f) = &n.fill {
+            v = v.fill(
+                f.role.map_or(rgba(f.color), |r| st.color(r)),
+                f.radius_role.map_or(f.radius, |r| st.radius(r)),
+                f.elevation_role.map_or(f.elevation, |e| st.elevation(e)),
+            );
+        }
+        if let Some(m) = n.spring {
+            v = v.spring(st.spring(m).into());
         }
         if let Some((o, s)) = n.look {
             v = v.opacity(o).scale(s);
@@ -231,8 +297,81 @@ mod tests {
     use super::*;
     use appproto::{Commit, Label, Layout, Node as N, Remove, Tap};
 
-    fn font() -> FontRef {
-        FontRef::new(text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap())
+    fn fonts() -> Fonts {
+        let f = || {
+            ui::FontRef::new(
+                text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap(),
+            )
+        };
+        Fonts { regular: f(), semibold: f() }
+    }
+
+    /// An app that names tokens is drawn in whatever style the user has, and again in another with no word
+    /// from the app; raw values stay as sent; a token number of a newer system falls back to the raw value.
+    #[test]
+    fn tokens_follow_the_style_and_raw_values_stay() {
+        use appproto::{Fill as F, Look};
+        use style::{Choices, Elevation, Motion, Radius, Role, TextRole, Theme};
+        let mut t = Tree::default();
+        for id in 1..=4 {
+            t.apply(node(id, 0)).unwrap();
+        }
+        let role = |r: Role| r as u8 + 1;
+        t.apply(Msg::Fill(F {
+            id: 1,
+            color: 0x11223344,
+            radius: 3.0,
+            elevation: 1.0,
+            role: role(Role::Surface),
+            radius_role: Radius::L as u8 + 1,
+            elevation_role: Elevation::High as u8 + 1,
+        }))
+        .unwrap();
+        let label = Label { id: 1, text: "hi".into(), size: 40.0, color: 0xff0000ff, ..Default::default() };
+        t.apply(Msg::Label(Label { role: role(Role::OnSurface), style: TextRole::Body as u8 + 1, ..label.clone() }))
+            .unwrap();
+        t.apply(Msg::Look(Look { id: 1, opacity: 1.0, scale: 1.0, spring: Motion::EffectsFast as u8 + 1 })).unwrap();
+        // Raw.
+        t.apply(Msg::Fill(F { id: 2, color: 0x11223344, radius: 3.0, elevation: 1.0, ..Default::default() })).unwrap();
+        t.apply(Msg::Label(Label { id: 2, ..label.clone() })).unwrap();
+        // Token numbers this system does not have: the raw values beside them.
+        t.apply(Msg::Fill(F {
+            id: 3,
+            color: 0x11223344,
+            radius: 3.0,
+            elevation: 1.0,
+            role: 250,
+            radius_role: 250,
+            elevation_role: 250,
+        }))
+        .unwrap();
+        t.apply(Msg::Label(Label { id: 3, role: 250, style: 250, ..label })).unwrap();
+        t.apply(Msg::Look(Look { id: 3, opacity: 1.0, scale: 1.0, spring: 250 })).unwrap();
+        t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+
+        let theme = Theme::default();
+        let dark = theme.resolve(&Choices::default(), None);
+        let light = theme.resolve(&Choices { dark: false, text_scale: 1.5, ..Choices::default() }, None);
+        let shown = t.shown();
+        for st in [&dark, &light] {
+            let v = shown.view(st, &fonts(), &|t| t);
+            let (a, b, c) = (&v.children[0], &v.children[1], &v.children[2]);
+            let f = a.fill.unwrap();
+            assert_eq!(f.color, st.color(Role::Surface));
+            assert_eq!((f.radius, f.elevation), (st.radius(Radius::L), st.elevation(Elevation::High)));
+            let l = a.label.as_ref().unwrap();
+            assert_eq!((l.color, l.size), (st.color(Role::OnSurface), st.text(TextRole::Body).size));
+            assert_eq!(a.spring, Some(st.spring(Motion::EffectsFast).into()));
+            for raw in [b, c] {
+                let f = raw.fill.unwrap();
+                assert_eq!((f.color, f.radius, f.elevation), (rgba(0x11223344), 3.0, 1.0));
+                let l = raw.label.as_ref().unwrap();
+                assert_eq!((l.color, l.size), ([1.0, 0.0, 0.0, 1.0], 40.0));
+                assert_eq!(raw.spring, None);
+            }
+        }
+        assert_ne!(dark.color(Role::Surface), light.color(Role::Surface));
+        assert_eq!(light.text(TextRole::Body).size, 22.5);
     }
 
     fn node(id: u32, parent: u32) -> Msg {
@@ -248,7 +387,7 @@ mod tests {
         assert!(t.apply(Msg::Surface(Surface { id: 1, width: 5000, height: 10 })).is_err());
         t.apply(Msg::Surface(Surface { id: 1, width: 200, height: 100 })).unwrap();
         t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
-        let v = t.shown().view(&font(), &font(), &|t| t);
+        let v = t.shown().view(&style::Style::default(), &fonts(), &|t| t);
         let s = &v.children[0];
         assert_eq!((s.width, s.height), (Size::Fixed(100.0), Size::Fixed(50.0)));
         assert!(s.pixels.is_none(), "no frame presented yet");
@@ -264,10 +403,7 @@ mod tests {
         assert!(t.apply(Msg::Commit(Commit { frame: 1 })).unwrap());
         let shown = t.shown();
         assert_eq!(shown.nodes.len(), 2);
-        let font = FontRef::new(
-            text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap(),
-        );
-        let v = shown.view(&font, &font, &|tag| tag);
+        let v = shown.view(&style::Style::default(), &fonts(), &|tag| tag);
         assert_eq!(v.children.len(), 1);
         assert_eq!(v.children[0].on_tap, Some(5));
         assert_eq!(v.children[0].key, Some(KEY_BASE | 1));

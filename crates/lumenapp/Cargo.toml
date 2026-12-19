@@ -8,6 +8,7 @@ description = "The Rust SDK for Lumen apps (D49 (4)): a safe layer over the C AB
 
 [dependencies]
 lumenc = { path = "../lumenc" }
+style = { path = "../style" }
 
 [lints]
 workspace = true

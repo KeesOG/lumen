@@ -1,7 +1,7 @@
 //! The first Lumen app (D49 (1)): a counter. It runs in its own sandbox and reaches the system only through the
 //! connection it is handed; the system draws and animates what it describes.
 
-use lumenapp::{App, Event, Layout, ROOT};
+use lumenapp::{Align, App, Event, Layout, ROOT, Role, TextRole};
 
 fn main() {
     if let Err(e) = run() {
@@ -24,14 +24,15 @@ fn run() -> std::io::Result<()> {
             ..Default::default()
         },
     )?;
-    let title = app.node(col)?;
-    app.label(title, "Hello from an app", 30.0, lumenapp::WHITE, true)?;
-    let note = app.text(col, "A separate process in its own sandbox, drawn by the system.", 15.0)?;
-    app.look(note, 0.75, 1.0)?;
+    // Everything names the system style (D110): the user's theme and text size apply with no code here.
+    app.styled(col, "Hello from an app", TextRole::Title)?;
+    let note = app.node(col)?;
+    let about = "A separate process in its own sandbox, drawn by the system in the user's style.";
+    app.label_style(note, about, TextRole::Body, Role::OnSurfaceDim, Align::Start)?;
+    // The count is this app's picture: a size of its own, in the system's text colour.
     let count = app.text(col, "Tapped 0 times", 44.0)?;
-    let add = app.button(col, "Add one", 1)?;
-    let reset = app.button(col, "Reset", 2)?;
-    let _ = (add, reset);
+    app.accent_button(col, "Add one", 1)?;
+    app.button(col, "Reset", 2)?;
     app.commit()?;
     let mut n = 0u32;
     loop {

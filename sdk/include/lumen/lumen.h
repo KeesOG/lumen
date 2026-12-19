@@ -56,6 +56,76 @@ int lumen_set_label(lumen_app *a, uint32_t id, const char *text, size_t len, flo
 int lumen_set_tap(lumen_app *a, uint32_t id, uint32_t tag);
 int lumen_set_look(lumen_app *a, uint32_t id, float opacity, float scale);
 int lumen_commit(lumen_app *a);
+
+/* The system style (D110). An app names a token; the system gives the value of the user's style and restyles
+ * the node when the user changes it. The numbers are the tokens' places in crates/style (a test holds them). */
+/* Colour roles. */
+#define LUMEN_ROLE_BACKGROUND 0
+#define LUMEN_ROLE_SURFACE 1
+#define LUMEN_ROLE_SURFACE_RAISED 2
+#define LUMEN_ROLE_SURFACE_SUNKEN 3
+#define LUMEN_ROLE_ON_SURFACE 4
+#define LUMEN_ROLE_ON_SURFACE_DIM 5
+#define LUMEN_ROLE_ON_SURFACE_FAINT 6
+#define LUMEN_ROLE_OUTLINE 7
+#define LUMEN_ROLE_ACCENT 8
+#define LUMEN_ROLE_ON_ACCENT 9
+#define LUMEN_ROLE_ACCENT_SOFT 10
+#define LUMEN_ROLE_ON_ACCENT_SOFT 11
+#define LUMEN_ROLE_POSITIVE 12
+#define LUMEN_ROLE_ON_POSITIVE 13
+#define LUMEN_ROLE_WARNING 14
+#define LUMEN_ROLE_ON_WARNING 15
+#define LUMEN_ROLE_DANGER 16
+#define LUMEN_ROLE_ON_DANGER 17
+#define LUMEN_ROLE_SCRIM 18
+#define LUMEN_ROLE_GLASS 19
+#define LUMEN_ROLE_GLASS_STRONG 20
+#define LUMEN_ROLE_ON_GLASS 21
+#define LUMEN_ROLE_ON_GLASS_DIM 22
+#define LUMEN_ROLE_PRESS 23
+#define LUMEN_ROLE_VEIL 24
+/* Text styles. */
+#define LUMEN_TEXT_DISPLAY 0
+#define LUMEN_TEXT_TITLE 1
+#define LUMEN_TEXT_HEADING 2
+#define LUMEN_TEXT_SUBHEADING 3
+#define LUMEN_TEXT_BODY_LARGE 4
+#define LUMEN_TEXT_BODY 5
+#define LUMEN_TEXT_LABEL 6
+#define LUMEN_TEXT_CAPTION 7
+#define LUMEN_TEXT_SMALL 8
+/* Radius tokens. */
+#define LUMEN_RADIUS_XS 0
+#define LUMEN_RADIUS_S 1
+#define LUMEN_RADIUS_M 2
+#define LUMEN_RADIUS_L 3
+#define LUMEN_RADIUS_XL 4
+#define LUMEN_RADIUS_FULL 5
+/* Elevation tokens. */
+#define LUMEN_ELEVATION_NONE 0
+#define LUMEN_ELEVATION_LOW 1
+#define LUMEN_ELEVATION_MID 2
+#define LUMEN_ELEVATION_HIGH 3
+/* Spring tokens. */
+#define LUMEN_SPRING_SPATIAL_FAST 0
+#define LUMEN_SPRING_SPATIAL 1
+#define LUMEN_SPRING_SPATIAL_SLOW 2
+#define LUMEN_SPRING_EFFECTS_FAST 3
+#define LUMEN_SPRING_EFFECTS 4
+#define LUMEN_SPRING_EFFECTS_SLOW 5
+/* In place of a token: the raw value beside it is drawn. */
+#define LUMEN_RAW 255
+/* Raw values and tokens mixed, per value: where a token is given, the raw value beside it is only what a system
+ * that does not know the token draws. */
+int lumen_set_fill_mixed(lumen_app *a, uint32_t id, uint32_t color, float radius, float elevation, uint8_t role,
+                         uint8_t radius_role, uint8_t elevation_role);
+int lumen_set_label_mixed(lumen_app *a, uint32_t id, const char *text, size_t len, float size, uint32_t color,
+                          uint8_t align, uint8_t weight, uint8_t text_style, uint8_t role);
+int lumen_set_fill_style(lumen_app *a, uint32_t id, uint8_t role, uint8_t radius, uint8_t elevation);
+int lumen_set_label_style(lumen_app *a, uint32_t id, const char *text, size_t len, uint8_t text_style, uint8_t role,
+                          uint8_t align);
+int lumen_set_look_spring(lumen_app *a, uint32_t id, float opacity, float scale, uint8_t spring);
 int lumen_wait(lumen_app *a, lumen_event *e);
 /* Asks for something outside the app (D64): LUMEN_ASK_FILE = a file the user picks (the pick is the grant). The
  * answer comes through lumen_wait as GRANTED or DENIED with tag == ask. */

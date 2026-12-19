@@ -478,7 +478,8 @@ fn a_hidden_window_is_painted_ahead_over_frames_within_the_budget_and_reported_w
     loop {
         let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
         assert_eq!(st.composed, 1, "only the backdrop shows");
-        assert_eq!(r.waiting().len() as u32, st.waiting);
+        // The list also names the hidden layers still to paint; `waiting` counts the groups.
+        assert_eq!(r.waiting().contains(&g), st.waiting == 1);
         frames.push((st.painted, st.waiting));
         if st.waiting == 0 {
             break;

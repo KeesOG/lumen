@@ -34,7 +34,16 @@ mod tests {
     #[test]
     fn messages_cross_a_socket_pair() {
         let (sys, app) = Conn::pair().unwrap();
-        let label = Label { id: 7, text: "Count: 3 ✓".into(), size: 34.0, color: 0xffffffff, align: 1, weight: 1 };
+        let label = Label {
+            id: 7,
+            text: "Count: 3 ✓".into(),
+            size: 34.0,
+            color: 0xffffffff,
+            align: 1,
+            weight: 1,
+            role: 5,
+            style: 6,
+        };
         app.send(&Msg::Label(label.clone())).unwrap();
         let lay = Layout { id: 2, axis: 1, padding: vec![16.0, 8.0, 16.0, 8.0], scroll: true, ..Default::default() };
         app.send(&Msg::Layout(lay.clone())).unwrap();

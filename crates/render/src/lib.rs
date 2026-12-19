@@ -681,8 +681,9 @@ pub trait Renderer {
         clip: Option<&[Rect]>,
     ) -> Result<FrameStats, String>;
 
-    /// Groups the last frame could not make ready: a hidden group is painted ahead over frames, within a budget per
-    /// frame (D36). Its fade starts only once it is ready (the toolkit reads this after each frame).
+    /// What the last frame could not make ready: a hidden group or a hidden layer is painted ahead over frames,
+    /// within a budget per frame (D36). What shows it (a group's fade, a colour change) starts only once it is
+    /// ready (the toolkit reads this after each frame).
     fn waiting(&self) -> &[LayerId];
 }
 

@@ -1047,9 +1047,12 @@ impl Renderer for Gles {
             }
         }
         let now = spent;
-        for i in ahead {
+        // Hidden layers this frame has no room for: they wait, and so does what shows them (a colour change).
+        let mut left = vec![];
+        for (n, &i) in ahead.iter().enumerate() {
             let a = area(&shown[i].2);
             if !fits(spent, a, first && now == 0.0) {
+                left.extend(ahead[n..].iter().map(|&i| shown[i].0));
                 break;
             }
             (spent, first) = (spent + a, false);
@@ -1069,6 +1072,8 @@ impl Renderer for Gles {
         // while the budget lasts. The rest wait, and the toolkit holds their fade until they are ready.
         let mut ready = std::collections::HashSet::new();
         self.waiting.clear();
+        let layers_left = left.len();
+        self.waiting.extend(left);
         for &(id, l, e) in shown.iter().filter(|(_, l, _)| is_group(l)) {
             if current(self, id, l) {
                 ready.insert(id);
@@ -1087,7 +1092,7 @@ impl Renderer for Gles {
             stats.painted += 1;
             ready.insert(id);
         }
-        stats.waiting = self.waiting.len() as u32;
+        stats.waiting = (self.waiting.len() - layers_left) as u32;
         // A group that isn't live yet but is painted, at opacity and scale 1 (one leaving, on the frame of its
         // removal), shows exactly its members' pixels: it is composed in their place, one layer for all of them.
         let stands_in: std::collections::HashSet<LayerId> = shown

@@ -247,7 +247,67 @@ pub unsafe extern "C" fn lumen_set_layout(a: *mut LumenApp, id: u32, l: *const L
 /// A rounded card (colour 0xRRGGBBAA) behind the node's children.
 #[unsafe(no_mangle)]
 pub extern "C" fn lumen_set_fill(a: *mut LumenApp, id: u32, color: u32, radius: f32, elevation: f32) -> i32 {
-    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Fill(appproto::Fill { id, color, radius, elevation }))))
+    app(a).map_or(-1, |a| {
+        status(a.conn.send(&Msg::Fill(appproto::Fill { id, color, radius, elevation, ..Default::default() })))
+    })
+}
+
+/// The colour as the wire takes it (0xRRGGBBAA).
+fn packed(c: style::Color) -> u32 {
+    c.iter().fold(0u32, |n, v| n << 8 | (v.clamp(0.0, 1.0) * 255.0).round() as u32)
+}
+
+/// What a system that does not know a token draws instead: Lumen's own dark style.
+fn fallback() -> &'static style::Style {
+    static STYLE: std::sync::OnceLock<style::Style> = std::sync::OnceLock::new();
+    STYLE.get_or_init(style::Style::default)
+}
+
+/// A rounded card in the system style (D110): a colour role, a radius token and an elevation token
+/// (`LUMEN_ROLE_*`, `LUMEN_RADIUS_*`, `LUMEN_ELEVATION_*`). The system resolves them and restyles the node when the
+/// user changes the style. -1: not a token.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_fill_style(a: *mut LumenApp, id: u32, role: u8, radius: u8, elevation: u8) -> i32 {
+    let (Some(r), Some(rad), Some(e)) =
+        (style::Role::from_u8(role), style::Radius::from_u8(radius), style::Elevation::from_u8(elevation))
+    else {
+        return -1;
+    };
+    let f = fallback();
+    lumen_set_fill_mixed(a, id, packed(f.color(r)), f.radius(rad), f.elevation(e), role, radius, elevation)
+}
+
+/// A token as the wire takes it: `LUMEN_RAW` is 0 (the raw value), token n is n + 1. None: neither.
+fn wire<T>(token: u8, from: fn(u8) -> Option<T>) -> Option<u8> {
+    if token == RAW { Some(0) } else { from(token).and(token.checked_add(1)) }
+}
+
+/// In place of a token: the raw value beside it is what is drawn (`LUMEN_RAW` in C).
+pub const RAW: u8 = 255;
+
+/// A card with raw values and tokens mixed (D88): each of `role`, `radius_role`, `elevation_role` is a token or
+/// `LUMEN_RAW`; where it is a token, the raw value beside it is only what a system that does not know the token
+/// draws. -1: not a token.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_fill_mixed(
+    a: *mut LumenApp,
+    id: u32,
+    color: u32,
+    radius: f32,
+    elevation: f32,
+    role: u8,
+    radius_role: u8,
+    elevation_role: u8,
+) -> i32 {
+    let (Some(role), Some(radius_role), Some(elevation_role)) = (
+        wire(role, style::Role::from_u8),
+        wire(radius_role, style::Radius::from_u8),
+        wire(elevation_role, style::Elevation::from_u8),
+    ) else {
+        return -1;
+    };
+    let fill = appproto::Fill { id, color, radius, elevation, role, radius_role, elevation_role };
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Fill(fill))))
 }
 
 /// The node's text (UTF-8, `len` bytes): size in units, colour 0xRRGGBBAA, align 0 start / 1 centre / 2 end, weight
@@ -268,7 +328,56 @@ pub unsafe extern "C" fn lumen_set_label(
 ) -> i32 {
     // SAFETY: the caller's promise.
     let (Some(a), Some(text)) = (app(a), unsafe { text(s, len) }) else { return -1 };
-    status(a.conn.send(&Msg::Label(appproto::Label { id, text, size, color, align, weight })))
+    status(a.conn.send(&Msg::Label(appproto::Label { id, text, size, color, align, weight, ..Default::default() })))
+}
+
+/// The node's text in the system style (D110): a text style (`LUMEN_TEXT_*`: its size follows the user's text
+/// size) and a colour role. -1: not a token.
+///
+/// # Safety
+/// `s` points at `len` readable bytes (or is NULL with `len` 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_set_label_style(
+    a: *mut LumenApp,
+    id: u32,
+    s: *const u8,
+    len: usize,
+    text_style: u8,
+    role: u8,
+    align: u8,
+) -> i32 {
+    let (Some(t), Some(r)) = (style::TextRole::from_u8(text_style), style::Role::from_u8(role)) else { return -1 };
+    let (f, st) = (fallback(), fallback().text(t));
+    let (color, weight) = (packed(f.color(r)), u8::from(st.weight >= 550));
+    // SAFETY: the caller's promise, passed on.
+    unsafe { lumen_set_label_mixed(a, id, s, len, st.size, color, align, weight, text_style, role) }
+}
+
+/// The node's text with raw values and tokens mixed (D88): `text_style` and `role` are tokens or `LUMEN_RAW`
+/// (then `size` and `weight`, or `color`, are drawn). -1: not a token.
+///
+/// # Safety
+/// `s` points at `len` readable bytes (or is NULL with `len` 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_set_label_mixed(
+    a: *mut LumenApp,
+    id: u32,
+    s: *const u8,
+    len: usize,
+    size: f32,
+    color: u32,
+    align: u8,
+    weight: u8,
+    text_style: u8,
+    role: u8,
+) -> i32 {
+    let (Some(style), Some(role)) = (wire(text_style, style::TextRole::from_u8), wire(role, style::Role::from_u8))
+    else {
+        return -1;
+    };
+    // SAFETY: the caller's promise.
+    let (Some(a), Some(text)) = (app(a), unsafe { text(s, len) }) else { return -1 };
+    status(a.conn.send(&Msg::Label(appproto::Label { id, text, size, color, align, weight, role, style })))
 }
 
 /// A tap on the node sends a Tapped event with `tag` (0: none).
@@ -280,7 +389,18 @@ pub extern "C" fn lumen_set_tap(a: *mut LumenApp, id: u32, tag: u32) -> i32 {
 /// Opacity (0–1) and scale; the system animates to them.
 #[unsafe(no_mangle)]
 pub extern "C" fn lumen_set_look(a: *mut LumenApp, id: u32, opacity: f32, scale: f32) -> i32 {
-    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Look(appproto::Look { id, opacity, scale }))))
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Look(appproto::Look { id, opacity, scale, spring: 0 }))))
+}
+
+/// Opacity and scale, and how changes of this node and its children move: a spring token (`LUMEN_SPRING_*`).
+/// -1: not a token.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_look_spring(a: *mut LumenApp, id: u32, opacity: f32, scale: f32, spring: u8) -> i32 {
+    if style::Motion::from_u8(spring).is_none() {
+        return -1;
+    }
+    let look = appproto::Look { id, opacity, scale, spring: spring.saturating_add(1) };
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Look(look))))
 }
 
 /// Shows everything sent since the last commit, at once.
@@ -500,6 +620,28 @@ pub unsafe extern "C" fn lumen_granted_name(a: *mut LumenApp, buf: *mut u8, cap:
 
 #[cfg(test)]
 mod tests {
+    /// The C header's token numbers are the tokens' places in the style crate.
+    #[test]
+    fn header_tokens_match_the_style() {
+        let h = include_str!("../../../sdk/include/lumen/lumen.h");
+        let check = |prefix: &str, names: Vec<&str>| {
+            let got: Vec<(String, usize)> = h
+                .lines()
+                .filter_map(|l| l.strip_prefix("#define ")?.strip_prefix(prefix))
+                .filter_map(|l| l.split_once(' '))
+                .map(|(n, v)| (n.to_lowercase(), v.trim().parse().unwrap()))
+                .collect();
+            let want: Vec<(String, usize)> = names.iter().enumerate().map(|(i, n)| (n.to_string(), i)).collect();
+            assert_eq!(got, want, "{prefix}");
+        };
+        check("LUMEN_ROLE_", style::Role::ALL.iter().map(|t| t.name()).collect());
+        check("LUMEN_TEXT_", style::TextRole::ALL.iter().map(|t| t.name()).collect());
+        check("LUMEN_RADIUS_", style::Radius::ALL.iter().map(|t| t.name()).collect());
+        check("LUMEN_ELEVATION_", style::Elevation::ALL.iter().map(|t| t.name()).collect());
+        check("LUMEN_SPRING_", style::Motion::ALL.iter().map(|t| t.name()).collect());
+        assert_eq!(super::packed([1.0, 0.5, 0.0, 1.0]), 0xff80_00ff);
+    }
+
     use super::*;
 
     #[test]

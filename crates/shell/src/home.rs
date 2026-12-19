@@ -176,7 +176,9 @@ const SUBJECTS: [&str; 6] =
     ["Lunch on Friday?", "The photos from the trip", "Build is green", "Re: plans", "Invoice", "Tickets"];
 
 pub struct Home {
-    /// The system style as the user chose it (D110): what pages, sheets and rows are drawn with.
+    /// What the user chose for the system style, and that style (D110): what pages, sheets and rows are drawn
+    /// with.
+    pub choices: style::Choices,
     pub style: style::Style,
     /// The same style, dark: what is drawn over the wallpaper, which is dark in both modes.
     pub night: style::Style,
@@ -356,7 +358,8 @@ impl Home {
     fn status_bar(&self) -> View<Msg> {
         // Over the wallpaper: the dark style's glass roles; over a page of the user's style (Settings, with no
         // lock screen on it): that style's ink. The bar's height is fixed, so its text is too.
-        let page = self.settings.is_some() && self.lock.is_none() && self.first.is_none();
+        let app_open = self.open.and_then(|i| self.tiles.get(i)).is_some_and(|t| t.is_app());
+        let page = (self.settings.is_some() || app_open) && self.lock.is_none() && self.first.is_none();
         let (n, ink) = if page { (&self.style, Role::OnSurface) } else { (&self.night, Role::OnGlass) };
         let (white, track) = (n.color(ink), n.color_at(ink, 0.34));
         let time = text(self.clock.clone(), &self.semibold, 14.0).color(white).key(STATUS + 1);
@@ -880,6 +883,10 @@ impl App for Home {
         }
     }
 
+    fn shade(&self) -> f32 {
+        self.style.shadow()
+    }
+
     fn view(&self) -> View<Msg> {
         // The date, large, floating on the sky (the time is in the status bar).
         let (day, rest) = self.date.split_once(", ").unwrap_or((&self.date, ""));
@@ -980,20 +987,31 @@ impl App for Home {
             };
             let body = if t.1.is_app() {
                 // An app's window: its own UI (empty until its first commit).
-                let ui = self.remote.as_ref().map(|s| s.view(&self.regular, &self.semibold, &Msg::Remote));
+                // Tokens the app named are resolved in the user's style here, at every rebuild: a change of
+                // style restyles the app with no message to it (D110 (2)).
+                let fonts = ui::Fonts { regular: self.regular.clone(), semibold: self.semibold.clone() };
+                let ui = self.remote.as_ref().map(|s| s.view(&self.style, &fonts, &Msg::Remote));
                 ui.unwrap_or_else(|| column(vec![])).grow(1.0).key(LIST + 1)
             } else {
                 list(MESSAGES, 72.0, message).spacing(8.0).padding_each(0.0, 8.0, 0.0, 0.0).grow(1.0).key(LIST)
             };
+            // An app's window is a page of the user's style (what the roles an app names are read on); a
+            // stand-in tile's window keeps the tile's own colour.
+            let st = &self.style;
+            let (ground, ink, dim) = if t.1.is_app() {
+                (st.color(Role::Background), st.color(Role::OnSurface), st.color(Role::OnSurfaceDim))
+            } else {
+                ([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], [1.0; 4], [1.0, 1.0, 1.0, 0.75])
+            };
             let window = column(vec![
-                text(name, &self.semibold, 34.0),
-                text("Tap to go back, drag to scroll", &self.regular, 15.0).color([1.0, 1.0, 1.0, 0.75]),
+                text(name, &self.semibold, st.text(TextRole::Display).size).color(ink),
+                text("Tap to go back, drag to scroll", &self.regular, st.text(TextRole::Body).size).color(dim),
                 body,
             ])
-            .spacing(8.0)
+            .spacing(st.space(Space::S))
             .main(Main::Start)
             .cross(Cross::Stretch)
-            .fill([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], 28.0, 16.0)
+            .fill(ground, st.radius(Radius::Xl), st.elevation(Elevation::High))
             .key(1000 + i as u64)
             .on_tap(Msg::Close);
             layers.push(window.padding_each(24.0, 72.0, 24.0, 24.0));
@@ -1085,6 +1103,7 @@ pub(crate) mod tests {
             )
         };
         Home {
+            choices: style::Choices::default(),
             style: style::Style::default(),
             night: style::Style::default(),
             regular: f(),
@@ -1249,6 +1268,25 @@ pub(crate) mod tests {
         h.update(Msg::FirstNext);
         h.update(Msg::FirstDone);
         assert!(h.first.is_none() && h.pin_ask.is_none());
+    }
+
+    /// Appearance in Settings switches the whole style at once: pages take the new one, what lies on the
+    /// wallpaper stays dark, shadows soften on light pages.
+    #[test]
+    fn appearance_switches_the_style() {
+        use style::Role;
+        let mut h = home();
+        h.tiles = tiles(&[], &[], &[], false);
+        h.update(Msg::Open(h.tiles.len() - 1));
+        assert!(h.settings.is_some() && h.style.dark && h.shade() == 1.0);
+        let dark = h.style.color(Role::Background);
+        h.update(Msg::SettingsRow(4));
+        assert!(!h.style.dark && !h.choices.dark && h.night.dark);
+        assert_ne!(h.style.color(Role::Background), dark);
+        assert_eq!(h.night.color(Role::Background), dark);
+        assert!(h.shade() < 1.0);
+        h.update(Msg::SettingsRow(4));
+        assert_eq!((h.style.dark, h.style.color(Role::Background)), (true, dark));
     }
 
     #[test]

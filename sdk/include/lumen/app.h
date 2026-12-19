@@ -53,6 +53,9 @@
 #define LUMEN_FILL_COLOR 2 /* u32 */
 #define LUMEN_FILL_RADIUS 3 /* f32 */
 #define LUMEN_FILL_ELEVATION 4 /* f32 */
+#define LUMEN_FILL_ROLE 5 /* u8 */
+#define LUMEN_FILL_RADIUS_ROLE 6 /* u8 */
+#define LUMEN_FILL_ELEVATION_ROLE 7 /* u8 */
 
 /* Label (from the app) */
 #define LUMEN_MSG_LABEL 6
@@ -62,6 +65,8 @@
 #define LUMEN_LABEL_COLOR 4 /* u32 */
 #define LUMEN_LABEL_ALIGN 5 /* u8 */
 #define LUMEN_LABEL_WEIGHT 6 /* u8 */
+#define LUMEN_LABEL_ROLE 7 /* u8 */
+#define LUMEN_LABEL_STYLE 8 /* u8 */
 
 /* Tap (from the app) */
 #define LUMEN_MSG_TAP 7
@@ -73,6 +78,7 @@
 #define LUMEN_LOOK_ID 1 /* u32 */
 #define LUMEN_LOOK_OPACITY 2 /* f32 */
 #define LUMEN_LOOK_SCALE 3 /* f32 */
+#define LUMEN_LOOK_SPRING 4 /* u8 */
 
 /* Commit (from the app) */
 #define LUMEN_MSG_COMMIT 9

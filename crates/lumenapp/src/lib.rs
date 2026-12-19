@@ -22,6 +22,10 @@ use std::io;
 
 pub use lumenc::Layout;
 
+/// The system style's tokens (D110): an app names them, the system gives the values of the user's style and
+/// restyles the app when the user changes it.
+pub use style::{Elevation, Motion, Radius, Role, Space, TextRole};
+
 /// The app's own data folder (D64; installed apps only): kept across restarts and reboots, removed at uninstall.
 /// `data::read(name, max)` and `data::write(name, bytes)`: plain names, whole files (old or new after a crash).
 pub use lumenc::data;
@@ -148,6 +152,24 @@ impl App {
         })
     }
 
+    /// A card in the system style: it follows the user's theme (dark or light, accent, contrast, roundness).
+    pub fn fill_style(&mut self, n: Node, role: Role, radius: Radius, elevation: Elevation) -> io::Result<()> {
+        ok(lumenc::lumen_set_fill_style(self.0, n.0, role as u8, radius as u8, elevation as u8))
+    }
+
+    /// Text in a text style and a colour role of the system style: it follows the user's theme and text size.
+    pub fn label_style(&mut self, n: Node, text: &str, style: TextRole, role: Role, align: Align) -> io::Result<()> {
+        // SAFETY: a live string of that length.
+        ok(unsafe {
+            lumenc::lumen_set_label_style(self.0, n.0, text.as_ptr(), text.len(), style as u8, role as u8, align as u8)
+        })
+    }
+
+    /// Opacity and scale, with the spring that moves changes of this node and its children.
+    pub fn look_spring(&mut self, n: Node, opacity: f32, scale: f32, spring: Motion) -> io::Result<()> {
+        ok(lumenc::lumen_set_look_spring(self.0, n.0, opacity, scale, spring as u8))
+    }
+
     pub fn on_tap(&mut self, n: Node, tag: u32) -> io::Result<()> {
         ok(lumenc::lumen_set_tap(self.0, n.0, tag))
     }
@@ -240,25 +262,64 @@ impl App {
         Ok(n)
     }
 
-    /// A line of text.
+    /// A line of text at a size of the app's own choosing (units), in the system's text colour.
     pub fn text(&mut self, parent: Node, text: &str, size: f32) -> io::Result<Node> {
         let n = self.node(parent)?;
-        self.label(n, text, size, WHITE, false)?;
+        self.set_text(n, text, size)?;
         Ok(n)
     }
 
     pub fn set_text(&mut self, n: Node, text: &str, size: f32) -> io::Result<()> {
-        self.label(n, text, size, WHITE, false)
+        self.sized(n, text, size, Role::OnSurface)
     }
 
-    /// A card with a label that sends `tag` when tapped (56 units tall: above the 48-unit touch minimum).
+    /// Text at a raw size in a colour role (the size is the app's, the colour follows the style).
+    fn sized(&mut self, n: Node, text: &str, size: f32, role: Role) -> io::Result<()> {
+        // The raw colour beside the role is what a system without the role would draw: white, as before.
+        // SAFETY: a live string of that length.
+        ok(unsafe {
+            lumenc::lumen_set_label_mixed(
+                self.0,
+                n.0,
+                text.as_ptr(),
+                text.len(),
+                size,
+                WHITE,
+                Align::Start as u8,
+                0,
+                lumenc::RAW,
+                role as u8,
+            )
+        })
+    }
+
+    /// A line of text in a text style of the system (it follows the user's text size), in the text colour.
+    pub fn styled(&mut self, parent: Node, text: &str, style: TextRole) -> io::Result<Node> {
+        let n = self.node(parent)?;
+        self.label_style(n, text, style, Role::OnSurface, Align::Start)?;
+        Ok(n)
+    }
+
+    /// A button in the system style that sends `tag` when tapped (56 units tall: above the 48-unit touch
+    /// minimum): a quiet pane with the label on it.
     pub fn button(&mut self, parent: Node, text: &str, tag: u32) -> io::Result<Node> {
         let b = self.node(parent)?;
         self.layout(b, Layout { cross: 1, main: 1, height_kind: 1, height: 56.0, ..Default::default() })?;
-        self.fill(b, 0xffff_ff2e, 18.0, 4.0)?;
+        self.fill_style(b, Role::Surface, Radius::L, Elevation::Low)?;
         self.on_tap(b, tag)?;
         let l = self.node(b)?;
-        self.label(l, text, 17.0, WHITE, true)?;
+        self.label_style(l, text, TextRole::Subheading, Role::OnSurface, Align::Center)?;
+        Ok(b)
+    }
+
+    /// The main button of a screen: filled with the user's accent.
+    pub fn accent_button(&mut self, parent: Node, text: &str, tag: u32) -> io::Result<Node> {
+        let b = self.node(parent)?;
+        self.layout(b, Layout { cross: 1, main: 1, height_kind: 1, height: 56.0, ..Default::default() })?;
+        self.fill_style(b, Role::Accent, Radius::Full, Elevation::None)?;
+        self.on_tap(b, tag)?;
+        let l = self.node(b)?;
+        self.label_style(l, text, TextRole::Subheading, Role::OnAccent, Align::Center)?;
         Ok(b)
     }
 }

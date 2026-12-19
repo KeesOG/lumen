@@ -49,6 +49,9 @@ pub struct Fill {
     pub color: u32,
     pub radius: f32,
     pub elevation: f32,
+    pub role: u8,
+    pub radius_role: u8,
+    pub elevation_role: u8,
 }
 
 /// From the app.
@@ -60,6 +63,8 @@ pub struct Label {
     pub color: u32,
     pub align: u8,
     pub weight: u8,
+    pub role: u8,
+    pub style: u8,
 }
 
 /// From the app.
@@ -75,6 +80,7 @@ pub struct Look {
     pub id: u32,
     pub opacity: f32,
     pub scale: f32,
+    pub spring: u8,
 }
 
 /// From the app.
@@ -269,6 +275,9 @@ impl Msg {
                 w.u32(2, m.color);
                 w.f32(3, m.radius);
                 w.f32(4, m.elevation);
+                w.u8(5, m.role);
+                w.u8(6, m.radius_role);
+                w.u8(7, m.elevation_role);
                 let _ = m;
             }
             Msg::Label(m) => {
@@ -278,6 +287,8 @@ impl Msg {
                 w.u32(4, m.color);
                 w.u8(5, m.align);
                 w.u8(6, m.weight);
+                w.u8(7, m.role);
+                w.u8(8, m.style);
                 let _ = m;
             }
             Msg::Tap(m) => {
@@ -289,6 +300,7 @@ impl Msg {
                 w.u32(1, m.id);
                 w.f32(2, m.opacity);
                 w.f32(3, m.scale);
+                w.u8(4, m.spring);
                 let _ = m;
             }
             Msg::Commit(m) => {
@@ -435,7 +447,10 @@ impl Msg {
                         (2, ty::U32) => m.color = r.u32()?,
                         (3, ty::F32) => m.radius = r.f32()?,
                         (4, ty::F32) => m.elevation = r.f32()?,
-                        (1 | 2 | 3 | 4, t) => return Err(Error::Type { field: n, got: t }),
+                        (5, ty::U8) => m.role = r.u8()?,
+                        (6, ty::U8) => m.radius_role = r.u8()?,
+                        (7, ty::U8) => m.elevation_role = r.u8()?,
+                        (1 | 2 | 3 | 4 | 5 | 6 | 7, t) => return Err(Error::Type { field: n, got: t }),
                         (_, t) => r.skip(t)?,
                     }
                 }
@@ -453,7 +468,9 @@ impl Msg {
                         (4, ty::U32) => m.color = r.u32()?,
                         (5, ty::U8) => m.align = r.u8()?,
                         (6, ty::U8) => m.weight = r.u8()?,
-                        (1 | 2 | 3 | 4 | 5 | 6, t) => return Err(Error::Type { field: n, got: t }),
+                        (7, ty::U8) => m.role = r.u8()?,
+                        (8, ty::U8) => m.style = r.u8()?,
+                        (1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, t) => return Err(Error::Type { field: n, got: t }),
                         (_, t) => r.skip(t)?,
                     }
                 }
@@ -482,7 +499,8 @@ impl Msg {
                         (1, ty::U32) => m.id = r.u32()?,
                         (2, ty::F32) => m.opacity = r.f32()?,
                         (3, ty::F32) => m.scale = r.f32()?,
-                        (1 | 2 | 3, t) => return Err(Error::Type { field: n, got: t }),
+                        (4, ty::U8) => m.spring = r.u8()?,
+                        (1 | 2 | 3 | 4, t) => return Err(Error::Type { field: n, got: t }),
                         (_, t) => r.skip(t)?,
                     }
                 }

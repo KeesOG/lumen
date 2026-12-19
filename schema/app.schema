@@ -40,11 +40,18 @@ message 4 Layout app {
     11 scroll: bool
 }
 # A rounded card behind the node's children.
+# Style (D110): a `role`, `radius_role` or `elevation_role` that is not 0 names a token of the system style (its
+# number in crates/style + 1) in place of the raw value beside it; the system resolves it, and restyles the node
+# when the user changes the style, with no message to the app. A token number this system does not know falls
+# back to the raw value, so an app sends both.
 message 5 Fill app {
     1 id: u32
     2 color: u32        # 0xRRGGBBAA
     3 radius: f32
     4 elevation: f32
+    5 role: u8          # colour role + 1 (0: `color`)
+    6 radius_role: u8   # radius token + 1 (0: `radius`)
+    7 elevation_role: u8    # elevation token + 1 (0: `elevation`)
 }
 message 6 Label app {
     1 id: u32
@@ -53,6 +60,8 @@ message 6 Label app {
     4 color: u32         # 0xRRGGBBAA
     5 align: u8          # 0 start, 1 center, 2 end
     6 weight: u8         # 0 regular, 1 semibold
+    7 role: u8           # colour role + 1 (0: `color`)
+    8 style: u8          # text style + 1: its size (with the user's text size) and weight (0: `size`, `weight`)
 }
 # A tap on the node sends Tapped with `tag` (0: taps go to the node under it).
 message 7 Tap app {
@@ -63,6 +72,7 @@ message 8 Look app {
     1 id: u32
     2 opacity: f32
     3 scale: f32
+    4 spring: u8         # how changes of this node and its children move: spring token + 1 (0: inherited)
 }
 message 9 Commit app {
     1 frame: u32

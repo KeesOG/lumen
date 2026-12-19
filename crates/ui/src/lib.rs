@@ -23,6 +23,10 @@ pub trait App {
     type Msg: Clone;
     fn update(&mut self, msg: Self::Msg);
     fn view(&self) -> View<Self::Msg>;
+    /// How strong shadows are, 0 to 1 (1: the renderer's own, made for dark pages; a light style asks for less).
+    fn shade(&self) -> f32 {
+        1.0
+    }
 }
 
 /// The layers a view may have, back to front.
@@ -114,14 +118,28 @@ struct Group {
     waiting: bool,
 }
 
-/// A colour change in flight (D32 (3)): the layer is repainted once in its new colour, and its old paint, as a
-/// layer of its own right over it that follows it exactly, fades out. A card's or text's pixels are linear in its
+/// A colour change in flight (D32 (3)): the layer in its new colour, and the layer it was (its old paint, still
+/// in its cache) right over it, following it exactly and fading out. A card's or text's pixels are linear in its
 /// colour, so the two together show the colour between them; nothing is repainted while it moves (D30).
 struct Ghost {
     id: LayerId,
     /// How much of the old colour shows, 1 to 0.
     fade: Value,
-    color: [f32; 4],
+}
+
+/// A colour change being made ready (D36): the new paint in a hidden layer of its own under the layer it will
+/// replace, painted ahead within the renderer's budget while the old one still shows. When every one is painted
+/// they take their layers' places in one frame that paints nothing, and the old layers fade out over them as
+/// [`Ghost`]s. So a change of every colour on the screen at once (the user switches the style) costs no frame
+/// its time: before this, each layer was painted twice in the frame of the change.
+struct Fresh {
+    id: LayerId,
+    /// The spring of the fade to come.
+    spring: Spring,
+    /// Frames since it was made or its paint last changed: it has been through the renderer once at 1.
+    age: u32,
+    /// The renderer has not painted it yet ([`Ui::waiting`]).
+    waiting: bool,
 }
 
 /// A paint's colour, if it is one a change can animate (cards and text).
@@ -179,6 +197,8 @@ pub struct Ui<A: App> {
     lifted: Option<u64>,
     /// Colour changes in flight, by the layer they belong to.
     ghosts: HashMap<(u64, Role), Ghost>,
+    /// Colour changes being made ready, by the layer they will replace.
+    fresh: HashMap<(u64, Role), Fresh>,
     /// What a resting finger sends ([`View::on_hold`]), when next (s), and whether it has sent it yet.
     hold: Option<(A::Msg, f64, bool)>,
 }
@@ -237,6 +257,7 @@ impl<A: App> Ui<A> {
             press: None,
             lifted: None,
             ghosts: HashMap::new(),
+            fresh: HashMap::new(),
             hold: None,
         }
     }
@@ -264,11 +285,51 @@ impl<A: App> Ui<A> {
         fx
     }
 
-    /// Tells the toolkit which groups the renderer has not made ready yet ([`render::Renderer::waiting`], after each
-    /// frame drawn): their fade waits until they are (D36).
-    pub fn waiting(&mut self, groups: &[LayerId]) {
+    /// Tells the toolkit which hidden layers the renderer has not made ready yet ([`render::Renderer::waiting`],
+    /// after each frame drawn): a group's fade and a colour change wait until theirs are (D36).
+    pub fn waiting(&mut self, layers: &[LayerId]) {
         for g in &mut self.groups {
-            g.waiting = groups.contains(&g.id);
+            g.waiting = layers.contains(&g.id);
+        }
+        for f in self.fresh.values_mut() {
+            f.waiting = layers.contains(&f.id);
+        }
+    }
+
+    /// Colour changes made ready take their layers' places, all in one frame, once every one is painted (and has
+    /// been through the renderer at all): the old layers stay over them and fade out.
+    fn swap_fresh(&mut self, t: f64) {
+        if self.fresh.is_empty() || !self.fresh.values().all(|f| f.age >= 1 && !f.waiting) {
+            return;
+        }
+        for (key, f) in std::mem::take(&mut self.fresh) {
+            let Some(l) = self.live.get_mut(&key) else {
+                self.scene.remove(f.id);
+                continue;
+            };
+            let old = std::mem::replace(&mut l.id, f.id);
+            // A change still fading when the next one lands ends there: one old layer fades at a time.
+            if let Some(g) = self.ghosts.remove(&key) {
+                self.scene.remove(g.id);
+                self.order.retain(|id| *id != g.id);
+            }
+            let mut fade = Value::new(1.0);
+            fade.retarget(0.0, f.spring, t);
+            self.ghosts.insert(key, Ghost { id: old, fade });
+        }
+    }
+
+    /// Keeps each colour change in the making exactly under the layer it will replace, hidden.
+    fn place_fresh(&mut self) {
+        for (k, f) in &self.fresh {
+            let owner = self.live.get(k).and_then(|l| self.scene.get(l.id));
+            let Some(o) = owner.map(|o| (o.at, o.size, o.scale, o.clip)) else { continue };
+            let Some(layer) = self.scene.place(f.id) else { continue };
+            (layer.at, layer.scale, layer.opacity, layer.clip) = (o.0, o.2, 0.0, o.3);
+            self.scene.resize(f.id, o.1);
+        }
+        for f in self.fresh.values_mut() {
+            f.age = f.age.saturating_add(1);
         }
     }
 
@@ -518,6 +579,7 @@ impl<A: App> Ui<A> {
             let ids: std::collections::HashSet<LayerId> = self.scene.layers().map(|(id, _)| id).collect();
             self.order.retain(|id| ids.contains(id));
         }
+        self.swap_fresh(t);
         let fx = self.scroll_fx(t);
         let all = self.live.iter().map(|(&(_, r), l)| (r, l)).chain(self.dying.iter().map(|(r, l)| (*r, l)));
         for (role, l) in all {
@@ -537,6 +599,9 @@ impl<A: App> Ui<A> {
             }
         }
         self.place_ghosts(t);
+        // A colour change in the making keeps the frames coming: the renderer paints it over them.
+        moving |= !self.fresh.is_empty();
+        self.place_fresh();
         moving |= self.ghosts.values().any(|g| !g.fade.settled(t));
         self.place_groups(t);
         let scrolled = std::mem::take(&mut self.scrolled);
@@ -641,8 +706,9 @@ impl<A: App> Ui<A> {
                         layer.group = None;
                     }
                 }
-                for g in self.ghosts.values() {
-                    if let Some(layer) = self.scene.place(g.id).filter(|l| l.group == Some(gid)) {
+                let more = self.ghosts.values().map(|g| g.id).chain(self.fresh.values().map(|f| f.id));
+                for id in more.collect::<Vec<_>>() {
+                    if let Some(layer) = self.scene.place(id).filter(|l| l.group == Some(gid)) {
                         layer.group = None;
                     }
                 }
@@ -719,6 +785,7 @@ impl<A: App> Ui<A> {
             *sizes.entry(top_new(it).expect("a new view is on its own line")).or_default() += layers_of(it);
         }
         let mut grouped = std::collections::HashSet::new();
+        let shade = self.app.shade().clamp(0.0, 1.0);
         // A lifted view's layers go over all others (under what is leaving).
         let mut top = vec![];
         for it in &items {
@@ -757,7 +824,8 @@ impl<A: App> Ui<A> {
                 // The label's offset scales with the view; the shadow's drop does not.
                 let k = if role == Role::Label { it.scale } else { 1.0 };
                 let centre = [it.centre[0] + off[0] * k, it.centre[1] + off[1] * k];
-                let target = [centre[0], centre[1], size[0], size[1], it.opacity, it.scale];
+                let opacity = if role == Role::Shadow { it.opacity * shade } else { it.opacity };
+                let target = [centre[0], centre[1], size[0], size[1], opacity, it.scale];
                 match self.live.get_mut(&key) {
                     Some(l) => {
                         for (v, &x) in l.v.iter_mut().zip(&target) {
@@ -774,34 +842,42 @@ impl<A: App> Ui<A> {
                         }
                         (l.under, l.list) = (it.under, it.list);
                         let old = self.scene.get(l.id).map(|x| x.paint().clone());
-                        if let Some(old) = old.filter(|o| *o != paint)
-                            && let (Some(was), Some(now)) = (color_of(&old), color_of(&paint))
-                            && with_color(&old, now) == paint
-                        {
-                            // Only its colour changed: the old one fades out over the new (from what shows now, if
-                            // a change is still in flight).
-                            let shows = match self.ghosts.get(&key) {
-                                Some(g) => {
-                                    let f = g.fade.at(t).0.clamp(0.0, 1.0);
-                                    std::array::from_fn(|i| g.color[i] * f + was[i] * (1.0 - f))
+                        let recolour = old.as_ref().filter(|o| **o != paint).is_some_and(|o| {
+                            color_of(o).is_some() && color_of(&paint).is_some_and(|now| with_color(o, now) == paint)
+                        });
+                        if recolour {
+                            // Only its colour changed: the new paint is made ready in a hidden layer under it
+                            // ([`Fresh`]); this layer shows the old one until then, and then fades out over it.
+                            match self.fresh.get_mut(&key) {
+                                Some(f) => {
+                                    if self.scene.get(f.id).is_some_and(|x| *x.paint() != paint) {
+                                        self.scene.set_paint(f.id, paint);
+                                        f.age = 0;
+                                    }
+                                    f.spring = it.spring;
                                 }
-                                None => was,
-                            };
-                            let id = match self.ghosts.get(&key) {
-                                Some(g) => g.id,
-                                None => self.scene.add([0.0; 2], [1.0; 2], old.clone()),
-                            };
-                            self.scene.set_paint(id, with_color(&old, shows));
-                            if let Some(layer) = self.scene.place(id) {
-                                layer.group = l.group;
+                                None => {
+                                    let id = self.scene.add([0.0; 2], size, paint);
+                                    if let Some(layer) = self.scene.place(id) {
+                                        (layer.group, layer.opacity) = (l.group, 0.0);
+                                    }
+                                    let f = Fresh { id, spring: it.spring, age: 0, waiting: false };
+                                    self.fresh.insert(key, f);
+                                }
                             }
-                            let mut fade = Value::new(1.0);
-                            fade.retarget(0.0, it.spring, t);
-                            self.ghosts.insert(key, Ghost { id, fade, color: shows });
+                        } else {
+                            // The same paint as shown (a change taken back before it was ready), or more than
+                            // the colour changed: nothing is in the making any more.
+                            if let Some(f) = self.fresh.remove(&key) {
+                                self.scene.remove(f.id);
+                            }
+                            self.scene.set_paint(l.id, paint);
                         }
-                        self.scene.set_paint(l.id, paint);
                         if let Some(g) = l.group.filter(|g| grouped.insert(*g)) {
                             order.push(g);
+                        }
+                        if let Some(f) = self.fresh.get(&key) {
+                            order.push(f.id);
                         }
                         order.push(l.id);
                         if let Some(g) = self.ghosts.get(&key) {
@@ -868,6 +944,9 @@ impl<A: App> Ui<A> {
             let mut l = self.live.remove(&k).expect("listed");
             if let Some(g) = self.ghosts.remove(&k) {
                 self.scene.remove(g.id);
+            }
+            if let Some(f) = self.fresh.remove(&k) {
+                self.scene.remove(f.id);
             }
             // Where its scrolling view had it, if that view goes too.
             l.kept = l.under.filter(|p| !self.scrolls.contains_key(p)).and_then(|p| before.get(&p).copied());
@@ -1360,34 +1439,62 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_change_fades_the_old_paint_out_over_the_new_without_repainting_while_it_moves() {
-        let (blue, red) = ([0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0]);
-        let mut u = Ui::new(Swatch { font: inter(), fill: blue, ink: [1.0; 4] }, [360.0, 640.0], 1.0, Mode::Beautiful);
+    fn a_colour_change_is_painted_ahead_then_the_old_paint_fades_out_over_the_new() {
+        let (blue, red, green) = ([0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let (white, black) = ([1.0; 4], [0.0, 0.0, 0.0, 1.0]);
+        let mut u = Ui::new(Swatch { font: inter(), fill: blue, ink: white }, [360.0, 640.0], 1.0, Mode::Beautiful);
         u.frame(0);
         assert_eq!(u.scene.layers().count(), 3, "shadow, card, label");
         let color = |l: &render::Layer| color_of(l.paint()).unwrap();
-        u.with(|a| (a.fill, a.ink) = (red, [0.0, 0.0, 0.0, 1.0]));
+        let layers = |u: &Ui<Swatch>| u.scene.layers().map(|(id, l)| (id, l.clone())).collect::<Vec<_>>();
+        let was = layers(&u);
+        u.with(|a| (a.fill, a.ink) = (red, black));
         assert!(u.frame(10 * MS));
-        // Card and label repainted in their new colours, each with its old paint right over it.
-        let ls: Vec<_> = u.scene.layers().map(|(_, l)| l.clone()).collect();
+        // The new paints are hidden layers right under the old ones, which show as before and are not repainted.
+        let ls = layers(&u);
         assert_eq!(ls.len(), 5);
-        assert_eq!((color(&ls[1]), color(&ls[2])), (red, blue));
-        assert_eq!((color(&ls[3]), color(&ls[4])), ([0.0, 0.0, 0.0, 1.0], [1.0; 4]));
-        assert_eq!((ls[2].at, ls[2].size, ls[2].opacity), (ls[1].at, ls[1].size, 1.0));
+        let look = |l: &render::Layer| (color(l), l.opacity);
+        assert_eq!((look(&ls[1].1), look(&ls[2].1)), ((red, 0.0), (blue, 1.0)));
+        assert_eq!((look(&ls[3].1), look(&ls[4].1)), ((black, 0.0), (white, 1.0)));
+        assert_eq!((ls[1].1.at, ls[1].1.size), (ls[2].1.at, ls[2].1.size));
+        assert_eq!((ls[2].0, ls[2].1.version()), (was[1].0, was[1].1.version()), "the old card is as it was");
+        // While the renderer has one of them still to paint, nothing changes, and the frames keep coming.
+        u.waiting(&[ls[3].0]);
+        assert!(u.frame(20 * MS));
+        assert_eq!(
+            layers(&u).iter().skip(1).map(|(_, l)| look(l)).collect::<Vec<_>>(),
+            ls.iter().skip(1).map(|(_, l)| look(l)).collect::<Vec<_>>()
+        );
+        // Ready: they take the places in one frame that paints nothing (every layer is the version it was).
+        u.waiting(&[]);
+        assert!(u.frame(30 * MS));
+        let swapped = layers(&u);
+        assert_eq!(swapped.len(), 5);
+        assert_eq!((look(&swapped[1].1), color(&swapped[2].1)), ((red, 1.0), blue));
+        assert_eq!((look(&swapped[3].1), color(&swapped[4].1)), ((black, 1.0), white));
+        assert!(swapped.iter().zip(&ls).all(|(a, b)| a.0 == b.0 && a.1.version() == b.1.version()));
         // Half-way: the old colour fading, nothing repainted.
-        u.frame(150 * MS);
-        let mid: Vec<_> = u.scene.layers().map(|(_, l)| l.clone()).collect();
-        assert!(mid[2].opacity > 0.05 && mid[2].opacity < 0.95, "{}", mid[2].opacity);
-        assert!(mid.iter().zip(&ls).all(|(a, b)| a.version() == b.version()));
-        // Changed again in flight: the new old paint is the colour showing now, so nothing jumps.
-        let f = mid[2].opacity;
-        u.with(|a| a.fill = [0.0, 1.0, 0.0, 1.0]);
-        u.frame(150 * MS);
-        let now: Vec<_> = u.scene.layers().map(|(_, l)| l.clone()).collect();
-        assert_eq!(now.len(), 5);
-        let shows = color(&now[2]);
-        assert!((shows[2] - f).abs() < 1e-4 && (shows[0] - (1.0 - f)).abs() < 1e-4, "{shows:?} at {f}");
-        assert_eq!((color(&now[1]), now[2].opacity), ([0.0, 1.0, 0.0, 1.0], 1.0));
+        u.frame(180 * MS);
+        let mid = layers(&u);
+        assert!(mid[2].1.opacity > 0.05 && mid[2].1.opacity < 0.95, "{}", mid[2].1.opacity);
+        assert!(mid.iter().zip(&ls).all(|(a, b)| a.1.version() == b.1.version()));
+        // Changed again in flight: made ready the same way, under what shows.
+        u.with(|a| a.fill = green);
+        u.frame(190 * MS);
+        let again = layers(&u);
+        assert_eq!(again.len(), 6);
+        assert_eq!((look(&again[1].1), color(&again[2].1), color(&again[3].1)), ((green, 0.0), red, blue));
+        // Taken back before it was ready: nothing is in the making any more.
+        u.with(|a| a.fill = red);
+        u.frame(200 * MS);
+        assert_eq!(layers(&u).len(), 5);
+        // And changed for good: the layer that showed fades over the new one; the older fade ends.
+        u.with(|a| a.fill = green);
+        u.frame(210 * MS);
+        u.frame(220 * MS);
+        let last = layers(&u);
+        assert_eq!(last.len(), 5);
+        assert_eq!((look(&last[1].1), color(&last[2].1)), ((green, 1.0), red));
         // Settled: the old paints go.
         assert!(u.frame(3000 * MS));
         u.frame(3010 * MS);
