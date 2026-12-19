@@ -143,3 +143,12 @@ Found on the way: std waits on `/dev/random` before it reads `/dev/urandom` whil
 init now makes that node first too (the crash store held an init panic "failed to generate random data:
 NotFound" at 1.35 s of unknown date; six starts after the change showed none new). Dev builds mount the
 kernel's crash store at `/sys/fs/pstore`.
+
+**Whole-disk nodes, 2026-12-19 (D115).** Installed, a whole disk of the phone's own storage (by the
+bootloader's word) gets no device node: device ✅ (`mmcblk0` and its boot areas are gone from `/dev/block`,
+304 nodes instead of 308, the phone starts, Wi-Fi online). A phone whose bootloader names no storage keeps
+those nodes. `nvram_daemon` run once by hand through the bridge with all of this in place: exit 0, reports
+ready, reads the Wi-Fi, Bluetooth and ADC calibration files, writes only into the copy, and `nvram`,
+`proinfo`, `nvdata` read back read-only after it. It is not started at boot: the rule for that is with the
+maintainer.
+

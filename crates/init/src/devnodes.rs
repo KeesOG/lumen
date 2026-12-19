@@ -32,6 +32,17 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
     if crate::try_mode() && get("SUBSYSTEM").as_deref() == Some("bsg") {
         return Ok((false, false));
     }
+    // Installed (D115): a whole disk of the phone's own storage gets no node. Partitions are opened by name;
+    // the disk as a whole would be a way around their read-only hold (and cannot be held read-only itself:
+    // newer kernels then refuse writes to every partition on it, Lumen's data too). Only where the bootloader
+    // names the phone's storage, so a card or USB disk is never taken for it.
+    if kind == lsys::S_IFBLK
+        && !crate::try_mode()
+        && get("DEVTYPE").as_deref() == Some("disk")
+        && get("DEVPATH").is_some_and(|p| whole_disk_hidden(&p, boot_devices()))
+    {
+        return Ok((false, false));
+    }
     let (Ok(ma), Ok(mi)) = (ma.parse(), mi.parse()) else { return Ok((false, false)) };
     let perm = get("DEVMODE").and_then(|m| u32::from_str_radix(&m, 8).ok()).unwrap_or(0o600);
     let path = format!("/dev/{name}");
@@ -92,6 +103,11 @@ fn boot_devices() -> &'static [String] {
 /// `boot`'s controllers. A bootloader that names none (older phones) leaves every disk in.
 fn on_boot_device(path: &str, boot: &[String]) -> bool {
     boot.is_empty() || boot.iter().any(|b| path.contains(&format!("/{b}/")))
+}
+
+/// Whether the disk at sysfs `path` is the phone's own storage by the bootloader's word.
+fn whole_disk_hidden(path: &str, boot: &[String]) -> bool {
+    hardware(path) && !boot.is_empty() && on_boot_device(path, boot)
 }
 
 /// Whether the device at sysfs `path` is hardware (a disk, a partition, a card) and not one the kernel makes up
@@ -325,6 +341,17 @@ impl Hotplug {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_phones_own_whole_disks_are_hidden() {
+        let boot = vec!["11230000.mmc".to_string()];
+        let own = "/devices/platform/11230000.mmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0";
+        let card = "/devices/platform/11240000.mmc/mmc_host/mmc1/mmc1:aaaa/block/mmcblk1";
+        assert!(whole_disk_hidden(own, &boot));
+        assert!(!whole_disk_hidden(card, &boot), "a card");
+        assert!(!whole_disk_hidden("/devices/virtual/block/dm-0", &boot), "made in memory");
+        assert!(!whole_disk_hidden(own, &[]), "a bootloader that names no storage: nothing is hidden");
+    }
 
     #[test]
     fn only_lumens_data_and_the_logical_partitions_home_stay_writable() {
