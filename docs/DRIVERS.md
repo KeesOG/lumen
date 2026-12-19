@@ -1,0 +1,62 @@
+# Drivers: Lumen against Android/LineageOS on the reference phone · 2026-12-19
+
+LineageOS brings a phone's drivers up the way the maker's Android does: Android's `init` runs the system's and
+the vendor's start scripts whole. That way is proven on every Android phone. Lumen runs the vendor's scripts
+through its own reader and starts vendor services only when something asks for them. This audit lists where the
+vendor's drivers get **less or other** than Android gives them, from one boot's log of the reference phone and
+the phone's own files (corpus). **Rule from the maintainer (2026-12-19): do it as Lineage/Android does, or
+better; do not reinvent what is proven.** Not known for any line below: whether stock Android shows the same
+kernel message (no stock log was taken).
+
+## 1. What Android starts and Lumen does not
+The vendor's scripts declare 103 services. Android starts the 63 that are not `disabled` (classes `core`, `hal`,
+`main`, `default`, `late_start`). Lumen runs 10: the two service managers' vendor one, keymaster, gralloc,
+composer, the Wi-Fi HAL and supplicant, `wmt_loader`, `wmt_launcher`, `wlan_assistant`, `fuelgauged`.
+
+| Not started | What it does for a driver | Seen without it | Weight |
+|---|---|---|---|
+| `thermal_manager`, `thermal`, `thermalloadalgod`, thermal HAL | load the maker's thermal policy into the kernel's thermal driver, watch temperatures | kernel: "failed to open task file" ×9, "Get ACTIVE_TABLE failed"; the kernel runs on its built-in policy | **high**: heat limits are safety |
+| `spm_script` (one-shot, `core`) | loads the sleep controller's firmware/settings | not measured: sleep current may be higher than stock | **high** for battery |
+| `nvram_daemon` (one-shot, `core`), `nvram-hidl` | hands calibration from `nvdata` to drivers (Wi-Fi, Bluetooth, sensors, gauge) | `wlan_assistant`: "Unable to access mac file"; Wi-Fi works | medium |
+| `fuelgauged_nvram` | keeps the gauge's learned battery data | kernel: "MTK_FG: Save old_data fail" ×4, gauge daemon "init failed" ×5 (then runs) | medium: charge % accuracy over time |
+| `pq-2-2` | picture-quality settings of the display driver | composer: "libpq_cust.so absent"; colours are the driver's defaults | low–medium |
+| `ccci_mdinit`, `ccci_fsd`, `ccci_rpcd`, RIL | start the modem | no modem: no calls or data (not built yet, ROADMAP) | later |
+| audio, camera, sensors, Bluetooth, GNSS, vibrator, light, health, power HALs | each block's HAL | blocks Lumen has no client for yet; light/battery/power use kernel-standard files instead | later / by design |
+| `aee_aedv*`, loggers (`emdlogger`, `connsyslogger`, `mnld` debug) | the maker's crash and log collectors | nothing | **keep off** (better than Android: less code, nothing collected) |
+
+## 2. What Android's own start script sets up and Lumen does not
+Android's `init.rc` (599 set-up lines on this phone) is not run: it is Android's, not the vendor's.
+| Missing | Who expects it | Seen | Weight |
+|---|---|---|---|
+| Control groups: `/dev/cpuset`, `/dev/cpuctl`, `/dev/stune` (top-app, foreground, background, rt…), `/dev/blkio` | the vendor's scripts (`writepid` on 12 services), the maker's scheduler boost, HAL processes (`libprocessgroup`) | kernel: "perf boost for stune group no exist" ×6; composer and allocator: "Failed to find HighPerformance task profile" | **high**: the composer's threads run without the priority Android gives them |
+| Service options `priority`, `ioprio`, `writepid`, `rlimit` | vendor scripts: 1, 11, 12, 1 uses (composer: `ioprio rt 4`) | Lumen's reader ignores them | **high**, cheap |
+| Scheduler and memory settings (`sched_latency_ns`, `sched_wakeup_granularity_ns`, `dirty_*`, `overcommit_memory`, …) | the kernel as Android tunes it | kernel defaults | medium |
+| zram swap (`swapon_all`, left undone) | memory under pressure | no swap; 3.7 of 3.9 GB free today | low now |
+| `restorecon`, SELinux labels | SELinux | none loaded (LINEAGE.md gap 2) | DECISION |
+| tracing, perf, bootreceiver lines | Android's debugging | nothing | keep off |
+
+## 3. Kernel driver messages worth a look
+- Touch: `fts_write: i2c_transfer(write) fail` ×3 with `i2c-0 addr 0x38 ACK error`. Touch works; when they
+  happen (sleep? start?) is not known.
+- `i2c-1 addr 0x67 ACK error` ×3: device not identified.
+- Wi-Fi: `mtsoc1_0_patch_e1_hdr.bin`, `wifi.cfg`, `txpowerctrl.cfg`, `WMT_STEP.cfg` asked for and not on the
+  phone at all (so Android cannot give them either): harmless. `rgx.fw.22.87…` likewise; the GPU runs.
+- SD slot (`msdc1` command errors): an empty slot being probed.
+- `chmod /sys/kernel/debug` refused, writes under read-only `nvdata`/`protect`: Lumen keeps those partitions
+  read-only on purpose (never-write list). Android mounts them writable; `nvram_daemon` and the gauge's saved
+  data depend on that. **DECISION** before those are started: stay read-only (safe, some calibration state is
+  lost at each start) or give the vendor's daemons their writable copy elsewhere.
+
+## 4. What Lumen does better than Android here (keep)
+Vendor services run only when asked for and only as the vendor's scripts declare (user, groups, capabilities);
+a HAL may register only the names its script declares (seen: a supplicant interface refused); the maker's
+loggers and crash collectors never run; no Android process at all (D63).
+
+## 5. Order proposed
+1. Service options (`priority`, `ioprio`, `writepid`, `rlimit`) and the control-group tree they name: generic,
+   read from the vendor's scripts and the kernel's own list of controllers. Small.
+2. The driver helpers Android starts at boot and the kernel waits for or reads from: thermal first, then the
+   sleep controller's loader, then calibration (after the DECISION on `nvdata`). This widens D68/D80 (today:
+   only helpers the kernel reports waiting for): **DECISION**, asked.
+3. Kernel settings Android writes that a vendor kernel is tuned for (scheduler, dirty pages).
+4. The i2c messages.
