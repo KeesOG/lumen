@@ -143,26 +143,73 @@ pub fn try_connect(tcp: Option<&str>) -> Result<Conn, String> {
         }
         None => {
             let dev = usb::find().into_iter().next().ok_or("no Lumen phone on USB (lum devices)")?;
-            let (r, w) =
+            let (mut r, mut w) =
                 usb::open(&dev).map_err(|e| format!("{e}. Allow your user once with the rule from `lum udev`"))?;
-            (Box::new(r), Box::new(w))
+            // The greeting alone has a time limit: a transfer lost to a program killed before us is asked again.
+            (r.timeout_ms, w.timeout_ms) = (GREET_WAIT_MS, GREET_WAIT_MS);
+            let hello = greet(&mut r, &mut w, true, GREET_TRIES)?;
+            (r.timeout_ms, w.timeout_ms) = (0, 0);
+            return connected(Box::new(r), Box::new(w), packets, hello);
         }
     };
-    let mut c = Conn { r, packets, next_id: 1, w: Arc::new(Mutex::new(w)), hello: String::new() };
-    send(&c.w, Kind::Hello, 0, format!("proto={}\nclient=lum\n", lumproto::PROTO).as_bytes())
-        .map_err(|e| format!("hello: {e}"))?;
-    // Frames left over from an earlier program come first: skip to lumd's HELLO.
-    loop {
-        let f = c.read().map_err(|e| format!("hello: {e}"))?;
-        if f.kind == Kind::Hello {
-            c.hello = String::from_utf8_lossy(&f.payload).into_owned();
-            let required = lumproto::auth::field(&c.hello, "auth") == Some("required");
-            if required || AUTH.load(std::sync::atomic::Ordering::Relaxed) {
-                sign_in(&mut c)?;
+    let (mut r, mut w) = (r, w);
+    let hello = greet(&mut r, &mut w, packets, 1)?;
+    connected(r, w, packets, hello)
+}
+
+/// How long one try of the greeting waits for the phone, and how often it is tried, on USB.
+const GREET_WAIT_MS: u32 = 1500;
+const GREET_TRIES: u32 = 4;
+
+fn connected(r: Box<dyn Read + Send>, w: Box<dyn Write + Send>, packets: bool, hello: String) -> Result<Conn, String> {
+    let mut c = Conn { r, packets, next_id: 1, w: Arc::new(Mutex::new(w)), hello };
+    let required = lumproto::auth::field(&c.hello, "auth") == Some("required");
+    if required || AUTH.load(std::sync::atomic::Ordering::Relaxed) {
+        sign_in(&mut c)?;
+    }
+    Ok(c)
+}
+
+/// Says HELLO and returns the phone's answer to it. Frames left over from an earlier program come first and are
+/// skipped; the phone's HELLO carries our nonce back, so an answer to someone else's greeting (or to our own
+/// earlier try) is not taken for ours. A try that gets no answer in time is made again with a new nonce: after a
+/// killed program one transfer in either direction can be lost (AUDIT U11).
+fn greet(mut r: &mut dyn Read, mut w: &mut dyn Write, packets: bool, tries: u32) -> Result<String, String> {
+    let timed_out = |e: &io::Error| matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock);
+    let mut last = String::from("no answer");
+    for _ in 0..tries {
+        let mut nonce = [0u8; lumproto::NONCE];
+        lsys::random(&mut nonce).map_err(|e| format!("random: {e}"))?;
+        let want = lumproto::auth::hex(&nonce);
+        match write_frame(&mut w, Kind::Hello, 0, &lumproto::host_hello(&nonce)) {
+            Ok(()) => {}
+            // The phone is not reading yet (it is still writing to the program before us): read, then ask again.
+            Err(e) if timed_out(&e) => last = format!("the phone did not take the greeting: {e}"),
+            Err(e) => return Err(format!("hello: {e}")),
+        }
+        let started = std::time::Instant::now();
+        // Left-over frames are read away for as long as they keep coming, within a few waits.
+        while started.elapsed() < std::time::Duration::from_millis(u64::from(GREET_WAIT_MS) * 4) {
+            let f = match if packets { read_frame_packets(&mut r) } else { read_frame(&mut r) } {
+                Ok(f) => f,
+                Err(e) if timed_out(&e) => {
+                    last = format!("no answer to the greeting within {GREET_WAIT_MS} ms");
+                    break;
+                }
+                Err(e) => return Err(format!("hello: {e}")),
+            };
+            if f.kind != Kind::Hello {
+                continue;
             }
-            return Ok(c);
+            let hello = String::from_utf8_lossy(&f.payload).into_owned();
+            // An lumd from before the nonce sends none back: its first HELLO is taken, as it always was.
+            match lumproto::auth::field(&hello, "nonce") {
+                Some(n) if n != want => continue,
+                _ => return Ok(hello),
+            }
         }
     }
+    Err(format!("hello: {last} ({tries} tries)"))
 }
 
 impl Conn {
@@ -478,5 +525,115 @@ fn flash(tcp: Option<String>, part: &str, img: &str, opts: &[&str]) -> i32 {
     match opt("--reboot") {
         Some(target) => call(&mut c, &["reboot", target], None, &mut io::stdout()),
         None => 0,
+    }
+}
+
+#[cfg(test)]
+mod greet_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    /// A phone played from a script: what it does when a HELLO arrives, and the bytes it has ready to be read.
+    #[derive(Default)]
+    struct Phone {
+        ready: VecDeque<u8>,
+        hellos: Vec<String>,
+        /// For each HELLO in turn: answer it (with or without the nonce, or with a wrong one) or stay silent.
+        script: VecDeque<Answer>,
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Answer {
+        Echo,
+        NoNonce,
+        Silent,
+        WrongThenEcho,
+    }
+    #[derive(Clone)]
+    struct End(Rc<RefCell<Phone>>);
+    impl End {
+        fn put(&self, kind: Kind, payload: &[u8]) {
+            let mut b = vec![];
+            write_frame(&mut b, kind, 0, payload).unwrap();
+            self.0.borrow_mut().ready.extend(b);
+        }
+    }
+    impl Write for End {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            // Header and payload come as two writes; the payload of a HELLO is the text.
+            if let Ok(text) = std::str::from_utf8(b)
+                && text.starts_with("proto=")
+            {
+                let nonce = lumproto::auth::field(text, "nonce").unwrap_or_default().to_string();
+                let answer = {
+                    let mut p = self.0.borrow_mut();
+                    p.hellos.push(nonce.clone());
+                    p.script.pop_front().unwrap_or(Answer::Silent)
+                };
+                match answer {
+                    Answer::Echo => self.put(Kind::Hello, format!("proto=1\nnonce={nonce}\n").as_bytes()),
+                    Answer::NoNonce => self.put(Kind::Hello, b"proto=1\nlumd=old\n"),
+                    Answer::WrongThenEcho => {
+                        self.put(Kind::Hello, b"proto=1\nnonce=00000000000000ff\nfor=another\n");
+                        self.put(Kind::Hello, format!("proto=1\nnonce={nonce}\n").as_bytes());
+                    }
+                    Answer::Silent => {}
+                }
+            }
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Read for End {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            let mut p = self.0.borrow_mut();
+            if p.ready.is_empty() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let n = b.len().min(p.ready.len());
+            for (slot, byte) in b.iter_mut().zip(p.ready.drain(..n)) {
+                *slot = byte;
+            }
+            Ok(n)
+        }
+    }
+
+    fn phone(script: &[Answer]) -> End {
+        End(Rc::new(RefCell::new(Phone { script: script.iter().copied().collect(), ..Default::default() })))
+    }
+
+    #[test]
+    fn the_answer_to_our_own_greeting_is_the_one_taken() {
+        // Left-overs of a killed program come first: stream data, and a HELLO that answered someone else.
+        let p = phone(&[Answer::WrongThenEcho]);
+        p.put(Kind::Data, b"output of a program that is gone");
+        let hello = greet(&mut p.clone(), &mut p.clone(), false, 4).unwrap();
+        let sent = p.0.borrow().hellos.clone();
+        assert_eq!(lumproto::auth::field(&hello, "nonce"), Some(sent[0].as_str()));
+        assert_eq!((sent.len(), sent[0].len()), (1, 16));
+    }
+
+    #[test]
+    fn a_greeting_that_gets_no_answer_is_made_again_with_a_new_nonce() {
+        let p = phone(&[Answer::Silent, Answer::Silent, Answer::Echo]);
+        let hello = greet(&mut p.clone(), &mut p.clone(), false, 4).unwrap();
+        let sent = p.0.borrow().hellos.clone();
+        assert_eq!(sent.len(), 3);
+        assert!(sent[0] != sent[1] && sent[1] != sent[2]);
+        assert_eq!(lumproto::auth::field(&hello, "nonce"), Some(sent[2].as_str()));
+        // A phone that never answers: an error after the tries, not a wait for ever.
+        let dead = phone(&[]);
+        let err = greet(&mut dead.clone(), &mut dead.clone(), false, 3).unwrap_err();
+        assert!(err.contains("3 tries"), "{err}");
+        assert_eq!(dead.0.borrow().hellos.len(), 3);
+    }
+
+    #[test]
+    fn an_lumd_from_before_the_nonce_is_still_understood() {
+        let p = phone(&[Answer::NoNonce]);
+        assert!(greet(&mut p.clone(), &mut p.clone(), false, 4).unwrap().contains("lumd=old"));
     }
 }

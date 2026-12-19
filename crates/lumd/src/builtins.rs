@@ -9,9 +9,6 @@ pub fn run(argv: &[&str]) -> Option<io::Result<String>> {
     let a = &argv[1..];
     Some(match argv[0] {
         "ls" => ls(a.first().copied().unwrap_or("/")),
-        "cat" if !a.is_empty() => {
-            a.iter().map(|p| fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned())).collect()
-        }
         "ps" => ps(),
         "dmesg" => dmesg(),
         "mount" => fs::read_to_string("/proc/mounts"),

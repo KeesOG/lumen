@@ -59,7 +59,6 @@ pub fn find((c, s, p): (u8, u8, u8)) -> Vec<Device> {
 
 const USBDEVFS_BULK: u64 = 0xC018_5502;
 const USBDEVFS_CLAIMINTERFACE: u64 = 0x8004_550F;
-const USBDEVFS_CLEAR_HALT: u64 = 0x8004_5515;
 
 #[repr(C)]
 struct Bulk {
@@ -109,14 +108,12 @@ pub fn open(d: &Device) -> io::Result<(Pipe, Pipe)> {
     // SAFETY: CLAIMINTERFACE takes a pointer to the interface number.
     unsafe { lsys::ioctl_ptr(f.as_raw_fd(), USBDEVFS_CLAIMINTERFACE, &mut iface) }
         .map_err(|e| io::Error::new(e.kind(), format!("claim interface: {e}")))?;
-    // Releasing the interface (an earlier lum exiting) resets the host's data toggles but not the phone's; the
-    // phone would then drop our next packet as a repeat. CLEAR_FEATURE(ENDPOINT_HALT) resets both sides.
-    for ep in [d.ep_in, d.ep_out] {
-        let mut e = ep as u32;
-        // SAFETY: CLEAR_HALT takes a pointer to the endpoint address.
-        unsafe { lsys::ioctl_ptr(f.as_raw_fd(), USBDEVFS_CLEAR_HALT, &mut e) }
-            .map_err(|err| io::Error::new(err.kind(), format!("clear halt ep {ep:#x}: {err}")))?;
-    }
+    // No CLEAR_FEATURE(ENDPOINT_HALT) here (AUDIT U11). It was sent at every open to bring the two sides' data
+    // toggles together, and it broke the link instead: a phone that still has a reply queued for a program that
+    // was killed loses that transfer in its USB controller when the endpoint is reset under it, and its writer
+    // waits on it for ever. Being out of step costs one packet at most; the protocols above (`lum`'s greeting
+    // with a nonce, asked again when no answer comes; fastboot's own retry-free commands start from a fresh
+    // bootloader) deal with that themselves.
     let f = Arc::new(f);
     Ok((Pipe { f: f.clone(), ep: d.ep_in, timeout_ms: 0 }, Pipe { f, ep: d.ep_out, timeout_ms: 0 }))
 }

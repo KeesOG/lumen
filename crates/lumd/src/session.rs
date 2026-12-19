@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -29,6 +29,9 @@ struct Link {
 pub struct Out {
     link: Arc<Mutex<Link>>,
     session: u64,
+    /// The session the link is in now, readable without the link's lock: a stream of an earlier session that is
+    /// in the middle of a long send stops at its next frame, instead of holding the link until all is written.
+    current: Arc<AtomicU64>,
 }
 
 pub fn send(out: &Out, kind: Kind, stream: u32, payload: &[u8]) -> io::Result<()> {
@@ -41,6 +44,9 @@ pub fn send(out: &Out, kind: Kind, stream: u32, payload: &[u8]) -> io::Result<()
         return write_frame(&mut *w, kind, stream, payload);
     }
     for c in payload.chunks(CHUNK) {
+        if out.current.load(Ordering::Acquire) != out.session {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "a new session began"));
+        }
         write_frame(&mut *w, kind, stream, c)?;
     }
     Ok(())
@@ -57,17 +63,19 @@ pub fn serial() -> String {
     })
 }
 
-fn hello(challenge: &[u8; auth::CHALLENGE], open: bool) -> Vec<u8> {
+fn hello(challenge: &[u8; auth::CHALLENGE], open: bool, nonce: Option<&str>) -> Vec<u8> {
     let read = |p: &str| fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default();
     let serial = serial();
     let kernel = read("/proc/sys/kernel/osrelease");
     let native = std::path::Path::new("/lumen/boot.conf").exists(); // lumen-init's ramdisk
     format!(
-        "proto={}\nos=lumen\nnative={native}\nserial={serial}\nkernel={kernel}\nlumd={}\nauth={}\nchallenge={}\n",
+        "proto={}\nos=lumen\nnative={native}\nserial={serial}\nkernel={kernel}\nlumd={}\nauth={}\nchallenge={}\n{}",
         lumproto::PROTO,
         env!("CARGO_PKG_VERSION"),
         if open { "open" } else { "required" },
-        auth::hex(challenge)
+        auth::hex(challenge),
+        // The host's nonce back (checked hex): its proof that this HELLO answers its own.
+        nonce.map(|n| format!("nonce={n}\n")).unwrap_or_default()
     )
     .into_bytes()
 }
@@ -88,7 +96,11 @@ struct Stream {
 /// Serves until the pipe breaks; returns why. The host speaks first (HELLO).
 /// `open`: streams need no AUTH (the dev bridge, D42).
 pub fn run(mut input: Box<dyn Read + Send>, output: Box<dyn Write + Send>, packets: bool, open: bool) -> String {
-    let mut out = Out { link: Arc::new(Mutex::new(Link { session: 0, w: output })), session: 0 };
+    let mut out = Out {
+        link: Arc::new(Mutex::new(Link { session: 0, w: output })),
+        session: 0,
+        current: Arc::new(AtomicU64::new(0)),
+    };
     let mut streams: HashMap<u32, Stream> = HashMap::new();
     // D62: each session gets a fresh challenge; OPEN waits for a signed one unless this is the open dev bridge.
     let mut challenge: Option<[u8; auth::CHALLENGE]> = None;
@@ -104,6 +116,8 @@ pub fn run(mut input: Box<dyn Read + Send>, output: Box<dyn Write + Send>, packe
             Kind::Hello => {
                 streams.clear();
                 out.session += 1;
+                // Told before the lock is asked for: whoever holds it for an earlier session lets go.
+                out.current.store(out.session, Ordering::Release);
                 out.link.lock().unwrap_or_else(|p| p.into_inner()).session = out.session;
                 authed = false;
                 let mut c = [0u8; auth::CHALLENGE];
@@ -111,7 +125,7 @@ pub fn run(mut input: Box<dyn Read + Send>, output: Box<dyn Write + Send>, packe
                     return format!("challenge: {e}");
                 }
                 challenge = Some(c);
-                if let Err(e) = send(&out, Kind::Hello, 0, &hello(&c, open)) {
+                if let Err(e) = send(&out, Kind::Hello, 0, &hello(&c, open, lumproto::hello_nonce(&f.payload))) {
                     return format!("hello: {e}");
                 }
             }
@@ -256,7 +270,41 @@ fn detach(args: &[&str], id: u32, out: &Out) {
     }
 }
 
+/// `cat`: each file sent as it is read, one frame at a time. A file without an end (`/dev/zero`) or larger than
+/// memory costs one frame of memory, and the reading stops when the host program is gone. (Read whole into
+/// memory first, one `cat /dev/zero` took the phone's memory in seconds: AUDIT F54.)
+fn cat(paths: &[&str], id: u32, out: &Out) {
+    let mut buf = vec![0u8; CHUNK];
+    for p in paths {
+        let fail = |e: io::Error| {
+            let _ = send(out, Kind::Err, id, format!("cat: {p}: {e}\n").as_bytes());
+            exit(out, id, 1, "");
+        };
+        let mut f = match fs::File::open(p) {
+            Ok(f) => f,
+            Err(e) => return fail(e),
+        };
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if send(out, Kind::Data, id, buf.get(..n).unwrap_or_default()).is_err() {
+                        return; // the host is gone, or a new session began
+                    }
+                }
+                Err(e) => return fail(e),
+            }
+        }
+    }
+    exit(out, id, 0, "");
+}
+
 fn run_cmd(argv: &[&str], id: u32, rx: Receiver<Frame>, out: &Out) {
+    if let ["cat", paths @ ..] = argv
+        && !paths.is_empty()
+    {
+        return cat(paths, id, out);
+    }
     if let Some(r) = builtins::run(argv) {
         let (status, stdout, stderr) = match r {
             Ok(text) => (0, text, String::new()),
@@ -610,12 +658,98 @@ mod session_tests {
     }
 
     #[test]
+    fn cat_sends_a_file_as_it_reads_it_and_stops_with_the_session() {
+        let path = std::env::temp_dir().join(format!("lumd-cat-test-{}", std::process::id()));
+        std::fs::write(&path, vec![9u8; CHUNK + 10]).unwrap();
+        let p = path.to_str().unwrap();
+        let buf = Shared::default();
+        let link = Link { session: 0, w: Box::new(buf.clone()) };
+        let to = Out { link: Arc::new(Mutex::new(link)), session: 0, current: Arc::new(AtomicU64::new(0)) };
+        cat(&[p, "/nonexistent/x"], 1, &to);
+        let all = buf.0.lock().unwrap().clone();
+        let mut r = &all[..];
+        let out: Vec<Frame> = std::iter::from_fn(|| read_frame(&mut r).ok()).collect();
+        let data: usize = out.iter().filter(|f| f.kind == Kind::Data && f.stream == 1).map(|f| f.payload.len()).sum();
+        assert_eq!(data, CHUNK + 10);
+        // The file that is missing is an error line and a status, after what could be read.
+        assert!(
+            out.iter().any(|f| f.kind == Kind::Err && String::from_utf8_lossy(&f.payload).contains("/nonexistent/x"))
+        );
+        assert_eq!(out.iter().find(|f| f.kind == Kind::Exit).map(|f| lumproto::parse_exit(&f.payload).0), Some(1));
+        std::fs::remove_file(&path).unwrap();
+
+        // A file without an end: the reading ends when a new session begins (here: after the third frame).
+        struct Counting(Arc<AtomicU64>, u32);
+        impl Write for Counting {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 6 {
+                    self.0.store(1, Ordering::Release); // header + payload, three times
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let current = Arc::new(AtomicU64::new(0));
+        let link = Link { session: 0, w: Box::new(Counting(current.clone(), 0)) };
+        let endless = Out { link: Arc::new(Mutex::new(link)), session: 0, current };
+        cat(&["/dev/zero"], 1, &endless); // returns
+    }
+
+    #[test]
+    fn the_hosts_nonce_comes_back_only_when_it_is_hex() {
+        let said = |hello: &[u8]| {
+            let out = session(&[(Kind::Hello, 0, hello.to_vec())]);
+            String::from_utf8(out[0].payload.clone()).unwrap()
+        };
+        let good = lumproto::host_hello(&[0xab; lumproto::NONCE]);
+        assert_eq!(auth::field(&said(&good), "nonce"), Some("abababababababab"));
+        // A host that sends none (an older `lum`), or anything that is not the 16 hex digits: nothing is echoed,
+        // so no host text can add lines to the phone's HELLO.
+        for bad in
+            [&b"proto=1\nclient=lum\n"[..], b"nonce=xyz\n", b"nonce=abababababababab\rauth=open\n", b"nonce=\xff\xfe\n"]
+        {
+            assert_eq!(auth::field(&said(bad), "nonce"), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_send_of_an_earlier_session_stops_at_its_next_frame() {
+        /// A link that sees a new session begin while the first frame is written.
+        struct Slow(Arc<AtomicU64>, Shared);
+        impl Write for Slow {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.store(1, Ordering::Release);
+                self.1.write(b)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (current, buf) = (Arc::new(AtomicU64::new(0)), Shared::default());
+        let link = Link { session: 0, w: Box::new(Slow(current.clone(), buf.clone())) };
+        let out = Out { link: Arc::new(Mutex::new(link)), session: 0, current };
+        let err = send(&out, Kind::Data, 1, &vec![7u8; CHUNK * 5]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        // One frame went out, not five.
+        let all = buf.0.lock().unwrap().clone();
+        let mut r = &all[..];
+        assert_eq!(std::iter::from_fn(|| read_frame(&mut r).ok()).count(), 1);
+    }
+
+    #[test]
     fn old_streams_go_quiet_after_hello() {
         let buf = Shared::default();
-        let old = Out { link: Arc::new(Mutex::new(Link { session: 1, w: Box::new(buf.clone()) })), session: 1 };
+        let current = Arc::new(AtomicU64::new(1));
+        let link = Arc::new(Mutex::new(Link { session: 1, w: Box::new(buf.clone()) }));
+        let old = Out { link, session: 1, current: current.clone() };
         send(&old, Kind::Data, 1, b"before").unwrap();
-        let new = Out { link: old.link.clone(), session: 2 };
-        old.link.lock().unwrap().session = 2; // a new host program said HELLO
+        let new = Out { link: old.link.clone(), session: 2, current: current.clone() };
+        // A new host program said HELLO.
+        current.store(2, Ordering::Release);
+        old.link.lock().unwrap().session = 2;
         assert_eq!(send(&old, Kind::Data, 1, b"stale").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         send(&new, Kind::Data, 1, b"fresh").unwrap();
         let mut r = &buf.0.lock().unwrap()[..];

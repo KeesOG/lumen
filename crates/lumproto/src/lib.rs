@@ -108,6 +108,23 @@ fn parse_header(h: &[u8]) -> Option<(Kind, u32, usize)> {
     decode_header(h).ok()
 }
 
+/// Bytes in a greeting's nonce.
+pub const NONCE: usize = 8;
+
+/// A host program's HELLO. The phone sends `nonce` back in its own HELLO, so the host knows the answer is to this
+/// greeting and not to one of a program that ran before it (or to its own earlier try).
+pub fn host_hello(nonce: &[u8; NONCE]) -> Vec<u8> {
+    format!("proto={PROTO}\nclient=lum\nnonce={}\n", auth::hex(nonce)).into_bytes()
+}
+
+/// The nonce of a host's HELLO as the phone may send it back: hex digits only, of the right length. Anything else
+/// (the bytes are the host's) is not echoed.
+pub fn hello_nonce(hello: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(hello).ok()?;
+    let n = auth::field(text, "nonce")?;
+    (n.len() == NONCE.saturating_mul(2) && n.bytes().all(|b| b.is_ascii_hexdigit())).then_some(n)
+}
+
 /// Reader for packet transports (USB bulk), where each `read` returns one transfer: a header is a 12-byte transfer,
 /// its payload the next one. A program that died mid-frame leaves stray transfers; they are skipped until the
 /// next header, so a new session always gets in sync.
@@ -167,6 +184,22 @@ pub fn parse_exit(p: &[u8]) -> (i32, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_greetings_nonce() {
+        let h = super::host_hello(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+        assert_eq!(super::hello_nonce(&h), Some("0123456789abcdef"));
+        for bad in [
+            &b""[..],
+            b"nonce=\n",
+            b"nonce=0123\n",
+            b"nonce=0123456789abcdeg\n",
+            b"nonce=0123456789abcdef00\n",
+            b"\xffnonce=0123456789abcdef\n",
+        ] {
+            assert_eq!(super::hello_nonce(bad), None, "{bad:?}");
+        }
+    }
+
     use super::*;
 
     /// docs/AUDIT.md N2: the bridge reads bytes from the wire: broken streams end in frames or an error, never a

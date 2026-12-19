@@ -106,9 +106,35 @@ fn setup_gadget() -> io::Result<(String, File)> {
     Ok((udc, ep0))
 }
 
+/// Whether a host has configured us, and how often it has: the endpoint files of one ENABLE die at the next
+/// DISABLE, so a session belongs to the ENABLE it was opened under.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct State {
+    enabled: bool,
+    enables: u64,
+}
+
+impl State {
+    fn event(&mut self, on: bool) {
+        self.enabled = on;
+        if on {
+            self.enables += 1;
+        }
+    }
+
+    /// The ENABLE a new session may be opened under: the link is up, and it is not the ENABLE whose endpoints
+    /// were already seen dead. (AUDIT F54: the session's end used to set "not enabled" itself. A host resets the
+    /// link right after enumeration, DISABLE then ENABLE; when that ENABLE was recorded before the first
+    /// session's read failed, the flag was cleared after it and the bridge waited for an ENABLE that had already
+    /// come: deaf until the cable was pulled or the phone restarted.)
+    fn session(&self, dead: Option<u64>) -> Option<u64> {
+        (self.enabled && Some(self.enables) != dead).then_some(self.enables)
+    }
+}
+
 #[derive(Default)]
 struct Link {
-    enabled: Mutex<bool>,
+    state: Mutex<State>,
     changed: Condvar,
 }
 
@@ -132,7 +158,7 @@ fn events(mut ep0: File, link: Arc<Link>) {
             _ => None,
         };
         if let Some(on) = state {
-            *link.enabled.lock().unwrap_or_else(|p| p.into_inner()) = on;
+            link.state.lock().unwrap_or_else(|p| p.into_inner()).event(on);
             link.changed.notify_all();
             log(if on { "usb: host connected" } else { "usb: host gone" });
         }
@@ -152,25 +178,55 @@ pub fn serve() -> io::Result<()> {
     drop(ep0);
     // Hosts reset the device right after enumeration (enable → disable → enable): endpoint files of an earlier
     // enable then fail with ENODEV/ESHUTDOWN, so every session opens them afresh after ENABLE.
+    let mut dead = None;
     loop {
-        {
-            let mut on = link.enabled.lock().unwrap_or_else(|p| p.into_inner());
-            while !*on {
-                on = link.changed.wait(on).unwrap_or_else(|p| p.into_inner());
+        let under = {
+            let mut state = link.state.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                match state.session(dead) {
+                    Some(enable) => break enable,
+                    None => state = link.changed.wait(state).unwrap_or_else(|p| p.into_inner()),
+                }
             }
-        }
+        };
         let out = OpenOptions::new().write(true).open(format!("{FFS}/ep2"))?;
         let inp = File::open(format!("{FFS}/ep1"))?;
         let end = session::run(Box::new(inp), Box::new(out), true, crate::OPEN);
         log(&format!("usb: session ended: {end}"));
+        // These endpoint files are gone for good; the next session waits for an ENABLE after the one they were
+        // opened under (which may already have come).
         if [ESHUTDOWN, ENODEV].iter().any(|c| end.contains(&format!("os error {c})"))) {
-            *link.enabled.lock().unwrap_or_else(|p| p.into_inner()) = false;
+            dead = Some(under);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::State;
+
+    #[test]
+    fn a_link_reset_right_after_plugging_in_does_not_leave_the_bridge_waiting() {
+        let mut s = State::default();
+        assert_eq!(s.session(None), None); // no host yet
+        s.event(true);
+        let first = s.session(None).unwrap();
+        // The host resets the link; both events are recorded before the first session notices its files died.
+        s.event(false);
+        s.event(true);
+        // The session ends (ESHUTDOWN): the next one starts at once, under the ENABLE that already came.
+        let second = s.session(Some(first)).unwrap();
+        assert_ne!(first, second);
+        // Files died and no ENABLE since: wait. Then the host comes back.
+        assert_eq!(s.session(Some(second)), None);
+        s.event(false);
+        assert_eq!(s.session(Some(second)), None);
+        s.event(true);
+        assert!(s.session(Some(second)).is_some());
+        // A session that ended for another reason (a broken frame) starts again under the same ENABLE.
+        assert_eq!(s.session(None), s.session(Some(second)));
+    }
+
     #[test]
     fn descriptor_sizes() {
         let d = super::descriptors();
