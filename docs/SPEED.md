@@ -119,6 +119,8 @@ verified implementation.
 | the kernel's `slub_debug`, `page_owner` (section 3) | suspected cost | none: they come from the stock device tree's `bootargs`, and this kernel is built without slab debugging (no debug attributes under /sys/kernel/slab, caches merged) |
 
 Both drawing changes are held to the every-pixel version by tests (at most one step of a colour off).
-Still open: glyphs (finding 4), SHA-2 and Argon2 (5, 6), text layout and SipHash (7), one late frame the first
-time a page of long text shows, `bootreason=kernel_panic` after a normal restart.
+| the first showing of a page after a start (finding 4) | 1 late frame at every start (Settings opened the first time) | **0 in 3 fresh starts** with every page opened once, 0 in 24 changes after: text is laid out and its glyphs drawn only for the layers a frame paints, and the room for painting ahead counts the renderer's own processor cost per layer (0.3 ms painted, 0.1 ms composed), read again before each layer |
+
+Still open: SHA-2 and Argon2 (5, 6), text layout and SipHash (7), `bootreason=kernel_panic` after a normal
+restart. The glyph pass in assembly (candidate B) is no longer needed for a frame to be on time.
 

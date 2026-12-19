@@ -358,6 +358,11 @@ const PATIENCE: u32 = 30;
 const FREE_MS: f32 = 2.0;
 /// What painting one screen takes on that phone, ms ([`CAPACITY`]): turns processor time into screens.
 const SCREEN_MS: f32 = 8.0;
+/// What the renderer's own calls cost the processor on that phone, for each layer it paints and each it
+/// composes, ms (a frame of 12 painted and 18 composed takes it 5.5 ms; moving frames of 10 to 20 composed 1
+/// to 2). That GPU draws only when the frame is handed over, so this time comes before all of its work.
+const PAINT_CPU_MS: f32 = 0.3;
+const COMPOSE_CPU_MS: f32 = 0.1;
 
 impl Gles {
     pub fn new(ctx: &Context) -> Result<Gles, String> {
@@ -896,18 +901,18 @@ impl Gles {
     /// upload lands between draws that read the atlas. A full atlas is emptied once and all of them redone.
     fn prepare_text(
         &mut self,
-        layers: &[(LayerId, &crate::Layer, Rect)],
+        layers: &[(LayerId, &crate::Layer)],
         mode: Mode,
     ) -> Result<HashMap<LayerId, Vec<Quad>>, String> {
         let stale: Vec<_> = layers
             .iter()
-            .filter(|(id, l, _)| matches!(l.paint(), Paint::Text { .. }) && self.stale(*id, l, mode))
+            .filter(|(id, l)| matches!(l.paint(), Paint::Text { .. }) && self.stale(*id, l, mode))
             .collect();
         let mut out = HashMap::new();
         for attempt in 0..2 {
             out.clear();
             let mut full = false;
-            for (id, l, _) in &stale {
+            for (id, l) in &stale {
                 match self.glyph_quads(l.paint(), l.size) {
                     Some(q) => {
                         out.insert(*id, q);
@@ -926,6 +931,11 @@ impl Gles {
             }
             self.atlas.clear();
         }
+        Ok(out)
+    }
+
+    /// Sends the glyphs rasterized since the last upload to the atlas texture, in one upload.
+    fn upload_atlas(&mut self) {
         if let Some((y0, y1)) = self.atlas.dirty.take() {
             let n = self.atlas.size;
             // SAFETY: the atlas texture is this backend's; rows y0..y1 of `cpu` are n * (y1 - y0) bytes.
@@ -946,7 +956,6 @@ impl Gles {
                 );
             }
         }
-        Ok(out)
     }
 
     /// Draws glyph quads in `color` into the bound layer framebuffer (`tex` its size).
@@ -1035,7 +1044,6 @@ impl Renderer for Gles {
             .map(|(id, l)| (id, l, l.extent(scene.mode)))
             .filter(|(_, l, _)| l.shown(scene.mode).intersects(&screen))
             .collect();
-        let mut glyphs = self.prepare_text(&shown, scene.mode)?;
         // What to paint (D36). What shows now is painted now: a layer composed on its own, and the members of a
         // showing group whose cache is out of date (it is made from them at once). Everything else that is stale
         // shows later (transparent, not live, in a group still hidden): it is painted ahead, back to front, while
@@ -1081,22 +1089,51 @@ impl Renderer for Gles {
                 ahead.push(i);
             }
         }
+        // Text is laid out and its new glyphs drawn on the processor, for what this frame paints only: first
+        // what shows, then each layer painted ahead while the frame has room (what new glyphs cost is not
+        // known before: opening a page of 24 lines of text took 11.8 ms in one frame on the cheapest phone).
+        let must: Vec<(LayerId, &crate::Layer)> = stale.iter().map(|&i| (shown[i].0, shown[i].1)).collect();
+        let mut glyphs = self.prepare_text(&must, scene.mode)?;
+        // The processor time comes off the room for them: what the frame has used so far (read again before
+        // each layer, since text new to the atlas costs time nobody knows beforehand) and what the renderer's
+        // calls for this frame's layers will still take.
+        let showing_now = shown.iter().filter(|(_, l, _)| showing(l) && !scene.grouped(l)).count();
+        let used = |began: std::time::Instant, painting: usize| {
+            let calls = PAINT_CPU_MS * painting as f32 + COMPOSE_CPU_MS * showing_now as f32;
+            ((before + began.elapsed().as_secs_f32() * 1000.0 + calls - FREE_MS).max(0.0)) / SCREEN_MS
+        };
         // Hidden layers this frame has no room for: they wait, and so does what shows them (a colour change).
         // One that has waited out its patience is painted all the same, alone.
-        // The processor time this frame has used so far comes off the room for them.
-        let late = before + began.elapsed().as_secs_f32() * 1000.0;
-        spent += (late - FREE_MS).max(0.0) / SCREEN_MS;
         let mut left = vec![];
         let mut got = 0;
         for (n, &i) in ahead.iter().enumerate() {
-            let c = cost(&shown[i].2);
-            if !fits(spent, c) && !(got == 0 && self.starved >= PATIENCE) {
+            let (id, l, e) = &shown[i];
+            let c = cost(e);
+            if !fits(spent + used(began, stale.len().saturating_add(1)), c) && !(got == 0 && self.starved >= PATIENCE) {
                 left.extend(ahead[n..].iter().map(|&i| shown[i].0));
                 break;
+            }
+            if matches!(l.paint(), Paint::Text { .. }) {
+                let mut quads = self.glyph_quads(l.paint(), l.size);
+                // The atlas is full: emptied and filled anew if no text of this frame is in it yet; else this
+                // layer waits for the next frame.
+                if quads.is_none() && glyphs.is_empty() {
+                    self.atlas.clear();
+                    quads = self.glyph_quads(l.paint(), l.size);
+                    if quads.is_none() {
+                        return Err("the text of one layer does not fit the glyph atlas".into());
+                    }
+                }
+                let Some(q) = quads else {
+                    left.extend(ahead[n..].iter().map(|&i| shown[i].0));
+                    break;
+                };
+                glyphs.insert(*id, q);
             }
             (spent, got) = (spent + c, got + 1);
             stale.push(i);
         }
+        self.upload_atlas();
         let mut hungry = !ahead.is_empty() && got == 0;
         // Stale layers get their place first, then are painted grouped by texture: one render pass per page.
         for &i in &stale {
