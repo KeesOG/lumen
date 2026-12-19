@@ -758,3 +758,17 @@ clears it at start: it reads the first 32 bytes and writes 32 zero bytes only wh
 "boot-recovery". Nothing else in that partition is ever written, and not at all in try mode. The rule in
 CLAUDE.md said otherwise; it now names this. Not chosen: never writing it (a phone sent to recovery would stay
 there until another system clears the command).
+
+**D110 · 2026-12-19 · The app kit: the system's style is data, apps name roles, parts are SDK code (builds D88,
+D89).** (1) One style for the whole system (`crates/style`): typed tokens (colour roles, type scale, spacing,
+radii, elevation, springs) and modifiers the user sets (dark/light, accent, contrast, text size, roundness,
+motion); the shell, the PIN screen and every app resolve the same ones. (2) In the app protocol a colour, text
+style or spring is a role the system resolves (restyled live, no message to the app) or a raw value: ready-made
+and full custom mix per node. (3) The shell gets few primitives (box, label, image, surface, text field,
+scroll list, gestures, state looks); buttons, toggles, sliders, sheets, tabs, page stacks are kit parts: SDK
+code built from them, each replaceable. Why: least code in the trusted process (D90), and nothing the system's
+parts can do that an app's own cannot (D88). (4) A declarative Rust API (`view` from state, keyed diff in the
+app's process) over the retained protocol; the retained calls and the C ABI stay. (5) An app may ship token
+overrides; the user's access choices (contrast, text size, reduced motion) always win. Plan and research:
+docs/tasks/K1.md. Not chosen: widgets as shell primitives (every new widget would grow the trusted process and
+the protocol); a web-style stylesheet language (an interpreter, D2).
