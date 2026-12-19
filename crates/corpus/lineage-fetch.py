@@ -11,7 +11,7 @@ The result is the files as a source tree names them, placed where the phone woul
 thumb: it is not an installed vendor image, and the folder's phone.txt says so. Only what the readers read is
 fetched (git partial clone); nothing is run.
 """
-import json, os, re, shutil, subprocess, sys, glob
+import json, os, re, shutil, subprocess, sys, glob, time
 
 GH = "https://github.com"
 KEEP = ["*.rc", "fstab*", "*manifest*.xml", "*compatibility_matrix*.xml", "/proprietary/**/bin/hw/*",
@@ -40,9 +40,16 @@ def clone(repo, branch, to):
     if os.path.isdir(to):
         return True
     env_url = f"{GH}/{repo}"
-    r = git("clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", "-b", branch, env_url, to)
-    if r.returncode != 0:
+    for wait in (0, 30, 120):
+        # The host turns away many clones in a row for a while: that is not "no such repository".
+        time.sleep(wait)
+        r = git("clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", "-b", branch, env_url, to)
+        if r.returncode == 0:
+            break
         shutil.rmtree(to, ignore_errors=True)
+        if "not found" in r.stderr.lower() or "could not find remote branch" in r.stderr.lower():
+            return False
+    else:
         return False
     git("sparse-checkout", "set", "--no-cone", *KEEP, cwd=to)
     r = git("checkout", "-q", branch, cwd=to)

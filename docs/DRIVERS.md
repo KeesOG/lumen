@@ -77,6 +77,19 @@ loggers and crash collectors never run; no Android process at all (D63).
 Lineage's own list) from its device trees and the maker's files Lineage tracks: start scripts, device rules,
 storage tables, HAL lists, HAL programs. `cargo run -p corpus` then runs Lumen's readers over each. These are
 source trees placed by rule of thumb, not installed images: no SELinux policy (Lineage builds it), so that
-check shows as a gap for them. Results: see the corpus report; first six (Exynos 850, Helio G99, Tensor G3,
-SM8550, MSM8996, SDM660): scripts, device rules and HAL lists all read with 0 warnings.
+check shows as a gap for them. **Result, 2026-12-19, all 378** (278 Qualcomm, 27 Exynos, 22 Amlogic, 21 Tensor, 18 MediaTek, 12 Tegra):
+30 500 services and 84 995 device rules read, **0 warnings, no user or group name unknown**. Gaps shown: the
+SELinux policy on all (the source form has none), an empty HAL list on 10 (Lineage ships those HALs' lists
+with the HALs it builds), no hardware name or storage table found on 3. This proves the readers take what
+those phones' scripts say; it does not prove Lumen starts on them.
+
+## 8. Open design: which helpers start at boot (D113), without names in code
+Looked at, not decided. "Every one-shot of the vendor's boot classes" is not safe: on the reference phone that
+set holds the modem's starter, and a modem powered up with nothing controlling it is not acceptable. The
+vendor's own SELinux policy says what each service may write (thermal: `sysfs_therm`, `proc_mtktz`,
+`proc_mtkcooler`; the sleep loader: `spm_device`; calibration: `nvdata_file`, sensor devices; the modem's
+starter: `ccci_device`; the loggers: their own log files), so a rule can be read from it: a helper is started
+when everything it may write belongs to a hardware block Lumen already runs (thermal, sleep, battery, display).
+What is missing is the map from the policy's types to those blocks without naming a maker's types: through the
+paths the policy labels (`file_contexts`, `genfscon`) against kernel-standard places.
 
