@@ -333,13 +333,22 @@ pub struct Gles {
     pages: Vec<Page>,
     /// Groups the last frame could not make ready yet (D36).
     waiting: Vec<LayerId>,
+    /// Frames in a row that had layers to paint ahead and no room for any ([`PATIENCE`]).
+    starved: u32,
 }
 
-/// What a frame may paint ahead (D36), as a share of the screen's area: layers that don't show yet are painted a few
-/// per frame, so no frame pays for a whole window at once (a layer that does not fit what is left waits for the next
-/// frame, unless nothing else is painted in this one). Tuned on the cheapest phone (PowerVR GE8320 at 188 MHz,
-/// docs/BENCH.md): with the screen composed, this much fresh painting still fits a 16.7 ms frame.
-const AHEAD: f32 = 0.6;
+/// What a frame can do and still be on time (D36), in screens of fresh painting: layers that don't show yet are
+/// painted ahead only while the frame's work stays under this, so no frame pays for a whole window at once.
+/// Measured on the cheapest phone (PowerVR GE8320 at 188 MHz, docs/BENCH.md "K1 step 2"): painting one screen of
+/// cards takes 8 ms there, and a frame of 10.9 ms GPU work is shown on time, one of 12.7 ms is not: 11.6 ms.
+const CAPACITY: f32 = 1.45;
+/// What composing one screen of layers costs, in screens of painting (3 ms of the 8 on that phone).
+const COMPOSE: f32 = 0.375;
+/// What each painted layer costs beside its area, in screens of painting (0.36 ms: 22 small layers took 10.4 ms).
+const EACH: f32 = 0.045;
+/// Frames a layer painted ahead waits for a frame with room before it is painted all the same (so it always gets
+/// there, under something that never stops moving): half a second at 60 Hz, the style's longest spring.
+const PATIENCE: u32 = 30;
 
 impl Gles {
     pub fn new(ctx: &Context) -> Result<Gles, String> {
@@ -457,6 +466,7 @@ impl Gles {
             cache: HashMap::new(),
             pages: vec![],
             waiting: vec![],
+            starved: 0,
         })
     }
 
@@ -1014,7 +1024,7 @@ impl Renderer for Gles {
         // What to paint (D36). What shows now is painted now: a layer composed on its own, and the members of a
         // showing group whose cache is out of date (it is made from them at once). Everything else that is stale
         // shows later (transparent, not live, in a group still hidden): it is painted ahead, back to front, while
-        // the frame's budget lasts (at least one layer a frame, so it always gets there).
+        // the frame has room beside what it composes and paints anyway ([`CAPACITY`]).
         let is_group = |l: &crate::Layer| matches!(l.paint(), Paint::Group);
         let showing = |l: &crate::Layer| l.opacity > 0.0 && l.live;
         let current = |me: &Self, id: LayerId, l: &crate::Layer| {
@@ -1027,12 +1037,22 @@ impl Renderer for Gles {
             .filter(|(id, l, _)| is_group(l) && showing(l) && !current(self, *id, l))
             .flat_map(|(id, l, _)| scene.drawn_members(*id, l).map(|(m, _)| m))
             .collect();
-        let area = |e: &Rect| e.w * e.h;
-        let budget = screen.w * screen.h * AHEAD;
-        let mut spent = 0.0;
-        // Painted ahead only what fits the rest of the budget, or the first thing this frame (so it gets there).
-        let fits = |spent: f32, a: f32, first: bool| spent + a <= budget || first;
-        let mut first = true;
+        // A layer's area in screens; what painting it costs.
+        let area = |e: &Rect| e.w * e.h / (screen.w * screen.h).max(1.0);
+        let cost = |e: &Rect| area(e) + EACH;
+        // What this frame composes whatever is painted: every showing layer's part inside the damage (an
+        // estimate from above: parts an opaque layer hides are counted too).
+        let damage: Vec<Rect> = clip.map_or(vec![screen], |c| c.iter().map(|r| r.intersect(&screen)).collect());
+        let composing: f32 = shown
+            .iter()
+            .filter(|(_, l, _)| showing(l) && !scene.grouped(l))
+            .map(|(_, l, _)| {
+                let s = l.shown(scene.mode).intersect(&screen);
+                damage.iter().map(|d| area(&s.intersect(d)).max(0.0)).sum::<f32>()
+            })
+            .sum();
+        let mut spent = composing * COMPOSE;
+        let fits = |spent: f32, c: f32| spent + c <= CAPACITY;
         let mut stale = vec![];
         let mut ahead = vec![];
         for (i, (id, l, e)) in shown.iter().enumerate() {
@@ -1040,24 +1060,26 @@ impl Renderer for Gles {
                 continue;
             }
             if (showing(l) && !scene.grouped(l)) || urgent.contains(id) {
-                spent += area(e);
+                spent += cost(e);
                 stale.push(i);
             } else {
                 ahead.push(i);
             }
         }
-        let now = spent;
         // Hidden layers this frame has no room for: they wait, and so does what shows them (a colour change).
+        // One that has waited out its patience is painted all the same, alone.
         let mut left = vec![];
+        let mut got = 0;
         for (n, &i) in ahead.iter().enumerate() {
-            let a = area(&shown[i].2);
-            if !fits(spent, a, first && now == 0.0) {
+            let c = cost(&shown[i].2);
+            if !fits(spent, c) && !(got == 0 && self.starved >= PATIENCE) {
                 left.extend(ahead[n..].iter().map(|&i| shown[i].0));
                 break;
             }
-            (spent, first) = (spent + a, false);
+            (spent, got) = (spent + c, got + 1);
             stale.push(i);
         }
+        let mut hungry = !ahead.is_empty() && got == 0;
         // Stale layers get their place first, then are painted grouped by texture: one render pass per page.
         for &i in &stale {
             self.place(shown[i].0, shown[i].1, scene.mode)?;
@@ -1082,17 +1104,24 @@ impl Renderer for Gles {
             // Only the members it draws (inside its box, which is cut to the screen) are waited for.
             let members: Vec<_> = scene.drawn_members(id, l).collect();
             let complete = members.iter().all(|(m, ml)| !self.stale(*m, ml, scene.mode));
-            if !showing(l) && (!complete || !fits(spent, area(&e), spent == 0.0)) {
+            // A hidden group is made from its members (drawn into its cache, a screen of it costs as a screen of
+            // painting on that phone) when the frame has room, or has had none for too long.
+            let c = cost(&e);
+            if !showing(l) && complete && !fits(spent, c) && self.starved < PATIENCE {
+                hungry = true;
+            }
+            if !showing(l) && (!complete || (!fits(spent, c) && self.starved < PATIENCE)) {
                 self.waiting.push(id);
                 continue;
             }
-            spent += area(&e);
+            spent += c;
             self.place(id, l, scene.mode)?;
             self.paint_group(id, l, &members, scene.version_of(id, l), scene.mode);
             stats.painted += 1;
             ready.insert(id);
         }
         stats.waiting = (self.waiting.len() - layers_left) as u32;
+        self.starved = if hungry { self.starved.saturating_add(1) } else { 0 };
         // A group that isn't live yet but is painted, at opacity and scale 1 (one leaving, on the frame of its
         // removal), shows exactly its members' pixels: it is composed in their place, one layer for all of them.
         let stands_in: std::collections::HashSet<LayerId> = shown

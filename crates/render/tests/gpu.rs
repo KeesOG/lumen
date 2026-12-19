@@ -387,17 +387,17 @@ fn a_fading_group_is_painted_ahead_from_its_members_and_composed_as_one_layer() 
     s.add([0.0, 0.0], [W as f32, H as f32], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
     draw(&ctx, &mut screen, &mut r, &s, None);
     // A window (a card with a card inside, both opaque) arrives transparent, in a group not live yet.
-    let g = s.add([40.0, 100.0], [280.0, 300.0], Paint::Group);
+    let g = s.add([40.0, 100.0], [280.0, 400.0], Paint::Group);
     let win =
-        s.add([40.0, 100.0], [280.0, 300.0], Paint::Card { color: [0.0, 0.0, 1.0, 1.0], radius: 0.0, elevation: 0.0 });
+        s.add([40.0, 100.0], [280.0, 400.0], Paint::Card { color: [0.0, 0.0, 1.0, 1.0], radius: 0.0, elevation: 0.0 });
     let row =
         s.add([60.0, 140.0], [240.0, 80.0], Paint::Card { color: [1.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
     for m in [win, row] {
         s.place(m).unwrap().group = Some(g);
     }
     s.place(g).unwrap().live = false;
-    // Members and group together are over one frame's budget (D36): the members first (shown on their own), the
-    // group from them on the next frame, ahead.
+    // The screen composed, the members painted and the group made are more than one frame can do (D36): the
+    // members first (shown on their own), the group from them on the next frame, ahead.
     let (st, alone) = draw(&ctx, &mut screen, &mut r, &s, None);
     assert_eq!((st.painted, st.composed, st.waiting), (2, 3, 1), "members");
     assert_eq!(r.waiting(), [g]);
@@ -472,8 +472,9 @@ fn a_hidden_window_is_painted_ahead_over_frames_within_the_budget_and_reported_w
         s.place(m).unwrap().group = Some(g);
     }
     s.place(g).unwrap().opacity = 0.0;
-    // Each frame paints ahead what fits 0.6 of the screen (or one layer, alone): the window, two rows, two rows,
-    // then the group (the whole screen) on its own. Until then the group is reported waiting, and nothing new is composed.
+    // Each frame composes the screen (0.375 of what it can do, 1.45) and paints ahead what fits beside that: the
+    // window (1.045), three rows (0.295 each), the last row, then the group (the whole screen) on its own. Until
+    // then the group is reported waiting, and nothing new is composed.
     let mut frames = vec![];
     loop {
         let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
@@ -486,7 +487,7 @@ fn a_hidden_window_is_painted_ahead_over_frames_within_the_budget_and_reported_w
         }
         assert!(frames.len() < 10);
     }
-    assert_eq!(frames, [(1, 1), (2, 1), (2, 1), (1, 0)]);
+    assert_eq!(frames, [(1, 1), (3, 1), (1, 1), (1, 0)]);
     // Ready: it shows as one layer (covering the backdrop), nothing repainted.
     s.place(g).unwrap().opacity = 1.0;
     let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
@@ -680,4 +681,38 @@ fn a_sky_fills_the_screen_to_its_edges_and_moves_with_its_paint() {
     assert_eq!(st.painted, 1);
     assert!(px(&shot, W / 2, H / 2)[0] > 200, "{:?}", px(&shot, W / 2, H / 2));
     assert!(near(px(&shot, 0, 0), [128, 128, 128], 2));
+}
+
+#[test]
+fn a_hidden_layer_waits_for_a_frame_with_room_and_is_painted_all_the_same_when_none_comes() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let mut s = Scene::new(Mode::Beautiful);
+    let (w, h) = (W as f32, H as f32);
+    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0 };
+    // Two layers as big as the screen show; a third (a page in its new colour, D36) is still transparent.
+    s.add([0.0, 0.0], [w, h], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
+    s.add([0.0, 0.0], [w, h], card([0.0, 0.0, 1.0, 0.5]));
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    let page = s.add([0.0, 0.0], [w, h], card([1.0, 0.0, 0.0, 1.0]));
+    s.place(page).unwrap().opacity = 0.0;
+    // While every frame composes both layers whole (something moves all over the screen), the page has no room:
+    // it waits, reported as waiting, and nothing is painted.
+    for _ in 0..30 {
+        let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
+        assert_eq!((st.painted, r.waiting()), (0, &[page][..]));
+    }
+    // It has waited half a second: painted all the same.
+    let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!((st.painted, r.waiting().len()), (1, 0));
+    // In a frame that composes little (nothing moves: only a corner is redrawn) a page is painted at once.
+    let next = s.add([0.0, 0.0], [w, h], card([0.0, 1.0, 0.0, 1.0]));
+    s.place(next).unwrap().opacity = 0.0;
+    let corner = [Rect::new(0.0, 0.0, 40.0, 40.0)];
+    let (st, _) = draw(&ctx, &mut screen, &mut r, &s, Some(&corner));
+    assert_eq!((st.painted, r.waiting().len()), (1, 0));
 }

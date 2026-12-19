@@ -207,3 +207,27 @@ Run: `cargo run --release -p scenebench` (host), `cargo xtask run scenebench` (p
 Before: every lookup scanned the layers (O(n²) a frame): half the frame budget at 1000 layers on the phone. After:
 id → position index, group members listed once per scene change, `damage` indexed by id: linear.
 
+
+## K1 step 2: a change of style, painting ahead by what a frame can do (D36) (2026-12-19, s25clone, GE8320, composer path)
+Settings open, Appearance tapped (every colour on the screen changes). GPU time per frame with `--finish`
+(`cargo xtask run shell -- --finish --show settings --seconds 9 --tap-at 3:360,375 --tap-at 6:360,375`):
+
+| frame | GPU time | painted / composed |
+|---|---|---|
+| Settings at rest, wallpaper stepping | 6.0–7.5 ms | 1 / 25 |
+| the page in its new colour, painted ahead alone | 10.5 ms | 1 / 8 |
+| the 22 small layers (rows, labels), painted ahead | 12.7 ms | 22 / 8 |
+| the frame they take their places (nothing painted) | 7.5 ms | 0 / 47 |
+| the old colours fading out over the new | 10.4–10.9 ms | 0 / 48 |
+
+From these: a screen of cards painted costs 8 ms, a screen composed 3 ms, each painted layer 0.36 ms beside its
+area; fade frames of 10.9 ms were on time in the system shell, the 12.7 ms frame was not. The budget for painting
+ahead is now those numbers (`render::gl` `CAPACITY`, `COMPOSE`, `EACH`), counting what the frame composes anyway.
+
+Late frames (> 20 ms) per switch in the system shell, from its log:
+
+| build | late frames per switch |
+|---|---|
+| each changed layer painted twice in the frame of the change | 2 (50 ms, 33 ms: 49 painted) |
+| new colours painted ahead, budget by painted area (0.6 screen) | 2–3 (33–34 ms) |
+| budget by what the frame can do | 0 (5 switches) |

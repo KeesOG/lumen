@@ -33,6 +33,8 @@ struct Args {
     minimal: bool,
     seconds: Option<f64>,
     shots: Vec<(f64, String)>,
+    /// Dev (measuring): a tap at (x, y) pixels this many seconds after the first frame (`--tap-at SECS:X,Y`).
+    taps: Vec<(f64, f32, f32)>,
     script: bool,
     host: bool,
     /// Wait for the GPU after each frame, so "draw" is GPU time (measurements only).
@@ -685,6 +687,7 @@ fn args() -> Result<Args, String> {
         minimal: false,
         seconds: None,
         shots: vec![],
+        taps: vec![],
         script: false,
         host: false,
         finish: false,
@@ -792,6 +795,15 @@ fn args() -> Result<Args, String> {
                 let s = next()?;
                 let (t, f) = s.split_once(':').ok_or("--shot-at SECS:FILE")?;
                 a.shots.push((t.parse().map_err(|_| "--shot-at SECS:FILE")?, f.to_string()));
+                i += 1;
+            }
+            "--tap-at" => {
+                let bad = "--tap-at SECS:X,Y";
+                let s = next()?;
+                let (t, at) = s.split_once(':').ok_or(bad)?;
+                let (x, y) = at.split_once(',').ok_or(bad)?;
+                let n = |v: &str| v.parse::<f32>().map_err(|_| bad);
+                a.taps.push((t.parse().map_err(|_| bad)?, n(x)?, n(y)?));
                 i += 1;
             }
             o => return Err(format!("unknown argument {o}")),
@@ -1155,6 +1167,21 @@ fn run(a: Args) -> Result<(), String> {
                     std::fs::write(&path, pngw::encode(mode.width, mode.height, &rgba)).map_err(|e| e.to_string())?;
                     println!("shot     {path} at {secs:.2} s");
                 }
+            }
+            if drawn == 1 && !a.taps.is_empty() {
+                let mut finger =
+                    if a.host { Finger::Host(host_tx.clone()) } else { Finger::uinput((mode.width, mode.height))? };
+                let mut taps = a.taps.clone();
+                taps.sort_by(|x, y| x.0.total_cmp(&y.0));
+                std::thread::spawn(move || {
+                    let from = std::time::Instant::now();
+                    for (at, x, y) in taps {
+                        std::thread::sleep(Duration::from_secs_f64(at).saturating_sub(from.elapsed()));
+                        if let Err(e) = finger.tap((x, y)) {
+                            println!("tap      {e}");
+                        }
+                    }
+                });
             }
             if drawn == 1 && a.script {
                 let (finger, seen) = if a.host {
