@@ -17,8 +17,10 @@ composer, the Wi-Fi HAL and supplicant, `wmt_loader`, `wmt_launcher`, `wlan_assi
 |---|---|---|---|
 | `thermal_manager`, `thermal`, `thermalloadalgod`, thermal HAL | load the maker's thermal policy into the kernel's thermal driver, watch temperatures | kernel: "failed to open task file" ×9, "Get ACTIVE_TABLE failed"; the kernel runs on its built-in policy | **high**: heat limits are safety |
 | `spm_script` (one-shot, `core`) | loads the sleep controller's firmware/settings | not measured: sleep current may be higher than stock | **high** for battery |
+| ↳ checked 2026-12-19 | the phone ships no `/vendor/bin/spm_loader` and its kernel makes no `/dev/spm`: the script line is dead on this phone, nothing to start | | none |
 | `nvram_daemon` (one-shot, `core`), `nvram-hidl` | hands calibration from `nvdata` to drivers (Wi-Fi, Bluetooth, sensors, gauge) | `wlan_assistant`: "Unable to access mac file"; Wi-Fi works | medium |
 | `fuelgauged_nvram` | keeps the gauge's learned battery data | kernel: "MTK_FG: Save old_data fail" ×4, gauge daemon "init failed" ×5 (then runs) | medium: charge % accuracy over time |
+| ↳ D114 built 2026-12-19 | the calibration partitions carry a writable copy (overlay: the partition below, a directory on Lumen's encrypted data above); device: 5 of 5 mounted so, kernel "Save old_data fail" 1 → 0 a start, Wi-Fi online; `nvram_daemon` and `fuelgauged_nvram` themselves not started yet | | |
 | `pq-2-2` | picture-quality settings of the display driver | composer: "libpq_cust.so absent"; colours are the driver's defaults | low–medium |
 | `ccci_mdinit`, `ccci_fsd`, `ccci_rpcd`, RIL | start the modem | no modem: no calls or data (not built yet, ROADMAP) | later |
 | audio, camera, sensors, Bluetooth, GNSS, vibrator, light, health, power HALs | each block's HAL | blocks Lumen has no client for yet; light/battery/power use kernel-standard files instead | later / by design |

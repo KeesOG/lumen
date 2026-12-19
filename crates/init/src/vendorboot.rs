@@ -213,19 +213,29 @@ impl VendorBoot {
         let hw: Vec<&str> = hw.iter().map(String::as_str).collect();
         let Some(path) = vendorrc::fstab::find(&hw) else { return log("vendor data: no vendor fstab") };
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let mut done = vec![];
+        let (mut done, mut copies) = (vec![], 0);
         for e in vendorrc::fstab::vendor_data(&text) {
             let dev = format!("/dev/block/by-name/{}", e.partition);
             let r = lsys::block_read_only(&dev)
                 .and_then(|()| std::fs::create_dir_all(&e.mount_point))
                 .and_then(|()| lsys::mount_fs(&dev, &e.mount_point, &e.fs_type, MS_RDONLY_DATA, "noload"));
             match r {
-                Ok(()) => done.push(e.partition),
+                Ok(()) => {
+                    if let Err(err) = writable_copy(&e.partition, &e.mount_point) {
+                        log(&format!("vendor data: {}: no writable copy over it: {err}", e.partition));
+                    } else {
+                        copies += 1;
+                    }
+                    done.push(e.partition)
+                }
                 Err(err) if missing(&err) => {}
                 Err(err) => log(&format!("vendor data: {} at {}: {err}", e.partition, e.mount_point)),
             }
         }
-        log(&format!("vendor data, read-only: {}", if done.is_empty() { "none".into() } else { done.join(", ") }));
+        log(&format!(
+            "vendor data, read-only: {}; {copies} with a writable copy on Lumen's data over it (D114)",
+            if done.is_empty() { "none".into() } else { done.join(", ") }
+        ));
     }
 
     /// The directories Android's own init makes on `/data` for the vendor, before the vendor's `post-fs-data`.
@@ -394,6 +404,40 @@ const FS: &str = "fs";
 const MS_RDONLY_DATA: u64 = 1 | 2 | 4 | 8;
 
 /// A program on the vendor's own partitions (never Android's /system, D63).
+/// Where the writable copies of the vendor's data partitions keep what is written (D114): root's alone.
+const COPIES: &str = "/data/lumen/vendor-data";
+/// Lumen's data, which must be open (mounted) for a copy to be kept.
+const DATA: &str = "/data";
+
+/// Lays a writable copy over the read-only partition mounted at `point` (D114): an overlay whose lower layer is
+/// the partition and whose upper layer is a directory on Lumen's encrypted data. The vendor's daemons that save
+/// state there (calibration, what the gauge learned about the battery) read the real files and write to the
+/// copy; nothing reaches the partition, whose block device is read-only in the kernel besides.
+fn writable_copy(partition: &str, point: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // Not while data is closed: what is written would land in memory and be gone at the next start.
+    if std::fs::metadata(DATA)?.dev() == std::fs::metadata("/")?.dev() {
+        return Err(std::io::Error::other("Lumen's data is not open"));
+    }
+    // The partition's name comes from the vendor's fstab: one path part, nothing else.
+    if partition.is_empty() || partition.contains(['/', ',', ':', '\\']) || partition.starts_with('.') {
+        return Err(std::io::Error::other("not a partition's name"));
+    }
+    let (upper, work) = (format!("{COPIES}/{partition}/upper"), format!("{COPIES}/{partition}/work"));
+    std::fs::create_dir_all(&upper)?;
+    std::fs::create_dir_all(&work)?;
+    std::fs::set_permissions(COPIES, std::fs::Permissions::from_mode(0o700))?;
+    // The top directory of the copy is the upper layer's: owner and mode as the partition's own.
+    let top = std::fs::metadata(point)?;
+    std::os::unix::fs::chown(&upper, Some(top.uid()), Some(top.gid()))?;
+    std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(top.mode() & 0o7777))?;
+    let layers = format!("lowerdir={point},upperdir={upper},workdir={work}");
+    lsys::mount_fs("overlay", point, "overlay", MS_COPY, &layers)
+}
+
+/// nosuid, nodev, noexec: a copy holds data only.
+const MS_COPY: u64 = 2 | 4 | 8;
+
 fn vendors(s: &vendorrc::Service) -> bool {
     s.argv.first().is_some_and(|p| VENDOR_PROGRAMS.iter().any(|d| p.starts_with(d) && !p.contains("/../")))
 }
@@ -544,6 +588,15 @@ mod tests {
     }
 
     /// D80: a daemon started next to a module load is its driver's helper until it sets a property.
+    #[test]
+    fn no_writable_copy_without_open_data_or_for_a_name_that_is_a_path() {
+        // On the build machine Lumen's data is not a mount of its own (or absent): refused before anything is made.
+        for name in ["nvdata", "../x", "a/b", "", ".hidden", "a,upperdir=/"] {
+            assert!(writable_copy(name, "/nonexistent-lumen-test").is_err(), "{name}");
+        }
+        assert!(!std::path::Path::new(COPIES).exists());
+    }
+
     #[test]
     fn driver_helpers_from_the_blocks() {
         let mut scripts = Scripts::default();
