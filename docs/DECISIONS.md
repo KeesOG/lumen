@@ -789,3 +789,15 @@ docs/tasks/H1.md. Not chosen: two dashboards; waiting for the app kit; the event
 (no vendor one-shot running, every driver helper reported) is for **clients of the driver being brought up**
 (wifid). The shell uses only HALs started when asked for (composer, allocator), so it starts as soon as every
 service manager is ready (stage *Managers*). Read from what the service is a client of, no names in code.
+
+**D113 · 2026-12-19 · Vendor drivers are brought up as Android does it, or better; driver helpers start at boot (widens D68, D80).** Maintainer: do it as LineageOS does, no reinventing what is proven (docs/DRIVERS.md). Lumen's own
+code gives the vendor's drivers what Android's init gives them: the service options of the vendor's scripts, the
+control groups they name, the kernel settings a vendor kernel is tuned for. At boot Lumen starts the vendor
+services that **feed a kernel driver** (thermal policy, sleep controller loader, calibration, battery data,
+display tuning), read from the vendor's scripts, not only those the kernel reports waiting for. HALs stay on
+demand. The maker's loggers and crash collectors are never started. No Android program runs (D63 holds).
+
+**D114 · 2026-12-19 · Calibration partitions stay read-only; the vendor's daemons write to a copy.** The maker's calibration partitions (MTK: nvdata, nvcfg, protect) are mounted read-only and never written
+(device safety). Daemons that save state there (calibration, battery learning) see a writable copy kept on
+Lumen's encrypted data, made from the real partition; the real one is never at risk.
+
