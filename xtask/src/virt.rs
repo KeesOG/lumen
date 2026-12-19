@@ -42,6 +42,10 @@ enum Disk {
     Try,
     /// The virtio disk after someone changed one byte of the hash tree of Lumen's programs partition (D103).
     Tampered,
+    /// A phone with no partition for Lumen's programs: they lie at the end of its data partition (D107).
+    InData,
+    /// That phone before set-up: nothing at the end of its data partition yet.
+    InDataEmpty,
 }
 /// How long the virtual phone gets (the CPU is emulated: a start takes about half a minute).
 const LIMIT: Duration = Duration::from_secs(240);
@@ -118,16 +122,30 @@ fn sh(cmd: &mut Command) -> R<String> {
 }
 
 /// A disk with a GPT and ext4 partitions made from small trees; each tree's `build.prop` names its partition.
-fn disk(dir: &Path, programs: &[u8]) -> R<(PathBuf, u64)> {
-    let path = dir.join("disk.img");
+/// The bytes kept for Lumen's programs at the end of a data partition (D107; init's `storage::PROGRAMS_RESERVE`).
+const RESERVE: u64 = 64 << 20;
+
+/// `programs`: where Lumen's programs image goes. `Some(true)`: a partition of its own. `Some(false)`: the phone
+/// has no such partition and the image lies at the end of its data partition. `None`: as that, nothing written.
+fn disk(dir: &Path, programs: &[u8], own: Option<bool>) -> R<(PathBuf, u64)> {
+    let own_partition = own == Some(true);
+    let path = dir.join(match own {
+        Some(true) => "disk.img",
+        Some(false) => "disk-data.img",
+        None => "disk-data-empty.img",
+    });
     let _ = fs::remove_file(&path);
-    sh(Command::new("truncate").arg("-s").arg("160M").arg(&path))?;
+    sh(Command::new("truncate").arg("-s").arg(if own_partition { "160M" } else { "300M" }).arg(&path))?;
     let parts = ["misc", "system_a", "vendor_a", "vendor_b"];
     // `userdata` stands for another system's data: bytes Lumen does not know, which a try must leave as they are.
     let table: String = parts
         .iter()
         .map(|p| format!("name={p}, size=32M\n"))
-        .chain(["name=userdata, size=16M\n".to_string(), "name=lumen, size=8M\n".to_string()])
+        .chain(if own_partition {
+            vec!["name=userdata, size=16M\n".to_string(), "name=lumen, size=8M\n".to_string()]
+        } else {
+            vec!["name=userdata, size=160M\n".to_string()]
+        })
         .collect();
     let mut sfdisk = Command::new("sfdisk")
         .arg("-q")
@@ -176,6 +194,15 @@ fn disk(dir: &Path, programs: &[u8]) -> R<(PathBuf, u64)> {
     let mut f = fs::OpenOptions::new().write(true).open(&path).map_err(|e| e.to_string())?;
     f.seek(SeekFrom::Start(start * 512)).map_err(|e| e.to_string())?;
     f.write_all(&b"another system's data ".repeat(190_000)).map_err(|e| e.to_string())?;
+    if !own_partition {
+        // D107: the image in the last 64 MiB of the data partition (160 MiB here, whole blocks).
+        let at = start * 512 + (160 << 20) - RESERVE;
+        if own.is_some() {
+            f.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+            f.write_all(programs).map_err(|e| e.to_string())?;
+        }
+        return Ok((path, at));
+    }
     // Lumen's programs partition (D103): the image with its hash tree, as set-up mode will write it.
     let line = dump.lines().find(|l| l.contains("name=\"lumen\"")).ok_or("sfdisk -d: lumen")?;
     let at: u64 = line
@@ -292,7 +319,9 @@ pub fn run(device: &str) -> R<()> {
     initrd.extend_from_slice(&tried[bootimg::gki::Boot::parse(&tried)?.ramdisk]);
     initrd.extend_from_slice(&bootconfig_trailer(initrd.len(), &config));
     fs::write(dir.join("initrd-try"), &initrd).map_err(|e| e.to_string())?;
-    let (disk, programs_at) = disk(&dir, &programs)?;
+    let (disk, programs_at) = disk(&dir, &programs, Some(true))?;
+    let (disk_data, _) = self::disk(&dir, &programs, Some(false))?;
+    let (disk_empty, _) = self::disk(&dir, &programs, None)?;
     println!(
         "virt: kernel {} MiB (from boot v4), vendor ramdisk {} KiB + Lumen's {} KiB as {packing:?} (init_boot v4), \
          bootconfig {} bytes",
@@ -309,6 +338,8 @@ pub fn run(device: &str) -> R<()> {
         ("a card with the same partition names", Disk::WithCard),
         ("try mode: started once from memory on a phone with another system's data", Disk::Try),
         ("one byte of the programs partition's hash tree changed", Disk::Tampered),
+        ("no partition for Lumen's programs: they lie at the end of the data partition", Disk::InData),
+        ("that phone before set-up: nothing at the end of the data partition yet", Disk::InDataEmpty),
     ];
     for (name, kind) in runs {
         let start = Instant::now();
@@ -321,11 +352,24 @@ pub fn run(device: &str) -> R<()> {
             b[0] ^= 1;
             f.seek(SeekFrom::Start(at)).and_then(|_| f.write_all(&b)).map_err(|e| e.to_string())?;
         }
-        let before = crate::sha256_file(&disk)?;
-        let mut proof = phone(&dir, &qemu, &local, &disk, kind)?;
+        let disk = match kind {
+            Disk::InData => &disk_data,
+            Disk::InDataEmpty => &disk_empty,
+            _ => &disk,
+        };
+        let before = crate::sha256_file(disk)?;
+        let mut proof = phone(&dir, &qemu, &local, disk, kind)?;
+        if kind == Disk::InDataEmpty {
+            // Getting ready for set-up writes nothing: the data partition holds another system's data until the
+            // image arrives.
+            if crate::sha256_file(disk)? != before {
+                return Err("virt: waiting in set-up mode changed the phone's storage".into());
+            }
+            proof.push("the disk is byte for byte as before (nothing is written until an image arrives)".into());
+        }
         // The whole disk, byte for byte: a try may not change one of them.
         if kind == Disk::Try {
-            let after = crate::sha256_file(&disk)?;
+            let after = crate::sha256_file(disk)?;
             if after != before {
                 return Err(format!(
                     "virt: the try changed the phone's storage (sha256 {before} before, {after} after)"
@@ -446,7 +490,10 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     let ended = loop {
         match rx.recv_timeout(LIMIT.saturating_sub(start.elapsed())) {
             Ok(line) => {
-                let end = (line.contains("lumen-init: storage: done") && kind != Disk::Try)
+                let end = (line.contains("lumen-init: storage: done")
+                    && !matches!(kind, Disk::Try | Disk::InDataEmpty))
+                    || line.contains("lumen-init: set-up mode (D105): waiting")
+                    || line.contains("lumen-init: set-up: ") && !line.contains("(D107)")
                     || line.contains("lumen-init: time limit reached")
                     || line.contains("lumen-init: storage: no storage")
                     || line.contains("Kernel panic");
@@ -500,6 +547,8 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         Disk::WithCard => "virt-card.log",
         Disk::Try => "virt-try.log",
         Disk::Tampered => "virt-tampered.log",
+        Disk::InData => "virt-data.log",
+        Disk::InDataEmpty => "virt-data-empty.log",
     };
     fs::write(logs.join(file), log.join("\n") + "\n").map_err(|e| e.to_string())?;
 
@@ -543,6 +592,18 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         )?);
         if ours.iter().any(|l| l.contains("-> /lumen/bin")) {
             return Err("virt: a changed programs partition was mounted".into());
+        }
+    } else if kind == Disk::InData {
+        proof.push(line(
+            "Lumen's programs from the end of the data partition, through dm-verity",
+            &["storage: lumen (the end of the data partition, D107) ext4", "verity -> /lumen/bin"],
+        )?);
+    } else if kind == Disk::InDataEmpty {
+        proof.push(line("nothing mounted from an empty reserve", &["storage: lumen: ", "not mounted"])?);
+        proof.push(line("set-up given the reserve", &["set-up: the last 64 MiB of the data partition (D107)"])?);
+        proof.push(line("set-up mode waiting", &["set-up mode (D105): waiting for Lumen's programs image"])?);
+        if ours.iter().any(|l| l.contains("-> /lumen/bin")) {
+            return Err("virt: programs were mounted from an empty reserve".into());
         }
     } else {
         proof.push(line("Lumen's programs through dm-verity", &["storage: lumen ext4", "verity -> /lumen/bin"])?);

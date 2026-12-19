@@ -723,3 +723,15 @@ short "ready" screen run right after as a normal system screen in the shell, wit
 seam is not seen: same type, colours and motion. (4) Nothing that protects data can be skipped, nothing is sent
 anywhere, everything else stays in Settings. Not chosen: all of it in init (Wi-Fi before the system is up, more
 code at the highest privilege, against D90); a fuller flow with language and time zone (no system support yet).
+
+**D107 · 2026-12-19 · Phones without `super`: Lumen's programs lie at the end of the data partition (changes
+D103 (2)).** D103 put them on the `system` partition there, but that partition holds the maker's libraries the
+phone's drivers load, so it cannot be overwritten. (1) On a phone with no table of logical partitions and no
+partition named `lumen`, the last 64 MiB of `userdata` are kept for the programs image; the encrypted data ends
+before them. (2) They are opened as everywhere: only through dm-verity with the root from the signed ramdisk,
+before the PIN. (3) Lumen's own erase keeps them. A wipe of `userdata` from the bootloader removes them: the
+phone then waits in set-up mode (D105) for the image again. (4) Set-up writes there only when no Lumen data
+reaches into that room; on a phone coming from another system this is the first write to its data partition,
+before a PIN is chosen, so the installer must say that installing erases the phone's data. Not chosen: `cache`
+or the other slot's `system` (two ways to prove, and it destroys the maker's fallback system on two-slot
+phones); everything in the boot image there (phones with a small boot partition could not be supported).

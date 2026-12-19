@@ -172,6 +172,74 @@ const PLAIN: [&str; 6] = ["system", "vendor", "odm", "product", "system_ext", PR
 pub const PROGRAMS: &str = "lumen";
 const PROGRAMS_AT: &str = "/lumen/bin";
 
+/// D107: on a phone with no table of logical partitions and no partition named [`PROGRAMS`], Lumen's programs
+/// lie in the last bytes of the data partition, behind the encrypted part and readable before the PIN. This
+/// many bytes: room for the image to grow, under one percent of the smallest data partitions in use.
+pub const PROGRAMS_RESERVE: u64 = 64 << 20;
+
+/// Where that reserve starts on a data partition of `size` bytes (a whole 4 KiB block). None on a partition
+/// that could not give it up and still hold data of at least the same size.
+pub fn reserve_start(size: u64) -> Option<u64> {
+    let start = size.checked_sub(PROGRAMS_RESERVE)? & !4095;
+    (start >= PROGRAMS_RESERVE).then_some(start)
+}
+
+/// Whether this phone keeps Lumen's programs on the data partition (D107): read from what the phone has.
+fn programs_in_data() -> bool {
+    let boot = props::Boot::read();
+    let has_super = super_node(&boot).is_some_and(|p| Path::new(&p).exists());
+    let named = plain_nodes(PROGRAMS, boot.slot_suffix.as_deref()).iter().any(|n| Path::new(n).exists());
+    !has_super && !named
+}
+
+/// Where the data on a data partition of `size` bytes may end on this phone: before the reserve where the
+/// programs lie on it (D107), else at the partition's end.
+pub fn data_end(size: u64) -> u64 {
+    if programs_in_data() { reserve_start(size).unwrap_or(size) } else { size }
+}
+
+/// The reserve at the end of the data partition as a block device of its own (D107): read-only for mounting, or
+/// writable for set-up mode. Refused when data lies there: a data partition set up before the reserve existed,
+/// or (for writing) one whose header does not read, so nobody can say where its data ends.
+fn data_reserve(control: &dm::Control, writable: bool) -> io::Result<(String, (u32, u32))> {
+    use crate::userdata::{Found, PAYLOAD_START};
+    let (found, size) = crate::userdata::look()?;
+    let start = reserve_start(size)
+        .ok_or_else(|| other(format!("the data partition ({} MiB) is too small for Lumen's programs", size >> 20)))?;
+    match found {
+        Found::Lumen(h) if PAYLOAD_START.saturating_add(h.payload_len) > start => {
+            return Err(other(
+                "this phone's data was set up without room for Lumen's programs (D107): erase the data to make it"
+                    .into(),
+            ));
+        }
+        Found::Broken(why) if writable => {
+            return Err(other(format!("the data partition's header does not read ({why}): nothing is written to it")));
+        }
+        _ => {}
+    }
+    let device = dm::device_of(crate::userdata::PART)?;
+    let (name, node) = if writable { (SETUP_MAP, SETUP_NODE.to_string()) } else { (PROGRAMS, mapper_node(PROGRAMS)) };
+    fs::create_dir_all("/dev/block/mapper")?;
+    if writable && control.status(name)?.is_some() {
+        control.remove(name)?;
+    }
+    let dev = match control.status(name)? {
+        Some(dev) => dev,
+        None => {
+            let target = dm::Linear { sectors: PROGRAMS_RESERVE / 512, device, start: start / 512 }.into();
+            control.create(name, &[target], !writable)?
+        }
+    };
+    let _ = fs::remove_file(&node);
+    lsys::make_node(&node, lsys::S_IFBLK, 0o600, dev.0, dev.1)?;
+    Ok((node, dev))
+}
+
+fn mapper_node(name: &str) -> String {
+    format!("/dev/block/mapper/{name}")
+}
+
 /// The nodes to try for the plain partition `name`: the booted slot's first, then the unslotted one (a phone with
 /// slots may keep `odm` in one copy).
 fn plain_nodes(name: &str, slot_suffix: Option<&str>) -> Vec<String> {
@@ -221,10 +289,19 @@ pub fn setup_node(bytes: u64) -> io::Result<(String, Vec<String>)> {
         super_node(&boot).ok_or_else(|| other("the bootloader's super partition name is not a name".into()))?;
     let suffix = boot.slot_suffix.as_deref();
     if !Path::new(&super_path).exists() {
-        let node = plain_nodes(PROGRAMS, suffix).into_iter().find(|n| Path::new(n).exists()).ok_or_else(|| {
-            other(format!("no table of logical partitions and no partition named {PROGRAMS}: no place for Lumen's programs on this phone yet (AUDIT U10)"))
-        })?;
-        return Ok((node.clone(), vec![format!("the plain partition {node}")]));
+        if let Some(node) = plain_nodes(PROGRAMS, suffix).into_iter().find(|n| Path::new(n).exists()) {
+            return Ok((node.clone(), vec![format!("the plain partition {node}")]));
+        }
+        // D107: no table and no partition of that name: the end of the data partition.
+        if bytes > PROGRAMS_RESERVE {
+            return Err(other(format!(
+                "the image ({} MiB) is larger than the room kept on the data partition ({} MiB)",
+                bytes >> 20,
+                PROGRAMS_RESERVE >> 20
+            )));
+        }
+        let (node, _) = data_reserve(&dm::Control::open()?, true)?;
+        return Ok((node, vec![format!("the last {} MiB of the data partition (D107)", PROGRAMS_RESERVE >> 20)]));
     }
     let g = lp::geometry(&read_head(&super_path, 12288)?).map_err(|e| other(e.0))?;
     let need = lp::needed_bytes(&g).ok_or_else(|| other("LP metadata slots larger than memory".into()))?;
@@ -306,7 +383,18 @@ fn mount_some(only: Option<&str>) -> io::Result<Vec<String>> {
     if !Path::new(super_path).exists() {
         lines.push("no super partition: the plain partitions by name".into());
         for name in PLAIN.into_iter().filter(|n| only.is_none_or(|o| o == *n)) {
-            let Some(node) = plain_nodes(name, suffix).into_iter().find(|n| Path::new(n).exists()) else { continue };
+            let Some(node) = plain_nodes(name, suffix).into_iter().find(|n| Path::new(n).exists()) else {
+                // D107: Lumen's programs, when this image keeps them outside the ramdisk and the phone has no
+                // partition for them: the end of the data partition.
+                if name == PROGRAMS && programs_pin().is_some() {
+                    let r = data_reserve(&control, false).and_then(|(node, dev)| {
+                        mount_at(&control, PROGRAMS, PROGRAMS, node, dev, &pins)
+                            .map(|l| format!("{PROGRAMS} (the end of the data partition, D107) {l}"))
+                    });
+                    lines.push(r.unwrap_or_else(|e| format!("{PROGRAMS}: {e}")));
+                }
+                continue;
+            };
             let r = dm::device_of(&node).and_then(|dev| {
                 let label = node.rsplit('/').next().unwrap_or(name).to_string();
                 mount_at(&control, &label, name, node.clone(), dev, &pins).map(|l| format!("{label} {l}"))
@@ -559,5 +647,21 @@ mod tests {
         assert_eq!(fs_type(&b), Some("ext4"));
         b[1024..1028].copy_from_slice(&0xe0f5_e1e2u32.to_le_bytes());
         assert_eq!(fs_type(&b), Some("erofs"));
+    }
+
+    #[test]
+    fn the_reserve_for_lumens_programs_ends_the_data_partition_on_a_block() {
+        // 24 GiB: the last 64 MiB.
+        assert_eq!(reserve_start(24 << 30), Some((24 << 30) - PROGRAMS_RESERVE));
+        // A size that is not whole blocks: the start moves down to one, the reserve stays inside the partition.
+        let odd = (1 << 30) + 512 * 3;
+        let start = reserve_start(odd).unwrap();
+        assert_eq!((start % 4096, start), (0, (1 << 30) - PROGRAMS_RESERVE));
+        assert!(start + PROGRAMS_RESERVE <= odd);
+        // Too small to share (128 MiB is the least), and sizes that would underflow.
+        assert_eq!(reserve_start(2 * PROGRAMS_RESERVE), Some(PROGRAMS_RESERVE));
+        for small in [0, 4096, PROGRAMS_RESERVE, 2 * PROGRAMS_RESERVE - 4096] {
+            assert_eq!(reserve_start(small), None, "{small}");
+        }
     }
 }

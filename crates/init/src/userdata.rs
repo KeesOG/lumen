@@ -37,7 +37,7 @@ pub const KEY: usize = 64;
 const MAX_BLOB: usize = 384;
 const CIPHER_AES_XTS: u16 = 1;
 const FLAG_FORMATTED: u16 = 1;
-const PART: &str = "/dev/block/by-name/userdata";
+pub const PART: &str = "/dev/block/by-name/userdata";
 const MAP: &str = "userdata";
 /// The node the maps are built on (D53).
 const BACKING: &str = "/dev/block/vold/userdata";
@@ -381,7 +381,8 @@ pub fn erase(part: &File, size: u64) -> io::Result<()> {
     let zeros = vec![0u8; COPIES[1] as usize + HEADER];
     part.write_all_at(&zeros, 0)?;
     part.sync_all()?;
-    let _ = discard(part, size.saturating_sub(PAYLOAD_START));
+    // Lumen's programs, where they lie behind the data (D107), are not data: they stay.
+    let _ = discard(part, crate::storage::data_end(size).saturating_sub(PAYLOAD_START));
     Ok(())
 }
 
@@ -550,15 +551,20 @@ pub fn welcomed() {
     let _ = std::fs::remove_file(FIRST_START);
 }
 
-pub fn ask() -> io::Result<Ask> {
-    not_in_try_mode()?;
-    let chip = pinkey::Hacc::open().is_ok();
+/// What the data partition's start holds, and the partition's size. Reads only.
+pub fn look() -> io::Result<(Found, u64)> {
     let mut part = File::open(PART)?;
     let size = part.seek(SeekFrom::End(0))?;
     let mut head = vec![0u8; COPIES[1] as usize + HEADER];
     part.seek(SeekFrom::Start(0))?;
     part.read_exact(&mut head)?;
-    Ok(match find([&head[..HEADER], &head[COPIES[1] as usize..]], size) {
+    Ok((find([&head[..HEADER], &head[COPIES[1] as usize..]], size), size))
+}
+
+pub fn ask() -> io::Result<Ask> {
+    not_in_try_mode()?;
+    let chip = pinkey::Hacc::open().is_ok();
+    Ok(match look()?.0 {
         Found::Lumen(h) if h.guard == Guard::Chip && !chip => Ask::Nothing,
         Found::Lumen(h) if matches!(h.guard, Guard::Chip | Guard::Pin) => Ask::Pin { wrong: h.wrong },
         Found::Lumen(h) if h.guard == Guard::None => Ask::NewPin,
@@ -658,7 +664,12 @@ pub fn mount_data(pin: Option<&[u8]>, new_pin: Option<&[u8]>) -> io::Result<Stri
         Found::Empty => {
             let mut key = [0u8; KEY];
             lsys::random(&mut key)?;
-            let payload_len = (size.saturating_sub(PAYLOAD_START)) / ext4fmt::BLOCK * ext4fmt::BLOCK;
+            // D107: on a phone with no other place for Lumen's programs the data ends before their reserve.
+            let end = crate::storage::data_end(size);
+            if end != size {
+                notes.push(format!("the last {} MiB kept for Lumen's programs (D107)", (size - end) >> 20));
+            }
+            let payload_len = (end.saturating_sub(PAYLOAD_START)) / ext4fmt::BLOCK * ext4fmt::BLOCK;
             // D52: dm-crypt only when it provably writes standard ciphertext under our key at the right place.
             let layer = match diskcrypt::dm_crypt_check(dev, PART) {
                 Ok(()) => Layer::DmCrypt,
