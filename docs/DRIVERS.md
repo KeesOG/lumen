@@ -159,7 +159,7 @@ checked against sources.
 | Program | Runs | Need it serves | Own code instead? |
 |---|---|---|---|
 | `fuelgauged` | always | the kernel's gauge driver waits for it (charge %) | no: the gauge's algorithm is in it, closed |
-| `fuelgauged_nvram` | 35 s a start | keeps what the gauge learned across restarts | perhaps: the kernel's gauge interface is in the open kernel tree |
+| ~~`fuelgauged_nvram`~~ | **no longer started** (2026-12-20) | hands the gauge a factory calibration value | not replaced: it did nothing on Lumen, see below |
 | ~~`thermal_manager`~~ | **no longer run** (2026-12-19) | loads the maker's temperature limits into the kernel | **done**: `power::thermal_table`, see below |
 | ~~`wmt_loader`~~ | **no longer run** (2026-12-20) | starts the Wi-Fi/Bluetooth chip's driver | **done**: `init/connsys.rs`, see below |
 | ~~`wmt_launcher`~~ | **no longer run** (2026-12-20) | hands the chip its firmware at its first power-on | **done**: `init/connsys.rs` (`feed`), see below |
@@ -252,4 +252,16 @@ Proof: 3 starts of 3, the kernel logs the same write (2060 bytes, 2048 taken), W
 frame, no helper process. Not covered: the maker's helper stays running to send the file again when it
 changes; nothing on Lumen changes it today, and when something does (the calibration keeper, if it is ever
 started) this must be revisited. The fallback to the maker's helper is tested on the PC only.
+
+**`fuelgauged_nvram` is no longer started (D116), reference phone, 2026-12-20.** Earlier notes here called it
+the keeper of what the gauge learned. That was wrong: the gauge's learned data is kept by `fuelgauged`
+itself. Read from this program's own texts and its log: it waits (35 s) for the calibration keeper
+(`nvram_daemon`) to report ready, then reads one factory value (the gauge's current-meter tuning) through
+the keeper's library and hands it to the kernel. Lumen does not run the keeper, so on every start it waited,
+logged "open fd failed / init failed" and ended; the phone's calibration folder holds no gauge file either.
+It was the only program Lumen started for being named in the vendor's charging-only script; that rule is
+removed (D116: being started on Android is no reason). Proof: battery level and state read the same before
+and after, its failure lines are gone (they were the "init failed" lines noted under the gauge), Wi-Fi
+connected, no late frame. Not covered: whether this phone's gauge would be more exact with that factory
+value; that belongs to the study of the calibration keeper.
 

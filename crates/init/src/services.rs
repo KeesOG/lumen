@@ -1005,18 +1005,9 @@ impl Supervisor {
                 }
             }
         }
-        // What the vendor starts by name when the phone only charges is what its charging hardware needs with
-        // no Android running: the gauge's and the charger's own daemons (never a HAL, never a script).
-        let charging = scripts.actions.iter().flat_map(|a| a.starts_on(vendorrc::script::CHARGER));
-        for s in charging.filter_map(|n| scripts.service(n)) {
-            let program = s.argv.first().is_some_and(|a| {
-                crate::vendorboot::vendors_program(a) && vendorrc::elf::is_program(std::path::Path::new(a))
-            });
-            if program && rules.own_daemon(s).is_some() && !names.contains(&s.name) {
-                log(&format!("battery: the vendor starts it when the phone only charges: {}", s.name));
-                names.push(s.name.clone());
-            }
-        }
+        // What the vendor starts by name when the phone only charges is not started for that alone (D116): on
+        // the reference phone it named one program, which waits for a calibration keeper Lumen does not run
+        // and so did nothing (docs/DRIVERS.md section 9).
         for name in names {
             self.beside.push(name.clone());
             self.start_vendor_own(&name, poller);

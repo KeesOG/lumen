@@ -54,7 +54,7 @@ Each line in the middle column is proven on the reference phone with a test, a d
 | **Network** | Wi-Fi: scan, join with a password, reconnect | Mobile data, Bluetooth |
 | **Phone** | Battery, dimming, sleep and wake, clean power-off | Calls, SMS, sound, camera |
 | **Updates** | Signed system images, install with backup and read-back | Updates on the phone itself |
-| **Drivers** | The maker's drivers started by Lumen; 4 of the maker's helper programs replaced by Lumen's own code; firmware partitions locked against writing | The remaining 3 helper programs |
+| **Drivers** | The maker's drivers started by Lumen; 4 of the maker's helper programs replaced by Lumen's own code; firmware partitions locked against writing | The 2 helper programs that still run (battery gauge, Wi-Fi sign-in) |
 | **Developer tools** | `lum`: run, push, pull, screenshot, tap and flash over USB, also as tools for AI agents | |
 
 ## Measured

@@ -10,17 +10,18 @@
 - No longer run: the thermal table loader, the connectivity chip's loader (`wmt_loader`), its firmware
   feeder (`wmt_launcher`) and the Wi-Fi calibration helper (`wlan_assistant`). Lumen's own code does their
   jobs; each falls back to the maker's program.
-- Still run: `fuelgauged`, `fuelgauged_nvram`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi).
-  Non-root ones hold no capability beyond their file's (D116).
+- No longer started: `fuelgauged_nvram` (it only waited for the calibration keeper Lumen does not run).
+- Still run: `fuelgauged`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi). Non-root ones hold
+  no capability beyond their file's (D116).
 - Never started: `nvram_daemon` (its job must be read first).
 - Vendor data is a writable copy over read-only partitions (D114); 35 partitions are locked (D115).
 ## Next, in order
-1. `fuelgauged_nvram`, then confine the root-started supplicant.
+1. Confine the root-started supplicant; read the calibration keeper's job (`nvram_daemon`).
 2. Asked by the maintainer 2026-12-20: an audit of all core systems when the D116 work is done, everything
    firmware-related most thoroughly (chip start, firmware hand-over and serving, thermal table, locks).
 3. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).
 ## Watch (seen, cause not found)
-- `bootreason=kernel_panic` after a clean restart. Gauge logs "init failed" ×4 a start.
+- `bootreason=kernel_panic` after a clean restart.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.
 - A stale, undated init panic in pstore ("failed to generate random data"); six later starts were normal.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
