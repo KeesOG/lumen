@@ -22,6 +22,7 @@ battery = { path = "../battery" }
 power = { path = "../power" }
 crypto = { path = "../crypto" }
 lsys = { path = "../lsys" }
+health = { path = "../health" }
 pinproto = { path = "../pinproto" }
 display = { path = "../display" }
 glow = { path = "../glow" }

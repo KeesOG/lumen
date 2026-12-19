@@ -697,6 +697,10 @@ pub enum Msg {
     SettingsOpen,
     SettingsBack,
     SettingsRow(usize),
+    /// Phone health (D111): a protection's row tapped (its place in `health::Fact::ALL`).
+    HealthRow(usize),
+    /// About: the system's own line tapped (several in a row light it up).
+    AboutTap,
     Allow(usize),
     Forget,
     /// First start (D106): on from the Wi-Fi page (joined or skipped), and its last button.
@@ -868,6 +872,8 @@ impl App for Home {
             | Msg::SettingsOpen
             | Msg::SettingsBack
             | Msg::SettingsRow(_)
+            | Msg::HealthRow(_)
+            | Msg::AboutTap
             | Msg::Allow(_)
             | Msg::Forget
             | Msg::FirstNext

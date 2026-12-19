@@ -101,6 +101,7 @@ fn answer(r: &Request, gate: &mut Gate, tell: &impl Fn(Tell)) -> Reply {
         Request::Check(p) | Request::Developer(p) => (p, None),
         Request::Change(p, n) => (p, Some(n.as_slice())),
         Request::State => return state(),
+        Request::Health => return Reply::Ok(crate::health::lines()),
         Request::Welcomed => {
             crate::userdata::welcomed();
             return state();

@@ -1,0 +1,211 @@
+//! The phone's health report (D111): init answers the shell's `health` request with the protections this phone
+//! has and has not, from what init itself holds, and the system's numbers from the kernel.
+//!
+//! Every level comes from a fact read here, never from the phone's name. What init cannot read is not reported:
+//! the screen shows it as "not known" (`health::Report::level`).
+use health::{Fact, Item, Level, Numbers, Report};
+use std::fs;
+
+/// What init saw: the report is made from this alone ([`report`]), so each case is tested without a phone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    /// The data header's guard and layer; None in try mode (data in memory) or with no Lumen header.
+    pub data: Option<(crate::userdata::Guard, crate::userdata::Layer)>,
+    pub pin: bool,
+    /// Kernel switches set, not in this kernel, refused ([`crate::harden::apply`]); None: not run.
+    pub switches: Option<(usize, usize, usize)>,
+    /// A development system: the bridge is open (D42).
+    pub dev_build: bool,
+    /// Developer mode is on for this boot (D62).
+    pub developer: bool,
+    pub kernel: String,
+}
+
+pub fn report(s: &Seen) -> Vec<Item> {
+    use crate::userdata::{Guard, Layer};
+    let item = |fact, level, detail: String| Item { fact, level, detail };
+    let mut v = vec![];
+    let layer = |l: Layer| match l {
+        Layer::DmCrypt => "AES-256-XTS over the whole data partition (dm-crypt)",
+        Layer::Fscrypt => "AES-256-XTS per file (fscrypt)",
+    };
+    match s.data {
+        Some((Guard::None, l)) => {
+            v.push(item(Fact::Encryption, Level::Weak, format!("{}; the key is stored as it is", layer(l))))
+        }
+        Some((_, l)) => v.push(item(Fact::Encryption, Level::Has, layer(l).into())),
+        None => v.push(item(
+            Fact::Encryption,
+            Level::Missing,
+            "data is kept in memory, or the partition has no Lumen header".into(),
+        )),
+    }
+    v.push(item(Fact::Pin, if s.pin { Level::Has } else { Level::Missing }, String::new()));
+    if let Some((g, _)) = s.data {
+        let (level, detail) = match g {
+            Guard::Keymaster => (Level::Has, "wrapped by a key that never leaves the phone's secure world (TEE)"),
+            Guard::Chip => (Level::Has, "wrapped under the PIN through the chip's own key engine, with Argon2id"),
+            Guard::Pin => {
+                (Level::Weak, "wrapped under the PIN with Argon2id; no hardware key Lumen can use on this phone")
+            }
+            Guard::None => (Level::Missing, "no hardware keystore and no PIN"),
+        };
+        v.push(item(Fact::KeyHardware, level, detail.into()));
+    }
+    let limit = if s.pin {
+        (Level::Has, format!("the {}th wrong PIN in a row erases the key", crate::userdata::WIPE_AT))
+    } else {
+        (Level::Missing, String::new())
+    };
+    v.push(item(Fact::GuessLimit, limit.0, limit.1));
+    // Fact::VerifiedStart: init does not read the bootloader's lock state yet, so it is not reported.
+    v.push(item(Fact::Sandbox, Level::Has, "own user, namespaces, a system-call filter and limits per app".into()));
+    v.push(item(Fact::SignedApps, Level::Has, "signature checked at install, every block checked when read".into()));
+    if let Some((set, absent, refused)) = s.switches {
+        let level = match (set, absent, refused) {
+            (0, _, _) => Level::Missing,
+            (_, 0, 0) => Level::Has,
+            _ => Level::Weak,
+        };
+        v.push(item(Fact::KernelSwitches, level, format!("{set} set, {absent} not in this kernel, {refused} refused")));
+    }
+    if !s.kernel.is_empty() {
+        v.push(item(Fact::Kernel, Level::Weak, format!("Linux {}", s.kernel)));
+    }
+    let bridge = match (s.dev_build, s.developer) {
+        (true, _) => (Level::Missing, "development system: the bridge answers any computer"),
+        (false, true) => (Level::Weak, "computers you allowed can run programs until restart"),
+        (false, false) => (Level::Has, ""),
+    };
+    v.push(item(Fact::Bridge, bridge.0, bridge.1.into()));
+    v
+}
+
+/// A `Name:   123 kB` line of /proc/meminfo.
+fn meminfo(text: &str, name: &str) -> Option<u64> {
+    let l = text.lines().find(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with(':')))?;
+    l.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The warmest thermal zone, in thousandths of a degree. A zone's driver may say anything: only values a phone
+/// can have (above freezing, under 150 degrees) count.
+fn warmest(zones: impl Iterator<Item = String>) -> Option<u64> {
+    zones.filter_map(|t| t.trim().parse::<u64>().ok()).filter(|t| (1_000..150_000).contains(t)).max()
+}
+
+fn numbers() -> Numbers {
+    let mem = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let space = lsys::fs_space_kib("/data").ok();
+    let uptime = fs::read_to_string("/proc/uptime").ok();
+    let zones = fs::read_dir("/sys/class/thermal").into_iter().flatten().flatten();
+    let temps = zones.filter_map(|z| fs::read_to_string(z.path().join("temp")).ok());
+    let procs = fs::read_dir("/proc").into_iter().flatten().flatten();
+    // Programs: processes with a program file. The kernel's own threads are listed in /proc too and have none.
+    let procs = procs
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
+        .filter(|e| fs::read_link(e.path().join("exe")).is_ok())
+        .count();
+    Numbers {
+        memory_kib: meminfo(&mem, "MemTotal"),
+        memory_free_kib: meminfo(&mem, "MemAvailable"),
+        storage_kib: space.map(|s| s.0),
+        storage_free_kib: space.map(|s| s.1),
+        uptime_s: uptime.and_then(|u| u.split('.').next()?.trim().parse().ok()),
+        warmest_mc: warmest(temps),
+        processes: Some(procs as u64),
+    }
+}
+
+/// What this phone is like now.
+fn see() -> Seen {
+    let data = match crate::userdata::look() {
+        Ok((crate::userdata::Found::Lumen(h), _)) if !crate::try_mode() => Some((h.guard, h.layer)),
+        _ => None,
+    };
+    Seen {
+        data,
+        pin: matches!(crate::userdata::ask(), Ok(crate::userdata::Ask::Pin { .. })),
+        switches: crate::harden::applied(),
+        dev_build: cfg!(feature = "dev"),
+        developer: std::path::Path::new(lumproto::auth::DEV_DIR).exists(),
+        kernel: fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim().to_string(),
+    }
+}
+
+/// The reply's lines.
+pub fn lines() -> Vec<String> {
+    Report { items: report(&see()), numbers: numbers() }.lines()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::userdata::{Guard, Layer};
+
+    fn level(s: &Seen, f: Fact) -> Level {
+        Report { items: report(s), numbers: Numbers::default() }.level(f)
+    }
+
+    #[test]
+    fn each_level_follows_what_was_seen() {
+        let good = Seen {
+            data: Some((Guard::Chip, Layer::DmCrypt)),
+            pin: true,
+            switches: Some((9, 0, 0)),
+            kernel: "6.12.1".into(),
+            ..Seen::default()
+        };
+        for f in [
+            Fact::Encryption,
+            Fact::Pin,
+            Fact::KeyHardware,
+            Fact::GuessLimit,
+            Fact::Sandbox,
+            Fact::KernelSwitches,
+            Fact::Bridge,
+        ] {
+            assert_eq!(level(&good, f), Level::Has, "{f:?}");
+        }
+        // Never claimed: the start is not checked by init yet, and no kernel gets fixes from Lumen.
+        assert_eq!((level(&good, Fact::VerifiedStart), level(&good, Fact::Kernel)), (Level::Unknown, Level::Weak));
+        // A phone with no hardware key Lumen can use: said as weak, not hidden.
+        let floor = Seen { data: Some((Guard::Pin, Layer::Fscrypt)), ..good.clone() };
+        assert_eq!((level(&floor, Fact::KeyHardware), level(&floor, Fact::Encryption)), (Level::Weak, Level::Has));
+        // No PIN and no keystore: the data is scrambled under a key anyone can read.
+        let open = Seen { data: Some((Guard::None, Layer::DmCrypt)), pin: false, ..good.clone() };
+        let l = |f| level(&open, f);
+        assert_eq!(
+            (l(Fact::Encryption), l(Fact::Pin), l(Fact::KeyHardware), l(Fact::GuessLimit)),
+            (Level::Weak, Level::Missing, Level::Missing, Level::Missing)
+        );
+        // Try mode: nothing is stored scrambled, and the key's guard is not known.
+        let tried = Seen { data: None, pin: false, ..good.clone() };
+        assert_eq!(
+            (level(&tried, Fact::Encryption), level(&tried, Fact::KeyHardware)),
+            (Level::Missing, Level::Unknown)
+        );
+        // Switches: some absent is weak, none set is missing, not run is not known.
+        let sw = |s| level(&Seen { switches: s, ..good.clone() }, Fact::KernelSwitches);
+        assert_eq!(
+            (sw(Some((7, 2, 0))), sw(Some((8, 0, 1))), sw(Some((0, 9, 0))), sw(None)),
+            (Level::Weak, Level::Weak, Level::Missing, Level::Unknown)
+        );
+        // The bridge: a development system is open whatever the switch says.
+        let b = |dev_build, developer| level(&Seen { dev_build, developer, ..good.clone() }, Fact::Bridge);
+        assert_eq!((b(true, false), b(true, true), b(false, true)), (Level::Missing, Level::Missing, Level::Weak));
+    }
+
+    #[test]
+    fn numbers_from_the_kernel_are_checked() {
+        let mem = "MemTotal:        3958000 kB\nMemFree: 1 kB\nMemAvailable:    3700000 kB\nMemTotalX: 7 kB\nBroken\n";
+        assert_eq!((meminfo(mem, "MemTotal"), meminfo(mem, "MemAvailable")), (Some(3_958_000), Some(3_700_000)));
+        assert_eq!(
+            (meminfo(mem, "Mem"), meminfo("MemTotal: many kB", "MemTotal"), meminfo("", "MemTotal")),
+            (None, None, None)
+        );
+        // Zones that say nothing a phone can have are left out: negative, zero, whole degrees, a stuck 65535000.
+        let z = |v: &[&str]| warmest(v.iter().map(|s| s.to_string()));
+        assert_eq!(z(&["31500\n", "-274000", "0", "45", "65535000", "x", "38250"]), Some(38_250));
+        assert_eq!(z(&["-1", ""]), None);
+    }
+}

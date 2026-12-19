@@ -26,6 +26,8 @@ pub enum PinFor {
     Developer,
     Allow,
     Forget,
+    /// The health report (D111).
+    Health,
 }
 
 /// The PIN pad's state: what is typed (wiped when dropped), its title and the line under the dots.
@@ -102,6 +104,22 @@ pub enum Page {
     /// Developer mode on: the computers asking and allowed.
     Developer,
     About,
+    /// Phone health (D111): the verdict, the protections and the system's numbers; one protection in depth.
+    Health,
+    HealthItem(health::Fact),
+}
+
+impl Page {
+    /// Which page it is, for tests.
+    #[cfg(test)]
+    fn clone_kind(&self) -> &'static str {
+        match self {
+            Page::Main => "main",
+            Page::Health => "health",
+            Page::HealthItem(_) => "health-item",
+            _ => "other",
+        }
+    }
 }
 
 impl Drop for Page {
@@ -124,6 +142,10 @@ pub struct Settings {
     pub about: Vec<(String, String)>,
     /// Forget was tapped once: the next tap forgets every allowed computer.
     pub forget_armed: bool,
+    /// init's health report (D111), asked each time the page opens; None until it answers.
+    pub health: Option<health::Report>,
+    /// Taps in a row on About's own line: from [`SPARK_AT`] it lights up ([`lumens`]).
+    pub spark: u8,
 }
 
 /// The first-start screens the shell shows after the owner chose the PIN on init's screen (D106).
@@ -278,6 +300,7 @@ impl Home {
                 s.forget_armed = false;
                 match s.page {
                     Page::Main => self.settings = None,
+                    Page::HealthItem(_) => s.page = Page::Health,
                     _ => {
                         s.page = Page::Main;
                         s.pad = None;
@@ -316,8 +339,31 @@ impl Home {
                     3 => {
                         s.about = about();
                         s.page = Page::About;
+                        s.spark = 0;
+                    }
+                    5 => {
+                        // Asked anew each time: the report is what holds now, not what held at the last look.
+                        s.page = Page::Health;
+                        self.ask_pin(PinFor::Health, pinproto::Request::Health);
                     }
                     _ => {}
+                }
+            }
+            Msg::AboutTap => {
+                self.taps += 1;
+                if let Some(s) = &mut self.settings {
+                    // Past the brightest it is as it was.
+                    s.spark = if lumens(s.spark.saturating_add(1)).is_none() && s.spark >= SPARK_AT {
+                        0
+                    } else {
+                        s.spark.saturating_add(1)
+                    };
+                }
+            }
+            Msg::HealthRow(i) => {
+                self.taps += 1;
+                if let (Some(s), Some(f)) = (&mut self.settings, health::Fact::ALL.get(*i)) {
+                    s.page = Page::HealthItem(*f);
                 }
             }
             Msg::Allow(i) => {
@@ -406,6 +452,16 @@ impl Home {
             PinFor::State => {
                 if let pinproto::Reply::Ok(lines) = &r {
                     self.take_state(pinproto::State::parse(lines));
+                }
+            }
+            PinFor::Health => {
+                // No answer, or an init that does not know the question: an empty report, which says so.
+                let report = match &r {
+                    pinproto::Reply::Ok(lines) => health::Report::parse(lines),
+                    _ => health::Report::default(),
+                };
+                if let Some(s) = &mut self.settings {
+                    s.health = Some(report);
                 }
             }
             PinFor::Unlock => {
@@ -655,6 +711,8 @@ impl Home {
             Page::ChangePin { .. } => ("Change PIN", "Cancel"),
             Page::DevPin | Page::Developer => ("Developer mode", "Back"),
             Page::About => ("About", "Back"),
+            Page::Health => ("Phone health", "Back"),
+            Page::HealthItem(_) => ("Protection", "Back"),
         };
         let st = &self.style;
         let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
@@ -712,6 +770,7 @@ impl Home {
                 items.push(line(4, "Appearance".into(), look.into(), Some(Msg::SettingsRow(4))));
                 items.push(line(1, "Change PIN".into(), pin.into(), Some(Msg::SettingsRow(1))));
                 items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
+                items.push(line(5, "Phone health".into(), "Protection and system".into(), Some(Msg::SettingsRow(5))));
                 items.push(line(3, "About".into(), "This phone and its system".into(), Some(Msg::SettingsRow(3))));
                 if let Some(n) = &s.note {
                     items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(dim).key(SETTINGS + 2));
@@ -795,9 +854,16 @@ impl Home {
             }
             Page::About => {
                 for (i, (k, v)) in s.about.iter().enumerate() {
-                    items.push(line(40 + i as u64, v.clone(), k.clone(), None));
+                    let l = line(40 + i as u64, v.clone(), k.clone(), None);
+                    items.push(match (i, lumens(s.spark)) {
+                        (0, Some(lm)) => self.lit(40, v, lm, row_height),
+                        (0, None) => l.on_tap(Msg::AboutTap),
+                        _ => l,
+                    });
                 }
             }
+            Page::Health => items.push(self.health_page(s.health.as_ref())),
+            Page::HealthItem(f) => items.push(self.health_item(*f, s.health.as_ref())),
         }
         column(items)
             .spacing(st.space(Space::M))
@@ -806,6 +872,234 @@ impl Home {
             .fill(st.color(Role::Background), 0.0, 0.0)
             .on_tap(Msg::Ignore)
             .key(SETTINGS)
+    }
+}
+
+/// Taps in a row on About's own line before it lights up.
+pub const SPARK_AT: u8 = 5;
+
+/// A lumen is the unit of light, and this system's name. What About's own line shows after `taps` taps in a row:
+/// the light it gives (in lumens), what gives as much, and how bright the row is (0 to 1). None: not lit (too few
+/// taps, or one past the sun).
+pub fn lumens(taps: u8) -> Option<(u32, &'static str, f32)> {
+    const STEPS: [(u32, &str, f32); 7] = [
+        (1, "A spark. Keep going.", 0.0),
+        (12, "A candle.", 0.2),
+        (100, "A torch in a tent.", 0.4),
+        (800, "The lamp over a kitchen table.", 0.6),
+        (3_000, "A car's headlight.", 0.8),
+        (100_000, "Sunlight on a square metre.", 1.0),
+        (0, "That is all of it. Go outside.", 1.0),
+    ];
+    STEPS.get(usize::from(taps.checked_sub(SPARK_AT)?)).copied()
+}
+
+impl Home {
+    /// About's own line, lit: from the accent's glow to daylight as the lumens rise.
+    fn lit(&self, key: u64, name: &str, (lm, what, bright): (u32, &'static str, f32), height: f32) -> View<Msg> {
+        let st = &self.style;
+        let size = |t: TextRole| st.text(t).size;
+        // From the accent to a warm white; the ink is black or white, whichever reads better on the row (4.5:1 or
+        // more at every step, held by a test).
+        let (from, day) = (st.color(Role::Accent), [1.0, 0.96, 0.84, 1.0]);
+        let fill: [f32; 4] = std::array::from_fn(|i| from[i] + (day[i] - from[i]) * bright);
+        let ink = if style::contrast(fill, [0.07, 0.06, 0.04, 1.0]) >= style::contrast(fill, [1.0; 4]) {
+            [0.07, 0.06, 0.04, 1.0]
+        } else {
+            [1.0; 4]
+        };
+        let title = if lm == 0 { name.to_string() } else { format!("{name} · {lm} lm") };
+        column(vec![
+            text(title, &self.semibold, size(TextRole::Subheading)).color(ink),
+            text(what, &self.regular, size(TextRole::Caption)).color(ink),
+        ])
+        .spacing(st.space(Space::Xxs))
+        .main(Main::Center)
+        .padding_each(18.0, 0.0, 18.0, 0.0)
+        .height(Size::Fixed(height))
+        .fill(fill, st.radius(Radius::L), st.elevation(style::Elevation::Mid))
+        .key(SETTINGS_ROW + key)
+        .on_tap(Msg::AboutTap)
+    }
+}
+
+/// Keys of the health pages' views.
+pub const HEALTH: u64 = 5600;
+
+impl Home {
+    /// The colour a level is said in: the style's own roles for good, caution and danger.
+    fn level_color(&self, l: health::Level) -> [f32; 4] {
+        self.style.color(match l {
+            health::Level::Has => Role::Positive,
+            health::Level::Weak | health::Level::Unknown => Role::Warning,
+            health::Level::Missing => Role::Danger,
+        })
+    }
+
+    /// A dot in a level's colour, with the row's two lines beside it. As tall as its text: a line that wraps
+    /// (large text, D110's access choices) makes the row taller, never cut.
+    fn health_row(&self, key: u64, dot: Option<health::Level>, title: &str, sub: &str) -> View<Msg> {
+        let st = &self.style;
+        let size = |t: TextRole| st.text(t).size;
+        let mut parts = vec![];
+        if let Some(l) = dot {
+            parts.push(column(vec![]).size(12.0, 12.0).fill(self.level_color(l), st.radius(Radius::Full), 0.0));
+        }
+        parts.push(
+            column(vec![
+                text(title, &self.semibold, size(TextRole::Subheading)).color(st.color(Role::OnSurface)),
+                text(sub, &self.regular, size(TextRole::Caption)).color(st.color(Role::OnSurfaceDim)),
+            ])
+            .spacing(st.space(Space::Xxs))
+            .main(Main::Center)
+            .width(Size::Grow(1.0)),
+        );
+        row(parts)
+            .spacing(st.space(Space::M))
+            .cross(Cross::Center)
+            .padding_each(18.0, 12.0, 18.0, 12.0)
+            .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
+            .key(key)
+    }
+
+    /// Phone health (D111): one sentence on top, then every protection with what it is on this phone, the
+    /// system's numbers, and what is not recorded yet said as that.
+    fn health_page(&self, report: Option<&health::Report>) -> View<Msg> {
+        let st = &self.style;
+        let size = |t: TextRole| st.text(t).size;
+        let dim = st.color(Role::OnSurfaceDim);
+        let heading = |key: u64, t: String| {
+            text(t, &self.semibold, size(TextRole::Label)).color(dim).key(key).padding_each(6.0, 8.0, 6.0, 0.0)
+        };
+        let Some(r) = report else {
+            return text("Asking the system…", &self.regular, size(TextRole::Label)).color(dim).key(HEALTH + 1);
+        };
+        let (level, verdict) = r.verdict();
+        let (has, _) = r.count();
+        let mut rows = vec![
+            row(vec![
+                column(vec![]).size(16.0, 16.0).fill(self.level_color(level), st.radius(Radius::Full), 0.0),
+                text(verdict, &self.semibold, size(TextRole::Subheading))
+                    .color(st.color(Role::OnSurface))
+                    .width(Size::Grow(1.0)),
+            ])
+            .spacing(st.space(Space::M))
+            .cross(Cross::Center)
+            .padding_each(18.0, 20.0, 18.0, 20.0)
+            .fill(st.color(Role::SurfaceRaised), st.radius(Radius::L), 0.0)
+            .key(HEALTH + 2),
+            heading(HEALTH + 3, format!("Protection · {has} of {} on", health::Fact::ALL.len())),
+        ];
+        for (i, it) in r.all().iter().enumerate() {
+            let key = HEALTH + 10 + i as u64;
+            rows.push(
+                self.health_row(key, Some(it.level), it.fact.title(), it.fact.says(it.level)).on_tap(Msg::HealthRow(i)),
+            );
+        }
+        let n = &r.numbers;
+        let free = |free: Option<u64>, all: Option<u64>| match (free, all) {
+            (Some(f), Some(a)) => format!("{} free of {}", health::size(f), health::size(a)),
+            (None, Some(a)) => health::size(a),
+            _ => "Not reported".to_string(),
+        };
+        rows.push(heading(HEALTH + 4, "System".into()));
+        let system = [
+            ("Memory", free(n.memory_free_kib, n.memory_kib)),
+            ("Storage", free(n.storage_free_kib, n.storage_kib)),
+            ("Warmest part", n.warmest_mc.map_or("Not reported".into(), |t| format!("{} °C", (t + 500) / 1000))),
+            (
+                "Running",
+                match (n.processes, n.uptime_s) {
+                    (Some(p), Some(u)) => format!("{p} programs · on for {}", health::span(u)),
+                    (Some(p), None) => format!("{p} programs"),
+                    _ => "Not reported".into(),
+                },
+            ),
+        ];
+        for (i, (title, sub)) in system.iter().enumerate() {
+            rows.push(self.health_row(HEALTH + 30 + i as u64, None, title, sub));
+        }
+        rows.push(heading(HEALTH + 5, "Activity".into()));
+        rows.push(self.health_row(
+            HEALTH + 40,
+            Some(health::Level::Unknown),
+            "Not recorded yet",
+            "Who talked to whom, who used the camera",
+        ));
+        column(rows).spacing(st.space(Space::S)).cross(Cross::Stretch).scroll().key(HEALTH).grow(1.0)
+    }
+
+    /// One protection in depth: what it is on this phone, what it is for and who it stops, what the owner can
+    /// do, and the exact facts behind the level.
+    fn health_item(&self, f: health::Fact, report: Option<&health::Report>) -> View<Msg> {
+        let st = &self.style;
+        let size = |t: TextRole| st.text(t).size;
+        let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
+        let it = report.and_then(|r| r.item(f));
+        let level = it.map_or(health::Level::Unknown, |i| i.level);
+        let para = |key: u64, head: &str, body: &str| {
+            column(vec![
+                text(head, &self.semibold, size(TextRole::Label)).color(dim),
+                text(body, &self.regular, size(TextRole::Body)).color(ink).width(Size::Grow(1.0)),
+            ])
+            .spacing(st.space(Space::Xs))
+            .cross(Cross::Stretch)
+            .padding_each(18.0, 16.0, 18.0, 16.0)
+            .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
+            .key(key)
+        };
+        let mut parts = vec![
+            text(f.title(), &self.semibold, size(TextRole::Heading)).color(ink).key(HEALTH + 50),
+            row(vec![
+                column(vec![]).size(12.0, 12.0).fill(self.level_color(level), st.radius(Radius::Full), 0.0),
+                text(format!("{} · {}", level.word(), f.says(level)), &self.regular, size(TextRole::Body))
+                    .color(ink)
+                    .width(Size::Grow(1.0)),
+            ])
+            .spacing(st.space(Space::S))
+            .cross(Cross::Center)
+            .key(HEALTH + 51),
+            para(HEALTH + 52, "What it is for", f.why()),
+        ];
+        if let Some(fix) = f.fix(level) {
+            parts.push(para(HEALTH + 53, "What you can do", fix));
+        }
+        if let Some(d) = it.map(|i| i.detail.as_str()).filter(|d| !d.is_empty()) {
+            parts.push(para(HEALTH + 54, "On this phone", d));
+        }
+        column(parts).spacing(st.space(Space::M)).cross(Cross::Stretch).scroll().key(HEALTH + 60).grow(1.0)
+    }
+}
+
+/// A PC run's health report: a phone like the reference phone on a release system.
+pub fn fake_health() -> health::Report {
+    use health::{Fact, Item, Level};
+    let item = |fact, level, detail: &str| Item { fact, level, detail: detail.into() };
+    health::Report {
+        items: vec![
+            item(Fact::Encryption, Level::Has, "AES-256-XTS over the whole data partition (dm-crypt)"),
+            item(Fact::Pin, Level::Has, ""),
+            item(
+                Fact::KeyHardware,
+                Level::Has,
+                "wrapped under the PIN through the chip's own key engine, with Argon2id",
+            ),
+            item(Fact::GuessLimit, Level::Has, "the 20th wrong PIN in a row erases the key"),
+            item(Fact::Sandbox, Level::Has, "own user, namespaces, a system-call filter and limits per app"),
+            item(Fact::SignedApps, Level::Has, "signature checked at install, every block checked when read"),
+            item(Fact::KernelSwitches, Level::Weak, "7 set, 2 not in this kernel, 0 refused"),
+            item(Fact::Kernel, Level::Weak, "Linux 4.9.190"),
+            item(Fact::Bridge, Level::Has, ""),
+        ],
+        numbers: health::Numbers {
+            memory_kib: Some(3_958_000),
+            memory_free_kib: Some(3_420_000),
+            storage_kib: Some(52_000_000),
+            storage_free_kib: Some(49_300_000),
+            uptime_s: Some(5 * 3600 + 120),
+            warmest_mc: Some(31_400),
+            processes: Some(41),
+        },
     }
 }
 
@@ -834,12 +1128,78 @@ pub fn fake_answer(r: &pinproto::Request, dev: &mut bool) -> pinproto::Reply {
             Reply::Wrong { wrong: 1, erase_at: 20, wait: 0 }
         }
         Request::Allow(_) | Request::Forget => Reply::Ok(vec![]),
+        Request::Health => Reply::Ok(fake_health().lines()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_health_asks_init_each_time_and_shows_what_it_says() {
+        use health::{Fact, Level};
+        let mut h = crate::home::tests::home();
+        h.settings = Some(Settings::default());
+        let page = |h: &Home| h.settings.as_ref().map(|s| s.page.clone_kind());
+        ui::App::update(&mut h, Msg::SettingsRow(5));
+        assert!(matches!(h.pin_ask.take(), Some((PinFor::Health, pinproto::Request::Health))));
+        assert_eq!(page(&h), Some("health"));
+        assert!(h.settings.as_ref().unwrap().health.is_none(), "nothing is shown as known before init answers");
+        h.pin_answer(PinFor::Health, pinproto::Reply::Ok(fake_health().lines()));
+        let r = h.settings.as_ref().unwrap().health.clone().unwrap();
+        assert_eq!((r.level(Fact::Encryption), r.level(Fact::VerifiedStart)), (Level::Has, Level::Unknown));
+        // A protection's row opens it in depth; Back returns to the list, then to Settings.
+        ui::App::update(&mut h, Msg::HealthRow(4));
+        assert!(matches!(h.settings.as_ref().unwrap().page, Page::HealthItem(Fact::VerifiedStart)));
+        ui::App::update(&mut h, Msg::HealthRow(99));
+        assert!(matches!(h.settings.as_ref().unwrap().page, Page::HealthItem(Fact::VerifiedStart)));
+        ui::App::update(&mut h, Msg::SettingsBack);
+        assert_eq!(page(&h), Some("health"));
+        ui::App::update(&mut h, Msg::SettingsBack);
+        assert_eq!(page(&h), Some("main"));
+        // An init that refuses or does not know the question: an empty report, which claims nothing.
+        ui::App::update(&mut h, Msg::SettingsRow(5));
+        h.pin_answer(PinFor::Health, pinproto::Reply::Error("not a request".into()));
+        let r = h.settings.as_ref().unwrap().health.clone().unwrap();
+        assert_eq!((r.count(), r.verdict().0), ((0, Fact::ALL.len()), Level::Unknown));
+    }
+
+    #[test]
+    fn about_lights_up_after_taps_in_a_row_and_goes_dark_past_the_sun() {
+        assert!((0..SPARK_AT).all(|t| lumens(t).is_none()));
+        assert_eq!(lumens(SPARK_AT).map(|l| l.0), Some(1));
+        let mut h = crate::home::tests::home();
+        h.settings = Some(Settings::default());
+        ui::App::update(&mut h, Msg::SettingsRow(3));
+        let spark = |h: &Home| h.settings.as_ref().unwrap().spark;
+        let mut seen = vec![];
+        for _ in 0..12 {
+            ui::App::update(&mut h, Msg::AboutTap);
+            seen.push(lumens(spark(&h)).map(|l| l.0));
+        }
+        // Four taps nothing, then brighter each tap up to the sun, the last word, and dark again.
+        let lit = [1, 12, 100, 800, 3_000, 100_000, 0].map(Some);
+        assert_eq!(seen[..4], [None; 4]);
+        assert_eq!(seen[4..11], lit);
+        assert_eq!((seen[11], spark(&h)), (None, 0));
+        // Every step can be read: ink against the row at 7:1 or better, in both styles.
+        for dark in [true, false] {
+            h.set_look(&style::Choices { dark, ..Default::default() });
+            for t in SPARK_AT..SPARK_AT + 7 {
+                let (_, _, bright) = lumens(t).unwrap();
+                let (from, day) = (h.style.color(Role::Accent), [1.0, 0.96, 0.84, 1.0]);
+                let fill: [f32; 4] = std::array::from_fn(|i| from[i] + (day[i] - from[i]) * bright);
+                let best = style::contrast(fill, [0.07, 0.06, 0.04, 1.0]).max(style::contrast(fill, [1.0; 4]));
+                assert!(best >= 4.5, "step {t} (dark {dark}): {best}");
+            }
+        }
+        // Opening About again starts dark.
+        ui::App::update(&mut h, Msg::AboutTap);
+        ui::App::update(&mut h, Msg::SettingsBack);
+        ui::App::update(&mut h, Msg::SettingsRow(3));
+        assert_eq!(spark(&h), 0);
+    }
 
     #[test]
     fn forgetting_takes_two_taps() {

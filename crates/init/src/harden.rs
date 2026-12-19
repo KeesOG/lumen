@@ -98,7 +98,15 @@ pub fn apply(root: &Path, dev: bool) -> (String, Vec<String>) {
     if !absent.is_empty() {
         line.push_str(&format!(", not in this kernel: {}", absent.join(" ")));
     }
+    let _ = APPLIED.set((done, absent.len(), refused.len()));
     (line, refused)
+}
+
+/// What the boot's [`apply`] did: switches set, not in this kernel, refused (the health report, D111).
+static APPLIED: std::sync::OnceLock<(usize, usize, usize)> = std::sync::OnceLock::new();
+
+pub fn applied() -> Option<(usize, usize, usize)> {
+    APPLIED.get().copied()
 }
 
 #[cfg(test)]

@@ -1,0 +1,10 @@
+[package]
+name = "health"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The phone's health report (D111, D23): which protections this phone has and has not, and the system's numbers. Facts from lumen-init as lines, the verdict and the plain-language texts. No crates (D14)."
+
+[lints]
+workspace = true

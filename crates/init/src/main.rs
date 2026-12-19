@@ -13,6 +13,7 @@ mod devnodes;
 mod diskcrypt;
 mod hal;
 mod harden;
+mod health;
 mod keyguard;
 mod kmods;
 mod logsink;

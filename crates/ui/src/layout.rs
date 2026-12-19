@@ -71,11 +71,33 @@ pub fn measure<M>(v: &View<M>, max: [f32; 2], unit: f32, tx: &mut Texts) -> [f32
         content = tx.size(lb, lb.size * unit, inner[0]);
     }
     let gap = v.spacing * unit * v.children.len().saturating_sub(1) as f32;
-    let kids = v.children.iter().map(|c| measure(c, inner, unit, tx));
     let kids = match v.axis {
-        Axis::Column => kids.fold([0.0f32, gap], |a, k| [a[0].max(k[0]), a[1] + k[1]]),
-        Axis::Row => kids.fold([gap, 0.0f32], |a, k| [a[0] + k[0], a[1].max(k[1])]),
-        Axis::Stack => kids.fold([0.0f32; 2], |a, k| [a[0].max(k[0]), a[1].max(k[1])]),
+        Axis::Row if !v.scroll && inner[0].is_finite() => {
+            // A child that grows along a row is as wide as its share of what the others leave: it is measured
+            // at that width (text in it wraps there), not at the whole row's, so the row is as tall as it needs.
+            let grows = |c: &View<M>| matches!(c.width, Size::Grow(_));
+            let weight = |c: &View<M>| if let Size::Grow(w) = c.width { w.max(0.0) } else { 0.0 };
+            let mut a = [gap, 0.0f32];
+            for c in v.children.iter().filter(|c| !grows(c)) {
+                let k = measure(c, inner, unit, tx);
+                a = [a[0] + k[0], a[1].max(k[1])];
+            }
+            let (room, weights) = ((inner[0] - a[0]).max(0.0), v.children.iter().map(weight).sum::<f32>());
+            for c in v.children.iter().filter(|c| grows(c)) {
+                let share = if weights > 0.0 { room * weight(c) / weights } else { room };
+                let k = measure(c, [share, inner[1]], unit, tx);
+                a = [a[0] + k[0], a[1].max(k[1])];
+            }
+            a
+        }
+        _ => {
+            let kids = v.children.iter().map(|c| measure(c, inner, unit, tx));
+            match v.axis {
+                Axis::Column => kids.fold([0.0f32, gap], |a, k| [a[0].max(k[0]), a[1] + k[1]]),
+                Axis::Row => kids.fold([gap, 0.0f32], |a, k| [a[0] + k[0], a[1].max(k[1])]),
+                Axis::Stack => kids.fold([0.0f32; 2], |a, k| [a[0].max(k[0]), a[1].max(k[1])]),
+            }
+        }
     };
     if !v.children.is_empty() {
         content = [content[0].max(kids[0]), content[1].max(kids[1])];
@@ -152,6 +174,8 @@ fn place<M>(v: &View<M>, frame: Rect, unit: f32, tx: &mut Texts, out: &mut Vec<R
             Size::Grow(w) if grows(k) => room * w.max(0.0) / weights,
             _ => wm,
         };
+        // Across a row, a growing child is as tall as it is at the width it gets (see `measure`).
+        let wc = if along && grows(k) { measure(k, [len, limit[1]], unit, tx)[1] } else { wc };
         let across = match rc {
             Size::Fixed(x) => x * unit,
             Size::Grow(_) => clen,
@@ -190,6 +214,31 @@ mod tests {
         assert_eq!(f[1], Rect::new(0.0, 0.0, 40.0, 10.0));
         assert_eq!(f[2], Rect::new(50.0, 0.0, 45.0, 50.0));
         assert_eq!(f[3], Rect::new(105.0, 0.0, 135.0, 50.0));
+    }
+
+    #[test]
+    fn text_that_grows_in_a_row_wraps_at_the_width_it_gets_and_the_row_is_as_tall() {
+        use crate::view::text;
+        let font = render::FontRef::new(
+            text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap(),
+        );
+        let words = "The key is tied to this phone's chip";
+        let alone: V = text(words, &font, 16.0);
+        let [w, h] = measure(&alone, [1000.0, 100.0], 1.0, &mut Texts::default());
+        let line = Rect::new(0.0, 0.0, w, h);
+        // Alone the text fits the 300 wide row in one line; beside a dot of 60 it does not, and wraps.
+        assert!(line.w < 300.0 && line.w > 240.0, "{}", line.w);
+        let v: V = column(vec![
+            row(vec![spacer().size(60.0, 12.0), text(words, &font, 16.0).width(Size::Grow(1.0))]).cross(Cross::Center),
+            spacer().size(10.0, 10.0),
+        ]);
+        let f = layout(&v, Rect::new(0.0, 0.0, 300.0, 400.0), 1.0);
+        let (the_row, the_text, below) = (f[1], f[3], f[4]);
+        assert_eq!(the_text.w, 240.0);
+        assert!(the_text.h > line.h * 1.5, "two lines: {} against one of {}", the_text.h, line.h);
+        // The row holds both lines, and what follows starts under them.
+        assert_eq!((the_row.h, below.y), (the_text.h, the_text.h));
+        assert_eq!(the_text.y, 0.0);
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! Requests: `check <digits>`, `change <digits> <digits>` (current, new), `developer <digits>` (turn developer mode
 //! on for this boot, D62), `state` (whether the phone has a PIN, developer mode's state and the computers asking or
 //! allowed), `allow <hex>` (a computer's key fingerprint), `forget` (every allowed computer), `lock` (the screen
-//! went off: the phone is locked until a right `check`; answered like `state`).
+//! went off: the phone is locked until a right `check`; answered like `state`), `health` (the phone's health
+//! report, D111: which protections it has, the system's numbers; lines of the `health` crate).
 //! Whether the phone is locked is init's to know, not the shell's (a shell that ends and starts again asks; while
 //! locked init answers only `check`, `state` and `lock`).
 //! Replies: `ok` (and for `state` lines `pin on|off`, `locked on|off`, `developer on|off`, `asking <hex>`,
@@ -46,6 +47,8 @@ pub enum Request {
     Lock,
     /// The first-start screens were shown to the end (D106): they are not shown again.
     Welcomed,
+    /// The phone's health report (D111): answered with the `health` crate's lines, never while locked.
+    Health,
 }
 
 impl Drop for Request {
@@ -73,6 +76,7 @@ impl std::fmt::Debug for Request {
             Request::Forget => write!(f, "Forget"),
             Request::Lock => write!(f, "Lock"),
             Request::Welcomed => write!(f, "Welcomed"),
+            Request::Health => write!(f, "Health"),
         }
     }
 }
@@ -108,6 +112,7 @@ impl Request {
             Request::Forget => put(&[b"forget"]),
             Request::Lock => put(&[b"lock"]),
             Request::Welcomed => put(&[b"welcomed"]),
+            Request::Health => put(&[b"health"]),
         }
         v
     }
@@ -122,6 +127,7 @@ impl Request {
             ("change", Some(a), Some(b)) if b.len() >= MIN_PIN => Request::Change(pin(a)?, pin(b)?),
             ("developer", Some(p), None) => Request::Developer(pin(p)?),
             ("state", None, None) => Request::State,
+            ("health", None, None) => Request::Health,
             ("allow", Some(h), None) if is_fingerprint(h) => Request::Allow(h.to_string()),
             ("forget", None, None) => Request::Forget,
             ("lock", None, None) => Request::Lock,

@@ -154,6 +154,7 @@ pub fn ms(d: u64) -> f64 {
 }
 
 unsafe extern "C" {
+    fn statfs(path: *const std::ffi::c_char, buf: *mut [u64; 16]) -> i32;
     fn mount(src: *const c_char, target: *const c_char, fstype: *const c_char, flags: u64, data: *const c_void) -> i32;
     fn umount2(target: *const c_char, flags: i32) -> i32;
     fn syscall(n: i64, ...) -> i64;
@@ -193,6 +194,24 @@ pub fn wipe(secret: &mut [u8]) {
         unsafe { std::ptr::write_volatile(b, 0) };
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The size of the filesystem mounted at `path` and what of it is free for use, in KiB (statfs(2)).
+pub fn fs_space_kib(path: &str) -> io::Result<(u64, u64)> {
+    let p = cstr(path);
+    // The kernel's `struct statfs` on 64-bit Linux is 15 words (120 bytes): type, block size, blocks, free,
+    // available, files, free files, id (one word), name length, fragment size, flags, 4 spare.
+    let mut buf = [0u64; 16];
+    // SAFETY: a valid C string, and a buffer larger than the structure the call fills.
+    if unsafe { statfs(p.as_ptr(), &raw mut buf) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let [_, bsize, blocks, _, avail, ..] = buf;
+    let kib = |n: u64| n.checked_mul(bsize).map(|b| b / 1024);
+    match (kib(blocks), kib(avail)) {
+        (Some(t), Some(a)) if a <= t => Ok((t, a)),
+        _ => Err(io::Error::other("statfs: sizes that cannot be")),
+    }
 }
 
 /// mount(2). `data` is the filesystem's option string ("" for none).

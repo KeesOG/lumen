@@ -217,7 +217,9 @@ release phone has it off; turning it on needs the PIN, lasts until the next rest
 approved on the phone and prove its key.
 
 **Security dashboard (D23).** A plain-language screen that shows what went in and out, who used which sensor,
-what was blocked and which protection this phone has. *State: planned.*
+what was blocked and which protection this phone has. *State: the first part is built (D111, tasks/H1.md):
+Settings, Phone health shows every protection as on, weak, missing or not known, and the system's numbers, from
+a report lumen-init makes; activity is not recorded yet.*
 
 ## 8. Developer tools
 

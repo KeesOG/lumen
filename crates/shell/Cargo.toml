@@ -26,6 +26,7 @@ screen = { path = "../screen" }
 shotproto = { path = "../shotproto" }
 text = { path = "../text" }
 wifiproto = { path = "../wifiproto" }
+health = { path = "../health" }
 pinproto = { path = "../pinproto" }
 lumicon = { path = "../lumicon" }
 style = { path = "../style" }

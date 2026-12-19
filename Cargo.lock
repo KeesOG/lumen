@@ -873,6 +873,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "health"
+version = "0.1.0"
+
+[[package]]
 name = "hello"
 version = "0.1.0"
 dependencies = [
@@ -1289,6 +1293,7 @@ dependencies = [
  "dm",
  "ext4fmt",
  "glow",
+ "health",
  "input",
  "lp",
  "lsys",
@@ -2223,6 +2228,7 @@ dependencies = [
  "battery",
  "dmabuf",
  "gles",
+ "health",
  "input",
  "lsys",
  "lumicon",

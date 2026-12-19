@@ -772,3 +772,15 @@ app's process) over the retained protocol; the retained calls and the C ABI stay
 overrides; the user's access choices (contrast, text size, reduced motion) always win. Plan and research:
 docs/tasks/K1.md. Not chosen: widgets as shell primitives (every new widget would grow the trusted process and
 the protocol); a web-style stylesheet language (an interpreter, D2).
+
+**D111 · 2026-12-19 · Phone health: one dashboard for system and security, a system screen, protections first
+(builds D23, D90).** (1) One screen, not two: a sentence on top, then every protection with what it is on this
+phone, then the system's numbers; each protection opens in depth (what it is for and who it stops, what the
+owner can do, the exact facts). Simple first, depth one tap away. (2) It says which protections the phone has
+and which it has not: four levels (on, weak, missing, not known). What the system cannot read is "not known",
+never "on". (3) A system screen now (Settings, Phone health), not an app: the facts come from one read-only
+report lumen-init puts together from what it holds (`health` request on the PIN socket, the shell's uid only,
+never while locked), so the shell gains no right. It can become a kit app later on the same report. (4) First
+version: protections and system numbers. Activity (who talked to whom, sensor use, what was blocked) is shown
+as not recorded until the event log exists (AUDIT FL8); it is the next step. Plan and research:
+docs/tasks/H1.md. Not chosen: two dashboards; waiting for the app kit; the event log first.

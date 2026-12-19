@@ -28,7 +28,8 @@ struct Args {
     want: Want,
     /// The dev demo's built-in tiles on the home (`--demo`; the G3 script without an app plays on them).
     demo: bool,
-    /// Dev (shots): start on a system screen (`lock`, `lock-pad`, `settings`, `change-pin`, `developer`, `about`).
+    /// Dev (shots): start on a system screen (`lock`, `lock-pad`, `settings`, `change-pin`, `developer`, `about`,
+    /// `health`, `health-item`).
     show: Option<String>,
     minimal: bool,
     seconds: Option<f64>,
@@ -1398,6 +1399,18 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
                     "change-pin" => h.update(Msg::SettingsRow(1)),
                     "developer" => h.update(Msg::SettingsRow(2)),
                     "about" => h.update(Msg::SettingsRow(3)),
+                    "about-lit" => {
+                        h.update(Msg::SettingsRow(3));
+                        (0..8).for_each(|_| h.update(Msg::AboutTap));
+                    }
+                    "health" | "health-item" => {
+                        h.update(Msg::SettingsRow(5));
+                        let lines = shell::system::fake_health().lines();
+                        h.pin_answer(shell::system::PinFor::Health, pinproto::Reply::Ok(lines));
+                        if what == "health-item" {
+                            h.update(Msg::HealthRow(7));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1405,9 +1418,8 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
         h.pin_ask = None;
     });
     match what {
-        "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" | "first-wifi" | "first-ready" => {
-            Ok(())
-        }
+        "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" | "about-lit" | "health"
+        | "health-item" | "first-wifi" | "first-ready" => Ok(()),
         w => Err(format!("--show: no screen {w}")),
     }
 }
