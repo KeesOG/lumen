@@ -74,7 +74,8 @@ the same (`cargo run -p lum -- help`).
 ## Device safety (the reference phone is one of a kind: treat it so)
 - Stock backup: the path in `devices/<id>/device.toml` (`stock_backup`; hash-checked, all partitions). Only read it.
 - Only ever write `boot`, `recovery`, `super`/`system`, `userdata`, `logo` (D73), and `init_boot` on phones that
-  have one (D101). **Never** preloader, lk, nvram, nvdata, persist, proinfo, seccfg, md1img, `vendor_boot`. A-only phone: no fallback slot. Way back: Vol Up + Power → fastboot.
+  have one (D101), and the first 32 bytes of the boot-command partition (`misc`/`para`, D109: only to clear a
+  recovery command). **Never** preloader, lk, nvram, nvdata, persist, proinfo, seccfg, md1img, `vendor_boot`. A-only phone: no fallback slot. Way back: Vol Up + Power → fastboot.
 - Flashing the reference phone, native install to `boot` included, needs no asking; say what you write. One
   device job at a time.
 

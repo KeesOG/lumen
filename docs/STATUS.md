@@ -2,7 +2,7 @@
 
 **Updated:** 2026-12-19 · **Milestone:** M4 phone basics (M3 apps core done)
 ## Done
-- Design: DECISIONS.md D1–D108 (D68: always the best way; D78: Android names only in the vendor edge). Workspace, `xtask`, profile `s25clone`.
+- Design: DECISIONS.md D1–D109 (D68: always the best way; D78: Android names only in the vendor edge). Workspace, `xtask`, profile `s25clone`.
 - **Lumen boots natively** from the `recovery` partition: own PID 1 `lumen-init` (up 34 ms after the kernel,
   /dev from sysfs, BCB clear, splash on fbdev), own bridge `lumd` over USB FunctionFS; `lum` on the PC: info,
   run, push/pull, logs, shot, flash, reboot, `lum mcp`. Input (D27) `lum tap/swipe/key/input`. tasks/M2.md.

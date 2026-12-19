@@ -750,3 +750,11 @@ that erases data; on an untested model it needs `--untested-model`. Attacker sto
 reason to install blind. Honest limits: the bootloader itself may write its own log partition while in fastboot
 mode (seen on the reference phone); raw commands by the maker's kernel drivers are not covered; two-slot phones
 are unproven. Not chosen: a try from the `recovery` partition (not every phone has one; kept as a later extra).
+
+**D109 · 2026-12-19 · The boot-command block is on the may-write list, its first 32 bytes only (closes S26).**
+A restart into recovery leaves "boot-recovery" in the bootloader's command partition (`misc`, `para` on
+MediaTek; the name comes from the image's settings); left there, every later start goes to recovery. Init
+clears it at start: it reads the first 32 bytes and writes 32 zero bytes only when they begin with
+"boot-recovery". Nothing else in that partition is ever written, and not at all in try mode. The rule in
+CLAUDE.md said otherwise; it now names this. Not chosen: never writing it (a phone sent to recovery would stay
+there until another system clears the command).

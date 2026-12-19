@@ -178,8 +178,7 @@ shared code for a week because no second kind of phone ever ran it.
 - **S25 · Write the threat model** (docs/SECURITY.md, one page): the attackers (network, a hostile app, USB,
   a thief, a minute alone with the phone, the supply chain, a machine that finds bugs at scale) and what holds
   against each on each class of phone. Every security step then names the row it closes.
-- **S26 · Rule and code disagree:** init clears the boot command in `misc`/`para`, which is not on the may-write
-  list in CLAUDE.md. Add it (first 32 bytes only) or stop writing it.
+- **S26 · Rule and code disagree** (init clears the boot command in `misc`/`para`): done, the rule names it (D109).
 
 - **S27 HIGH → D95 (way (a)) → F29 · Installing an app hands the kernel a filesystem made by a stranger.** A `.lum`'s image is
   ext4 that appd mounts with the kernel's driver. The signature only proves which developer made it, and anyone
