@@ -459,11 +459,15 @@ mod tests {
         first.read_exact(&mut four).unwrap();
         assert_eq!(u32::from_le_bytes(four), code::READ_CMD);
         let before = p.waiting();
-        drop(silent);
+        // Hung up by `shutdown`, not by closing: another test's child process, forked meanwhile, may hold a copy
+        // of these descriptors for a moment, and then closing ours would not end the connection yet.
+        for c in &silent {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
         for s in 0..SLOTS {
             assert!(p.ready(s, |_| {}).is_none());
         }
-        assert!(p.waiting() < before && p.waiting() == 0);
+        assert!(p.waiting() < before && p.waiting() == 0, "before {before}, now {}", p.waiting());
         assert!(t0.elapsed() < Duration::from_millis(200), "nothing waited: {:?}", t0.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
     }

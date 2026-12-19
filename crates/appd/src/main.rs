@@ -94,6 +94,10 @@ impl Daemon {
         if f.id != e.id {
             return Err(format!("{path} holds {}, not {}", f.id, e.id));
         }
+        if f.version < e.version {
+            // The file on the data partition was put back to an older one (S30).
+            return Err(format!("{path} is v{}, older than v{} that was installed: not mounted", f.version, e.version));
+        }
         if key_pin(&f.key) != e.key {
             return Err(format!("{} is signed by key {}, not the key pinned at its first install", e.id, f.key.id()));
         }
@@ -152,16 +156,15 @@ impl Daemon {
         {
             return Err(format!("{id} is pinned to another developer key; this file is signed by {}", f.key.id()));
         }
-        if let Some(a) = self.apps.get(id)
-            && f.version < a.version
-        {
-            return Err(format!("{id} v{} is installed; v{} is older", a.version, f.version));
+        // By the list, not by what is mounted: an app whose file failed to mount cannot be made older either.
+        if let Some(have) = store::goes_back(&self.list, id, f.version) {
+            return Err(format!("{id} v{have} is installed; v{} is older", f.version));
         }
         let uid = match &old {
             Some(o) => o.uid,
             None => store::free_uid(&self.list).ok_or("no app uid left")?,
         };
-        let entry = store::Entry { id: id.to_string(), uid, key: pin };
+        let entry = store::Entry { id: id.to_string(), uid, key: pin, version: f.version };
         // Mounted aside first: the manifest must match and every page must check before anything changes.
         let check = self.mount_file(tmp, &entry, &format!("{MOUNTS}/.new-{uid}"))?;
         let checked = image::check_all(&check.mounted);
@@ -175,10 +178,11 @@ impl Daemon {
         let dest = format!("{DATA}/{id}/app.lum");
         std::fs::rename(tmp, &dest).map_err(|e| e.to_string())?;
         File::open(format!("{DATA}/{id}")).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
-        if old.is_none() {
-            self.list.push(entry.clone());
-            store::save(&list_path(), &self.list).map_err(|e| format!("app list: {e}"))?;
+        match self.list.iter_mut().find(|e| e.id == id) {
+            Some(e) => e.version = f.version,
+            None => self.list.push(entry.clone()),
         }
+        store::save(&list_path(), &self.list).map_err(|e| format!("app list: {e}"))?;
         self.mount_installed(&entry)?;
         own_data(id, uid)?;
         Ok(p::Installed { id: id.into(), name, version: f.version, uid, key: f.key.id(), updated: old.is_some() })
@@ -370,6 +374,20 @@ fn daemon() -> Result<(), String> {
             Ok(()) => log(&format!("{}: mounted (uid {})", e.id, e.uid)),
             Err(err) => log(&err),
         }
+    }
+    // A list from before versions were kept, or a start that ended between the file's rename and the list's
+    // save: the list takes the version of what is mounted (never a lower one).
+    let mut raised = false;
+    for e in &mut d.list {
+        if let Some(a) = d.apps.get(&e.id)
+            && a.version > e.version
+        {
+            e.version = a.version;
+            raised = true;
+        }
+    }
+    if raised && let Err(e) = store::save(&list_path(), &d.list) {
+        log(&format!("app list: {e}"));
     }
     std::fs::DirBuilder::new().recursive(true).mode(0o755).create("/dev/lumen").map_err(|e| e.to_string())?;
     // Anyone may connect; `appd::may` answers each request by the uid the kernel gives (root, the shell, D83).

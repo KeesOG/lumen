@@ -12,6 +12,14 @@ pub struct Entry {
     pub uid: u32,
     /// sha256 of the developer key's text (`imgsig::Public::text`).
     pub key: [u8; 32],
+    /// The highest version ever installed (S30): nothing older is installed or mounted, also when the app's
+    /// file could not be mounted. 0 in a list written before this was kept.
+    pub version: u64,
+}
+
+/// The version an install of `new` would go back from, if it is older than what the list holds.
+pub fn goes_back(list: &[Entry], id: &str, new: u64) -> Option<u64> {
+    list.iter().find(|e| e.id == id).map(|e| e.version).filter(|have| new < *have)
 }
 
 const HEADER: &str = "lumen-apps 1";
@@ -29,7 +37,12 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
     for (n, l) in lines.enumerate() {
         let bad = || format!("app list line {}: {l:?}", n + 2);
         let w: Vec<&str> = l.split(' ').collect();
-        let [kind, id, uid, key] = w.as_slice() else { return Err(bad()) };
+        // The version is the fifth word; a list from before it was kept has four.
+        let (kind, id, uid, key, version) = match w.as_slice() {
+            [kind, id, uid, key] => (kind, id, uid, key, 0),
+            [kind, id, uid, key, v] => (kind, id, uid, key, v.parse::<u64>().map_err(|_| bad())?),
+            _ => return Err(bad()),
+        };
         let uid: u32 = uid.parse().map_err(|_| bad())?;
         let key = unhex32(key).ok_or_else(bad)?;
         if *kind != "app" || !lumfile::valid_id(id) || !INSTALLED_IDS.contains(&uid) {
@@ -38,7 +51,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
         if out.iter().any(|e| e.id == *id || e.uid == uid) {
             return Err(format!("{}: id or uid listed twice", bad()));
         }
-        out.push(Entry { id: id.to_string(), uid, key });
+        out.push(Entry { id: id.to_string(), uid, key, version });
     }
     Ok(out)
 }
@@ -46,7 +59,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
 pub fn text(list: &[Entry]) -> String {
     let mut s = format!("{HEADER}\n");
     for e in list {
-        s += &format!("app {} {} {}\n", e.id, e.uid, lumfile::hex(&e.key));
+        s += &format!("app {} {} {} {}\n", e.id, e.uid, lumfile::hex(&e.key), e.version);
     }
     s
 }
@@ -104,8 +117,8 @@ mod tests {
 
     fn two() -> Vec<Entry> {
         vec![
-            Entry { id: "org.lumen.hello".into(), uid: 8101, key: [1; 32] },
-            Entry { id: "org.lumen.counter".into(), uid: 8103, key: [2; 32] },
+            Entry { id: "org.lumen.hello".into(), uid: 8101, key: [1; 32], version: 3 },
+            Entry { id: "org.lumen.counter".into(), uid: 8103, key: [2; 32], version: 0 },
         ]
     }
 
@@ -115,8 +128,25 @@ mod tests {
         assert_eq!(parse(&text(&l)).unwrap(), l);
         assert_eq!(free_uid(&l), Some(8102));
         assert_eq!(parse(HEADER).unwrap(), vec![]);
-        let full: Vec<Entry> = INSTALLED_IDS.map(|u| Entry { id: format!("app.n{u}"), uid: u, key: [0; 32] }).collect();
+        let full: Vec<Entry> =
+            INSTALLED_IDS.map(|u| Entry { id: format!("app.n{u}"), uid: u, key: [0; 32], version: 1 }).collect();
         assert_eq!(free_uid(&full), None);
+    }
+
+    #[test]
+    fn the_list_holds_the_highest_version_and_nothing_older_goes_in() {
+        let l = two();
+        // Kept whether or not the app is mounted: the list alone answers.
+        assert_eq!(goes_back(&l, "org.lumen.hello", 2), Some(3));
+        assert_eq!(goes_back(&l, "org.lumen.hello", 3), None);
+        assert_eq!(goes_back(&l, "org.lumen.hello", 4), None);
+        assert_eq!(goes_back(&l, "org.lumen.new", 0), None);
+        // A list from before the version was kept reads as version 0; a version that is no number is refused.
+        let old = format!("{HEADER}\napp org.lumen.hello 8101 {}\n", lumfile::hex(&[1; 32]));
+        assert_eq!(parse(&old).unwrap()[0].version, 0);
+        assert!(parse(&(old.trim_end().to_string() + " x\n")).is_err());
+        assert!(parse(&(old.trim_end().to_string() + " 1 2\n")).is_err());
+        assert!(parse(&(old.trim_end().to_string() + " 18446744073709551616\n")).is_err());
     }
 
     #[test]
