@@ -5,6 +5,7 @@
 //! A status bar over everything shows Wi-Fi (W1), the battery (D67) and, while a window covers the clock widget, the time; a
 //! banner warns once when the battery runs low and again when it is nearly empty.
 
+use style::{Elevation, Radius, Role, Space, TextRole};
 use ui::{App, Cross, Drag, FontRef, Main, Phase, Size, Spring, View, column, list, row, spacer, stack, text};
 
 /// The dev demo's built-in tiles (`--demo`): never on a phone's home (D85).
@@ -175,6 +176,10 @@ const SUBJECTS: [&str; 6] =
     ["Lunch on Friday?", "The photos from the trip", "Build is green", "Re: plans", "Invoice", "Tickets"];
 
 pub struct Home {
+    /// The system style as the user chose it (D110): what pages, sheets and rows are drawn with.
+    pub style: style::Style,
+    /// The same style, dark: what is drawn over the wallpaper, which is dark in both modes.
+    pub night: style::Style,
     pub regular: FontRef,
     pub semibold: FontRef,
     pub clock: String,
@@ -238,13 +243,11 @@ const FAN: [f32; 2] = [19.0, 14.0];
 /// The Wi-Fi icon, drawn into pixels: a dot and three arcs (a quarter circle each) fanning up from it, the arcs lit
 /// from the inside by signal strength (`bars`, 0 to 3), the dot lit when online. RGBA8 premultiplied, `unit` pixels
 /// per unit, edges anti-aliased by distance.
-pub fn fan_pixels(bars: u8, dot_lit: bool, unit: f32) -> (u32, u32, Vec<u8>) {
+pub fn fan_pixels(bars: u8, dot_lit: bool, unit: f32, lit: [f32; 3], dim: [f32; 3]) -> (u32, u32, Vec<u8>) {
     const STROKE: f32 = 2.2;
     const RADII: [f32; 3] = [4.8, 8.4, 12.0];
     let (w, h) = ((FAN[0] * unit).round().max(1.0) as u32, (FAN[1] * unit).round().max(1.0) as u32);
     let (cx, cy) = (FAN[0] / 2.0, FAN[1] - STROKE * 0.6);
-    let lit = [1.0, 1.0, 1.0];
-    let dim = [0.40, 0.40, 0.48];
     let mut px = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {
         for x in 0..w {
@@ -299,15 +302,23 @@ impl Home {
         Some(p)
     }
 
-    /// The Wi-Fi icon for `w`: one layer of pixels, drawn once per look and kept.
-    fn wifi_icon(&self, w: &wifiproto::Status) -> View<Msg> {
+    /// The Wi-Fi icon for `w`: one layer of pixels, drawn once per look and kept. `glass`: over the wallpaper
+    /// (the status bar); otherwise on a surface of the user's style (a row of the network list).
+    fn wifi_icon(&self, w: &wifiproto::Status, glass: bool) -> View<Msg> {
         let (bars, dot) = (w.bars(), w.state == wifiproto::State::Online);
-        let key = bars | u8::from(dot) << 2;
+        let key = bars | u8::from(dot) << 2 | u8::from(glass) << 3;
+        let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
+        // The unlit arcs are opaque pixels too: the faint ink of the ground they are on.
+        let (lit, dim) = if glass {
+            (rgb(self.night.color(Role::OnGlass)), rgb(self.night.color(Role::Outline)))
+        } else {
+            (rgb(self.style.color(Role::OnSurface)), rgb(self.style.color(Role::Outline)))
+        };
         let mut icons = self.wifi_icons.borrow_mut();
         let p = match icons.iter().find(|(k, _)| *k == key) {
             Some((_, p)) => p.clone(),
             None => {
-                let (pw, ph, px) = fan_pixels(bars, dot, self.unit);
+                let (pw, ph, px) = fan_pixels(bars, dot, self.unit, lit, dim);
                 let memory: std::rc::Rc<dyn render::PixelMemory> = std::rc::Rc::new(px);
                 let p = render::Pixels { width: pw, height: ph, frame: 0, memory };
                 icons.push((key, p.clone()));
@@ -343,24 +354,29 @@ impl Home {
 
     /// The bar over everything: the time, Wi-Fi and the battery.
     fn status_bar(&self) -> View<Msg> {
-        const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 0.95];
-        let time = text(self.clock.clone(), &self.semibold, 14.0).color(WHITE).key(STATUS + 1);
+        // Over the wallpaper: the dark style's glass roles; over a page of the user's style (Settings, with no
+        // lock screen on it): that style's ink. The bar's height is fixed, so its text is too.
+        let page = self.settings.is_some() && self.lock.is_none() && self.first.is_none();
+        let (n, ink) = if page { (&self.style, Role::OnSurface) } else { (&self.night, Role::OnGlass) };
+        let (white, track) = (n.color(ink), n.color_at(ink, 0.34));
+        let time = text(self.clock.clone(), &self.semibold, 14.0).color(white).key(STATUS + 1);
         let mut items = vec![time, spacer().grow(1.0)];
         if let Some(w) = self.wifi.as_ref().filter(|w| w.state != wifiproto::State::Off) {
             // The tap target is wider than the icon (≥ 48 px).
-            let target = column(vec![self.wifi_icon(w)]).cross(Cross::Center).main(Main::Center).size(44.0, 40.0);
+            let target =
+                column(vec![self.wifi_icon(w, !page)]).cross(Cross::Center).main(Main::Center).size(44.0, 40.0);
             items.push(target.key(STATUS + 5).on_tap(Msg::WifiOpen));
         }
         if let Some(b) = &self.battery {
             let level = b.percent.map_or("–".to_string(), |p| format!("{p}%"));
-            items.push(text(level, &self.semibold, 13.0).color(WHITE).key(STATUS + 2));
+            items.push(text(level, &self.semibold, 13.0).color(white).key(STATUS + 2));
             // The icon: a body with the charge inside it, and the terminal nub.
             let ink = if b.on_power() && b.status != battery::Status::Full {
-                [0.38, 0.88, 0.52, 1.0]
+                n.color(Role::Positive)
             } else if b.low() {
-                [1.0, 0.38, 0.38, 1.0]
+                n.color(Role::Danger)
             } else {
-                WHITE
+                white
             };
             let inner = 21.0 * f32::from(b.percent.unwrap_or(0)) / 100.0;
             let charge = row(vec![]).size(inner.max(2.0), 8.0).fill(ink, 2.0, 0.0).opacity(if b.percent.is_some() {
@@ -371,9 +387,9 @@ impl Home {
             let body = row(vec![charge, spacer().grow(1.0)])
                 .size(25.0, 12.0)
                 .padding(2.0)
-                .fill([1.0, 1.0, 1.0, 0.32], 3.5, 0.0)
+                .fill(track, 3.5, 0.0)
                 .key(STATUS + 3);
-            let nub = row(vec![]).size(2.0, 5.0).fill([1.0, 1.0, 1.0, 0.32], 1.0, 0.0).key(STATUS + 4);
+            let nub = row(vec![]).size(2.0, 5.0).fill(track, 1.0, 0.0).key(STATUS + 4);
             items.push(row(vec![body, nub]).cross(Cross::Center).spacing(1.0));
         }
         row(items).cross(Cross::Center).spacing(6.0).height(Size::Fixed(40.0)).padding_each(26.0, 10.0, 22.0, 0.0)
@@ -382,16 +398,20 @@ impl Home {
     /// The network list: the networks a scan saw, strongest first; saved ones and the one we are on marked. A tap
     /// on a saved or open network joins it; a new one with a password needs a computer until the keyboard exists.
     fn wifi_list(&self, w: &WifiSheet) -> View<Msg> {
-        const DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.65];
+        let st = &self.style;
+        let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
+        let size = |t: TextRole| st.text(t).size;
         let on = self.wifi.as_ref().filter(|s| s.state == wifiproto::State::Online).map(|s| s.network.clone());
-        let mut items = vec![text("Wi-Fi", &self.semibold, 24.0)];
+        let mut items = vec![text("Wi-Fi", &self.semibold, size(TextRole::Heading)).color(ink)];
         if let Some(n) = &w.note {
-            items.push(text(n.clone(), &self.regular, 14.0).color(DIM).key(WIFI_NOTE));
+            items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(dim).key(WIFI_NOTE));
         }
         match &w.nets {
-            None => items.push(text("Looking for networks…", &self.regular, 15.0).color(DIM)),
-            Some(Err(e)) => items.push(text(e.clone(), &self.regular, 15.0).color(DIM)),
-            Some(Ok(nets)) if nets.is_empty() => items.push(text("No networks", &self.regular, 15.0).color(DIM)),
+            None => items.push(text("Looking for networks…", &self.regular, size(TextRole::Body)).color(dim)),
+            Some(Err(e)) => items.push(text(e.clone(), &self.regular, size(TextRole::Body)).color(dim)),
+            Some(Ok(nets)) if nets.is_empty() => {
+                items.push(text("No networks", &self.regular, size(TextRole::Body)).color(dim))
+            }
             Some(Ok(nets)) => {
                 for (i, n) in nets.iter().take(WIFI_ROWS).enumerate() {
                     let here = on.as_deref() == Some(n.name.as_slice());
@@ -404,18 +424,27 @@ impl Home {
                     let status =
                         wifiproto::Status { state: wifiproto::State::Online, dbm: Some(n.dbm), ..Default::default() };
                     let row_view = row(vec![
-                        self.wifi_icon(&status),
+                        self.wifi_icon(&status, false),
                         column(vec![
-                            text(String::from_utf8_lossy(&n.name).into_owned(), &self.semibold, 16.0),
-                            text(what.to_string(), &self.regular, 13.0).color(DIM),
+                            text(
+                                String::from_utf8_lossy(&n.name).into_owned(),
+                                &self.semibold,
+                                size(TextRole::BodyLarge),
+                            )
+                            .color(if here { st.color(Role::OnAccentSoft) } else { ink }),
+                            text(what.to_string(), &self.regular, size(TextRole::Caption)).color(if here {
+                                st.color(Role::OnAccentSoft)
+                            } else {
+                                dim
+                            }),
                         ])
-                        .spacing(2.0),
+                        .spacing(st.space(Space::Xxs)),
                     ])
                     .cross(Cross::Center)
                     .spacing(14.0)
                     .padding_each(16.0, 10.0, 16.0, 10.0)
                     .height(Size::Fixed(60.0))
-                    .fill([1.0, 1.0, 1.0, if here { 0.18 } else { 0.10 }], 14.0, 0.0)
+                    .fill(st.color(if here { Role::AccentSoft } else { Role::Veil }), st.radius(Radius::M), 0.0)
                     .key(WIFI_ROW + i as u64)
                     .on_tap(Msg::WifiTap(i));
                     items.push(row_view);
@@ -423,11 +452,11 @@ impl Home {
             }
         }
         items.push(
-            column(vec![text("Done", &self.semibold, 16.0)])
+            column(vec![text("Done", &self.semibold, size(TextRole::BodyLarge)).color(ink)])
                 .cross(Cross::Center)
                 .main(Main::Center)
                 .height(Size::Fixed(56.0))
-                .fill([1.0, 1.0, 1.0, 0.16], 14.0, 0.0)
+                .fill(st.color(Role::Veil), st.radius(Radius::M), 0.0)
                 .key(WIFI_DONE)
                 .on_tap(Msg::WifiClose),
         );
@@ -435,7 +464,7 @@ impl Home {
             .spacing(10.0)
             .cross(Cross::Stretch)
             .padding_each(20.0, 22.0, 20.0, 20.0)
-            .fill([0.13, 0.13, 0.19, 0.97], 26.0, 18.0)
+            .fill(st.color_at(Role::SurfaceRaised, 0.97), st.radius(Radius::Xl), st.elevation(Elevation::High))
             .key(WIFI_SHEET);
         column(vec![spacer().grow(1.0), sheet])
             .cross(Cross::Stretch)
@@ -446,29 +475,32 @@ impl Home {
 
     /// The password sheet: the network's name, the field (dots unless shown), why the last try failed, the keyboard.
     fn join_sheet(&self, j: &JoinSheet) -> View<Msg> {
-        const DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.65];
+        let st = &self.style;
+        let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
+        let size = |t: TextRole| st.text(t).size;
         let name = String::from_utf8_lossy(&j.name).into_owned();
         let shown = if j.show { j.text.clone() } else { "•".repeat(j.text.chars().count()) };
         let field_text = if j.text.is_empty() {
-            text("Password".to_string(), &self.regular, 18.0).color([1.0, 1.0, 1.0, 0.4])
+            text("Password".to_string(), &self.regular, size(TextRole::Subheading))
+                .color(st.color(Role::OnSurfaceFaint))
         } else {
-            text(shown, &self.regular, 18.0)
+            text(shown, &self.regular, size(TextRole::Subheading)).color(ink)
         };
         let button = |label: &str, key: u64, m: Msg| {
-            column(vec![text(label.to_string(), &self.semibold, 15.0)])
+            column(vec![text(label.to_string(), &self.semibold, size(TextRole::Body)).color(ink)])
                 .cross(Cross::Center)
                 .main(Main::Center)
-                .size(76.0, 40.0)
-                .fill([1.0, 1.0, 1.0, 0.12], 12.0, 0.0)
+                .size(76.0, style::TOUCH_MIN)
+                .fill(st.color(Role::Veil), st.radius(Radius::M), 0.0)
                 .key(key)
                 .on_tap(m)
         };
         let title = row(vec![
             column(vec![
-                text(format!("Join {name}"), &self.semibold, 22.0),
-                text("8 to 63 characters".to_string(), &self.regular, 13.0).color(DIM),
+                text(format!("Join {name}"), &self.semibold, size(TextRole::Heading)).color(ink),
+                text("8 to 63 characters".to_string(), &self.regular, size(TextRole::Caption)).color(dim),
             ])
-            .spacing(2.0)
+            .spacing(st.space(Space::Xxs))
             .grow(1.0),
             button("Cancel", JOIN_CANCEL, Msg::JoinCancel),
         ])
@@ -479,23 +511,23 @@ impl Home {
         ])
         .cross(Cross::Center)
         .spacing(10.0)
-        .padding_each(16.0, 8.0, 8.0, 8.0)
+        .padding_each(16.0, 4.0, 4.0, 4.0)
         .height(Size::Fixed(56.0))
-        .fill([0.0, 0.0, 0.0, 0.35], 14.0, 0.0)
+        .fill(st.color(Role::SurfaceSunken), st.radius(Radius::M), 0.0)
         .key(JOIN_FIELD);
         let mut top = vec![title, field];
         let note = if j.busy { Some(format!("Joining {name}…")) } else { j.note.clone() };
         if let Some(n) = note {
-            top.push(text(n, &self.regular, 14.0).color(DIM).key(JOIN_NOTE));
+            top.push(text(n, &self.regular, size(TextRole::Label)).color(dim).key(JOIN_NOTE));
         }
         let enter = if j.busy { "…" } else { "Join" };
-        let keys = j.keyboard.view(&self.regular, &self.semibold, enter, j.ready(), Msg::Key).key(JOIN_KEYS);
+        let keys = j.keyboard.view(st, &self.regular, &self.semibold, enter, j.ready(), Msg::Key).key(JOIN_KEYS);
         let sheet =
             column(vec![column(top).spacing(12.0).cross(Cross::Stretch).padding_each(18.0, 20.0, 18.0, 4.0), keys])
                 .spacing(8.0)
                 .cross(Cross::Stretch)
                 // Opaque: what is under it is not composed (dozens of keys on top are, every frame).
-                .fill([0.13, 0.13, 0.19, 1.0], 26.0, 18.0)
+                .fill(st.color(Role::SurfaceRaised), st.radius(Radius::Xl), st.elevation(Elevation::High))
                 .key(JOIN_SHEET);
         // A tap above the sheet does nothing (no lost password by a stray tap): only Cancel closes it.
         column(vec![spacer().grow(1.0), sheet]).cross(Cross::Stretch).on_tap(Msg::Ignore).key(JOIN_SHADE)
@@ -503,16 +535,19 @@ impl Home {
 
     /// The power menu (D71): over everything, the screen dimmed around it; a tap beside it cancels.
     fn power_sheet(&self) -> View<Msg> {
-        let choice = |label: &str, hint: &str, key: u64, tint: [f32; 4], m: Msg| {
+        let st = &self.style;
+        let size = |t: TextRole| st.text(t).size;
+        // A choice: its fill, and the roles of its two lines of text.
+        let choice = |label: &str, hint: &str, key: u64, (tint, ink, dim): (Role, Role, Role), m: Msg| {
             column(vec![
-                text(label.to_string(), &self.semibold, 18.0),
-                text(hint.to_string(), &self.regular, 13.0).color([1.0, 1.0, 1.0, 0.65]),
+                text(label.to_string(), &self.semibold, size(TextRole::Subheading)).color(st.color(ink)),
+                text(hint.to_string(), &self.regular, size(TextRole::Caption)).color(st.color(dim)),
             ])
-            .spacing(3.0)
+            .spacing(st.space(Space::Xxs))
             .main(Main::Center)
             .padding_each(20.0, 0.0, 20.0, 0.0)
             .height(Size::Fixed(68.0))
-            .fill(tint, 18.0, 0.0)
+            .fill(st.color(tint), st.radius(Radius::L), 0.0)
             .key(key)
             .on_tap(m)
         };
@@ -521,33 +556,33 @@ impl Home {
                 "Power off",
                 "Everything is saved first",
                 POWER_OFF,
-                [0.62, 0.16, 0.20, 1.0],
+                (Role::Danger, Role::OnDanger, Role::OnDanger),
                 Msg::Power(Some(PowerChoice::Off)),
             ),
             choice(
                 "Restart",
                 "Off and on again",
                 POWER_RESTART,
-                [1.0, 1.0, 1.0, 0.12],
+                (Role::Veil, Role::OnSurface, Role::OnSurfaceDim),
                 Msg::Power(Some(PowerChoice::Restart)),
             ),
-            column(vec![text("Cancel", &self.semibold, 16.0)])
+            column(vec![text("Cancel", &self.semibold, size(TextRole::BodyLarge)).color(st.color(Role::OnSurface))])
                 .cross(Cross::Center)
                 .main(Main::Center)
                 .height(Size::Fixed(56.0))
-                .fill([1.0, 1.0, 1.0, 0.06], 18.0, 0.0)
+                .fill(st.color_at(Role::Veil, 0.7), st.radius(Radius::L), 0.0)
                 .key(POWER_CANCEL)
                 .on_tap(Msg::Power(None)),
         ])
         .spacing(10.0)
         .cross(Cross::Stretch)
         .padding(14.0)
-        .fill([0.11, 0.11, 0.16, 0.96], 30.0, 22.0)
+        .fill(st.color_at(Role::SurfaceRaised, 0.96), st.radius(Radius::Xl), st.elevation(Elevation::High))
         .key(POWER_SHEET);
         column(vec![spacer().grow(1.0), sheet, spacer().grow(1.0)])
             .cross(Cross::Stretch)
             .padding_each(28.0, 0.0, 28.0, 0.0)
-            .fill([0.0, 0.0, 0.0, 0.55], 0.0, 0.0)
+            .fill(st.color(Role::Scrim), 0.0, 0.0)
             .on_tap(Msg::Power(None))
             .key(POWER_SHADE)
     }
@@ -557,17 +592,19 @@ impl Home {
         let t = self.warning?;
         let p = self.battery.as_ref()?.percent?;
         let (title, tint) = if t <= battery::Battery::CRITICAL {
-            ("Battery nearly empty", [0.55, 0.12, 0.14, 1.0])
+            ("Battery nearly empty", (Role::Danger, Role::OnDanger))
         } else {
-            ("Battery low", [0.36, 0.16, 0.18, 1.0])
+            ("Battery low", (Role::Warning, Role::OnWarning))
         };
+        let st = &self.style;
+        let (fill, ink) = (st.color(tint.0), st.color(tint.1));
         let card = column(vec![
-            text(title, &self.semibold, 16.0),
-            text(format!("{p}% left. Plug in soon."), &self.regular, 14.0).color([1.0, 1.0, 1.0, 0.8]),
+            text(title, &self.semibold, st.text(TextRole::BodyLarge).size).color(ink),
+            text(format!("{p}% left. Plug in soon."), &self.regular, st.text(TextRole::Label).size).color(ink),
         ])
-        .spacing(3.0)
+        .spacing(st.space(Space::Xxs))
         .padding_each(18.0, 14.0, 18.0, 14.0)
-        .fill(tint, 20.0, 12.0)
+        .fill(fill, st.radius(Radius::L), st.elevation(Elevation::Mid))
         .key(BANNER)
         .on_tap(Msg::Dismiss);
         Some(column(vec![card, spacer().grow(1.0)]).padding_each(12.0, 44.0, 12.0, 0.0).key(BANNER + 1))
@@ -846,9 +883,11 @@ impl App for Home {
     fn view(&self) -> View<Msg> {
         // The date, large, floating on the sky (the time is in the status bar).
         let (day, rest) = self.date.split_once(", ").unwrap_or((&self.date, ""));
+        // The home screen lies on the wallpaper: the dark style's glass roles.
+        let n = &self.night;
         let header = column(vec![
-            text(day.to_string(), &self.semibold, 15.0).color([1.0, 1.0, 1.0, 0.72]),
-            text(rest.to_string(), &self.semibold, 32.0),
+            text(day.to_string(), &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlassDim)),
+            text(rest.to_string(), &self.semibold, n.text(TextRole::Display).size).color(n.color(Role::OnGlass)),
         ])
         .spacing(2.0)
         .padding_each(10.0, 0.0, 10.0, 0.0)
@@ -863,7 +902,8 @@ impl App for Home {
                 Some(p) => row(vec![]).size(p.width as f32 / self.unit, p.height as f32 / self.unit).pixels(p),
                 None => {
                     let initial: String = t.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                    text(initial, &self.semibold, 27.0)
+                    // The stand-in for an icon is a picture: its size is the icon's.
+                    text(initial, &self.semibold, 27.0).color(n.color(Role::OnGlass))
                 }
             };
             let face = column(vec![inside]).cross(Cross::Center).main(Main::Center).size(ICON, ICON).fill(
@@ -874,8 +914,8 @@ impl App for Home {
             let mut items = vec![face];
             if labelled {
                 items.push(
-                    text(t.name.clone(), &self.regular, 12.0)
-                        .color([1.0, 1.0, 1.0, 0.92])
+                    text(t.name.clone(), &self.regular, n.text(TextRole::Small).size)
+                        .color(n.color(Role::OnGlass))
                         .align(ui::Align::Center)
                         .width(Size::Grow(1.0)),
                 );
@@ -916,7 +956,7 @@ impl App for Home {
             .spacing(4.0)
             .padding_each(10.0, 0.0, 10.0, 0.0)
             .height(Size::Fixed(88.0))
-            .fill([1.0, 1.0, 1.0, 0.16], 32.0, 0.0)
+            .fill(n.color(Role::GlassStrong), n.radius(Radius::Xl), 0.0)
             .key(3);
         let mut parts = vec![header, grid, spacer().grow(1.0)];
         if docked > 0 {
@@ -960,32 +1000,35 @@ impl App for Home {
         }
         if let Some(p) = &self.picker {
             // The system's sheet over the app (D64): only what the user taps here is handed over.
-            let row = |i: usize, (name, size): &(String, u64)| {
+            let st = &self.style;
+            let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
+            let size = |t: TextRole| st.text(t).size;
+            let row = |i: usize, (name, bytes): &(String, u64)| {
                 column(vec![
-                    text(name.clone(), &self.semibold, 16.0),
-                    text(size_text(*size), &self.regular, 13.0).color([1.0, 1.0, 1.0, 0.65]),
+                    text(name.clone(), &self.semibold, size(TextRole::BodyLarge)).color(ink),
+                    text(size_text(*bytes), &self.regular, size(TextRole::Caption)).color(dim),
                 ])
                 .padding_each(16.0, 10.0, 16.0, 10.0)
-                .spacing(2.0)
+                .spacing(st.space(Space::Xxs))
                 .height(Size::Fixed(60.0))
-                .fill([1.0, 1.0, 1.0, 0.10], 14.0, 0.0)
+                .fill(st.color(Role::Veil), st.radius(Radius::M), 0.0)
                 .key(PICK_ROW + i as u64)
                 .on_tap(Msg::Pick(Some(i)))
             };
             let mut items = vec![
-                text("Choose a file", &self.semibold, 24.0),
-                text(p.why.clone(), &self.regular, 15.0).color([1.0, 1.0, 1.0, 0.75]),
+                text("Choose a file", &self.semibold, size(TextRole::Heading)).color(ink),
+                text(p.why.clone(), &self.regular, size(TextRole::Body)).color(dim),
             ];
             if p.files.is_empty() {
-                items.push(text("No files yet", &self.regular, 15.0).color([1.0, 1.0, 1.0, 0.6]));
+                items.push(text("No files yet", &self.regular, size(TextRole::Body)).color(dim));
             }
             items.extend(p.files.iter().take(8).enumerate().map(|(i, f)| row(i, f)));
             items.push(
-                column(vec![text("Cancel", &self.semibold, 16.0)])
+                column(vec![text("Cancel", &self.semibold, size(TextRole::BodyLarge)).color(ink)])
                     .cross(Cross::Center)
                     .main(Main::Center)
                     .height(Size::Fixed(56.0))
-                    .fill([1.0, 1.0, 1.0, 0.16], 14.0, 0.0)
+                    .fill(st.color(Role::Veil), st.radius(Radius::M), 0.0)
                     .key(PICK_CANCEL)
                     .on_tap(Msg::Pick(None)),
             );
@@ -993,7 +1036,7 @@ impl App for Home {
                 .spacing(10.0)
                 .cross(Cross::Stretch)
                 .padding_each(20.0, 22.0, 20.0, 20.0)
-                .fill([0.13, 0.13, 0.19, 0.97], 26.0, 18.0)
+                .fill(st.color_at(Role::SurfaceRaised, 0.97), st.radius(Radius::Xl), st.elevation(Elevation::High))
                 .key(PICK_SHEET);
             // A tap beside the sheet's rows cancels (it never reaches the app's window below).
             let shade = column(vec![spacer().grow(1.0), sheet])
@@ -1042,6 +1085,8 @@ pub(crate) mod tests {
             )
         };
         Home {
+            style: style::Style::default(),
+            night: style::Style::default(),
             regular: f(),
             semibold: f(),
             clock: String::new(),

@@ -1,0 +1,10 @@
+[package]
+name = "style"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's system style (D110): typed tokens (colour roles, type scale, spacing, radii, elevation, springs), the user's modifiers, the resolver, and the strict reader of theme files. No crates (D14)."
+
+[lints]
+workspace = true

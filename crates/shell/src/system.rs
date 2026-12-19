@@ -6,6 +6,7 @@
 //! (turned on with the PIN until the next restart; computers asking to connect are allowed here) and About.
 
 use crate::home::{Home, Msg};
+use style::{Radius, Role, Space, TextRole};
 use ui::{Cross, Main, Phase, Size, View, column, row, spacer, text};
 
 /// A key of the PIN pad.
@@ -141,8 +142,6 @@ pub const LOCK_PAD: u64 = 5100;
 pub const SETTINGS: u64 = 5200;
 pub const SETTINGS_PAD: u64 = 5300;
 pub const SETTINGS_ROW: u64 = 5400;
-
-const DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.65];
 
 /// What a request answered as a line for the pad, and the wait it asks for.
 fn wrong_line(r: &pinproto::Reply) -> String {
@@ -449,24 +448,37 @@ impl Home {
     }
 
     /// The PIN pad: title, a dot per digit, the note, then the keys (each cell ≥ 48 px).
-    fn pin_pad(&self, pad: &PinPad, base: u64) -> View<Msg> {
+    /// `glass`: over the wallpaper (the lock screen); otherwise on a page of the user's style (Settings).
+    fn pin_pad(&self, pad: &PinPad, base: u64, glass: bool) -> View<Msg> {
         let k = pad.digits.len();
+        let (st, ink, pane) = if glass {
+            (&self.night, Role::OnGlass, Role::Glass)
+        } else {
+            (&self.style, Role::OnSurface, Role::Surface)
+        };
         let dots: Vec<View<Msg>> = (0..k.max(1))
-            .map(|_| row(vec![]).size(12.0, 12.0).fill([1.0, 1.0, 1.0, if k == 0 { 0.0 } else { 1.0 }], 6.0, 0.0))
+            .map(|_| {
+                row(vec![]).size(12.0, 12.0).fill(
+                    st.color_at(ink, if k == 0 { 0.0 } else { 1.0 }),
+                    st.radius(Radius::Full),
+                    0.0,
+                )
+            })
             .collect();
         let note = pad.note.clone().unwrap_or_default();
         let key = |i: u64, k: PinKey| -> View<Msg> {
             let (label, size, disc) = match k {
+                // A digit is the key's face, not text of the type scale: it does not grow with the text size.
                 PinKey::Digit(d) => (d.to_string(), 30.0, true),
-                PinKey::Delete => ("Delete".to_string(), 15.0, false),
-                PinKey::Ok => ("OK".to_string(), 17.0, false),
+                PinKey::Delete => ("Delete".to_string(), st.text(TextRole::Body).size, false),
+                PinKey::Ok => ("OK".to_string(), st.text(TextRole::Subheading).size, false),
             };
             let alpha = if pad.busy { 0.35 } else { 1.0 };
-            let face = column(vec![text(label, &self.semibold, size).color([1.0, 1.0, 1.0, alpha])])
+            let face = column(vec![text(label, &self.semibold, size).color(st.color_at(ink, alpha))])
                 .cross(Cross::Center)
                 .main(Main::Center)
                 .size(68.0, 68.0)
-                .fill([1.0, 1.0, 1.0, if disc { 0.10 * alpha } else { 0.0 }], 34.0, 0.0);
+                .fill(st.color_at(pane, if disc { alpha } else { 0.0 }), st.radius(Radius::Full), 0.0);
             column(vec![face])
                 .cross(Cross::Center)
                 .main(Main::Center)
@@ -480,10 +492,10 @@ impl Home {
             .map(|r| row((0..3).map(|c| key(r * 3 + c, keys[(r * 3 + c) as usize])).collect()).main(Main::Center))
             .collect();
         column(vec![
-            text(pad.title.clone(), &self.semibold, 22.0).key(base + 1),
+            text(pad.title.clone(), &self.semibold, st.text(TextRole::Heading).size).color(st.color(ink)).key(base + 1),
             row(dots).spacing(10.0).main(Main::Center).height(Size::Fixed(20.0)).key(base + 2),
-            text(note, &self.regular, 14.0)
-                .color([1.0, 0.78, 0.55, 1.0])
+            text(note, &self.regular, st.text(TextRole::Label).size)
+                .color(st.color(Role::Warning))
                 .align(ui::Align::Center)
                 .width(Size::Grow(1.0))
                 .key(base + 3),
@@ -494,16 +506,31 @@ impl Home {
         .key(base)
     }
 
+    /// Takes the system style as the user chose it (D110): pages and sheets in it, what lies on the wallpaper
+    /// in its dark form. Icons drawn in the old colours are dropped.
+    pub fn set_look(&mut self, choices: &style::Choices) {
+        let theme = style::Theme::default();
+        self.style = theme.resolve(choices, None);
+        self.night = theme.resolve(&style::Choices { dark: true, ..*choices }, None);
+        self.wifi_icons.borrow_mut().clear();
+    }
+
     /// The lock screen: over everything, every tap its own.
     pub fn lock_screen(&self, l: &Lock) -> View<Msg> {
         let (day, rest) = self.date.split_once(", ").unwrap_or((&self.date, ""));
+        let n = &self.night;
         let body = match &l.pad {
             None => column(vec![
                 spacer().height(Size::Fixed(70.0)),
-                text(self.clock.clone(), &self.semibold, 84.0).key(LOCK + 1),
-                text(format!("{day} {rest}"), &self.semibold, 18.0).color([1.0, 1.0, 1.0, 0.8]).key(LOCK + 2),
+                // The clock is the screen's picture: its size is its own.
+                text(self.clock.clone(), &self.semibold, 84.0).color(n.color(Role::OnGlass)).key(LOCK + 1),
+                text(format!("{day} {rest}"), &self.semibold, n.text(TextRole::Subheading).size)
+                    .color(n.color_at(Role::OnGlass, 0.85))
+                    .key(LOCK + 2),
                 spacer().grow(1.0),
-                text("Swipe up to unlock", &self.regular, 15.0).color(DIM).key(LOCK + 3),
+                text("Swipe up to unlock", &self.regular, n.text(TextRole::Body).size)
+                    .color(n.color(Role::OnGlassDim))
+                    .key(LOCK + 3),
             ])
             .cross(Cross::Center)
             .spacing(4.0)
@@ -511,22 +538,23 @@ impl Home {
             .opacity((1.0 + l.lift / (LIFT * 3.0)).clamp(0.2, 1.0)),
             Some(pad) => column(vec![
                 spacer().grow(1.0),
-                self.pin_pad(pad, LOCK_PAD),
-                column(vec![text("Back", &self.regular, 15.0).color(DIM)])
+                self.pin_pad(pad, LOCK_PAD, true),
+                column(vec![text("Back", &self.regular, n.text(TextRole::Body).size).color(n.color(Role::OnGlassDim))])
                     .cross(Cross::Center)
                     .main(Main::Center)
-                    .size(120.0, 48.0)
+                    .size(120.0, style::TOUCH_MIN)
                     .key(LOCK + 4)
                     .on_tap(Msg::LockBack),
             ])
             .cross(Cross::Center)
             .spacing(8.0),
         };
-        let shade = if l.pad.is_some() { 0.55 } else { 0.25 };
+        let shade = if l.pad.is_some() { 1.0 } else { 0.45 };
         column(vec![body.grow(1.0)])
             .cross(Cross::Stretch)
             .padding_each(14.0, 44.0, 14.0, 26.0)
-            .fill([0.02, 0.02, 0.06, shade], 0.0, 0.0)
+            // The wallpaper, dimmed (more behind the pad).
+            .fill(n.color_at(Role::Scrim, shade), 0.0, 0.0)
             .on_tap(Msg::LockTap)
             .on_drag(Msg::LockDrag)
             .key(LOCK)
@@ -547,11 +575,16 @@ impl Home {
     /// First start, after the PIN (D106): Wi-Fi (the network list is the one Settings opens), then "ready".
     pub fn first_screen(&self, f: &FirstStart) -> View<Msg> {
         let button = |label: &str, strong: bool, key: u64, m: Msg| {
-            column(vec![text(label, &self.semibold, 17.0)])
+            let n = &self.night;
+            column(vec![text(label, &self.semibold, n.text(TextRole::Subheading).size).color(n.color(Role::OnGlass))])
                 .cross(Cross::Center)
                 .main(Main::Center)
                 .height(Size::Fixed(56.0))
-                .fill([1.0, 1.0, 1.0, if strong { 0.16 } else { 0.06 }], 28.0, 0.0)
+                .fill(
+                    if strong { n.color(Role::GlassStrong) } else { n.color_at(Role::Glass, 0.6) },
+                    n.radius(Radius::Full),
+                    0.0,
+                )
                 .key(key)
                 .on_tap(m)
         };
@@ -590,15 +623,18 @@ impl Home {
         };
         // Centred, on the night colour of init's welcome and PIN screens: one look across the seam (D106 (3)).
         let centred = |v: View<Msg>| column(vec![v]).cross(Cross::Center);
-        let mut items = vec![spacer().grow(1.0), centred(text(title, &self.semibold, 28.0))];
-        items.extend(lines.into_iter().map(|l| centred(text(l, &self.regular, 15.0).color(DIM))));
+        let n = &self.night;
+        let title = text(title, &self.semibold, n.text(TextRole::Title).size).color(n.color(Role::OnGlass));
+        let mut items = vec![spacer().grow(1.0), centred(title)];
+        let body = n.text(TextRole::Body).size;
+        items.extend(lines.into_iter().map(|l| centred(text(l, &self.regular, body).color(n.color(Role::OnGlassDim)))));
         items.push(spacer().grow(1.4));
         items.extend(buttons);
         column(items)
-            .spacing(12.0)
+            .spacing(n.space(Space::M))
             .cross(Cross::Stretch)
             .padding_each(32.0, 52.0, 32.0, 64.0)
-            .fill([0.085, 0.06, 0.19, 1.0], 0.0, 0.0)
+            .fill(style::NIGHT, 0.0, 0.0)
             .on_tap(Msg::Ignore)
             .key(FIRST)
     }
@@ -612,25 +648,34 @@ impl Home {
             Page::DevPin | Page::Developer => ("Developer mode", "Back"),
             Page::About => ("About", "Back"),
         };
+        let st = &self.style;
+        let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
+        let size = |t: TextRole| st.text(t).size;
+        // A row holds its two lines at any text size (64 units at the usual one).
+        let two = |t: TextRole| st.text(t).size * st.text(t).line;
+        let row_height = (two(TextRole::Subheading) + two(TextRole::Caption) + 24.0).round();
         let head = row(vec![
-            text(title, &self.semibold, 26.0).width(Size::Grow(1.0)),
-            column(vec![text(back, &self.semibold, 15.0)])
+            text(title, &self.semibold, size(TextRole::Title)).color(ink).width(Size::Grow(1.0)),
+            column(vec![text(back, &self.semibold, size(TextRole::Body)).color(ink)])
                 .cross(Cross::Center)
                 .main(Main::Center)
-                .size(84.0, 48.0)
-                .fill([1.0, 1.0, 1.0, 0.12], 14.0, 0.0)
+                .size(84.0, style::TOUCH_MIN)
+                .fill(st.color(Role::SurfaceRaised), st.radius(Radius::M), 0.0)
                 .key(SETTINGS + 1)
                 .on_tap(Msg::SettingsBack),
         ])
         .cross(Cross::Center);
         let line = |i: u64, title: String, sub: String, m: Option<Msg>| {
-            let v = column(vec![text(title, &self.semibold, 17.0), text(sub, &self.regular, 13.0).color(DIM)])
-                .spacing(3.0)
-                .main(Main::Center)
-                .padding_each(18.0, 0.0, 18.0, 0.0)
-                .height(Size::Fixed(64.0))
-                .fill([1.0, 1.0, 1.0, 0.08], 16.0, 0.0)
-                .key(SETTINGS_ROW + i);
+            let v = column(vec![
+                text(title, &self.semibold, size(TextRole::Subheading)).color(ink),
+                text(sub, &self.regular, size(TextRole::Caption)).color(dim),
+            ])
+            .spacing(st.space(Space::Xxs))
+            .main(Main::Center)
+            .padding_each(18.0, 0.0, 18.0, 0.0)
+            .height(Size::Fixed(row_height))
+            .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
+            .key(SETTINGS_ROW + i);
             match m {
                 Some(m) => v.on_tap(m),
                 None => v,
@@ -659,7 +704,7 @@ impl Home {
                 items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
                 items.push(line(3, "About".into(), "This phone and its system".into(), Some(Msg::SettingsRow(3))));
                 if let Some(n) = &s.note {
-                    items.push(text(n.clone(), &self.regular, 14.0).color(DIM).key(SETTINGS + 2));
+                    items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(dim).key(SETTINGS + 2));
                 }
             }
             Page::ChangePin { .. } | Page::DevPin => {
@@ -668,50 +713,56 @@ impl Home {
                         text(
                             "A computer you allow can run programs on this phone until it restarts.",
                             &self.regular,
-                            14.0,
+                            size(TextRole::Label),
                         )
-                        .color(DIM)
+                        .color(dim)
                         .width(Size::Grow(1.0))
                         .key(SETTINGS + 3),
                     );
                 }
                 items.push(spacer().grow(1.0));
                 if let Some(pad) = &s.pad {
-                    items.push(self.pin_pad(pad, SETTINGS_PAD));
+                    items.push(self.pin_pad(pad, SETTINGS_PAD, false));
                 }
             }
             Page::Developer => {
-                items.push(text("On until the phone restarts.", &self.regular, 14.0).color(DIM).key(SETTINGS + 3));
+                items.push(
+                    text("On until the phone restarts.", &self.regular, size(TextRole::Label))
+                        .color(dim)
+                        .key(SETTINGS + 3),
+                );
                 let short = |h: &str| h.get(..16).map_or(h.to_string(), |p| format!("{p}…"));
                 if state.asking.is_empty() {
                     items.push(
-                        text("No computer is asking. Run `lum key` on it.", &self.regular, 14.0)
-                            .color(DIM)
+                        text("No computer is asking. Run `lum key` on it.", &self.regular, size(TextRole::Label))
+                            .color(dim)
                             .key(SETTINGS + 4),
                     );
                 }
                 for (i, h) in state.asking.iter().take(4).enumerate() {
-                    let allow = column(vec![text("Allow", &self.semibold, 15.0)])
-                        .cross(Cross::Center)
-                        .main(Main::Center)
-                        .size(84.0, 48.0)
-                        .fill([0.36, 0.82, 0.56, 0.9], 14.0, 0.0)
-                        .key(SETTINGS_ROW + 20 + i as u64)
-                        .on_tap(Msg::Allow(i));
+                    let allow = column(vec![
+                        text("Allow", &self.semibold, size(TextRole::Body)).color(st.color(Role::OnPositive)),
+                    ])
+                    .cross(Cross::Center)
+                    .main(Main::Center)
+                    .size(84.0, style::TOUCH_MIN)
+                    .fill(st.color(Role::Positive), st.radius(Radius::M), 0.0)
+                    .key(SETTINGS_ROW + 20 + i as u64)
+                    .on_tap(Msg::Allow(i));
                     items.push(
                         row(vec![
                             column(vec![
-                                text("Computer asking", &self.semibold, 16.0),
-                                text(short(h), &self.regular, 13.0).color(DIM),
+                                text("Computer asking", &self.semibold, size(TextRole::BodyLarge)).color(ink),
+                                text(short(h), &self.regular, size(TextRole::Caption)).color(dim),
                             ])
-                            .spacing(3.0)
+                            .spacing(st.space(Space::Xxs))
                             .width(Size::Grow(1.0)),
                             allow,
                         ])
                         .cross(Cross::Center)
                         .padding_each(18.0, 8.0, 10.0, 8.0)
-                        .height(Size::Fixed(64.0))
-                        .fill([1.0, 1.0, 1.0, 0.08], 16.0, 0.0)
+                        .height(Size::Fixed(row_height))
+                        .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
                         .key(SETTINGS_ROW + 10 + i as u64),
                     );
                 }
@@ -729,7 +780,7 @@ impl Home {
                 };
                 items.push(line(30, allowed, sub.into(), tap));
                 if let Some(n) = &s.note {
-                    items.push(text(n.clone(), &self.regular, 14.0).color(DIM).key(SETTINGS + 2));
+                    items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(dim).key(SETTINGS + 2));
                 }
             }
             Page::About => {
@@ -739,10 +790,10 @@ impl Home {
             }
         }
         column(items)
-            .spacing(12.0)
+            .spacing(st.space(Space::M))
             .cross(Cross::Stretch)
             .padding_each(18.0, 52.0, 18.0, 24.0)
-            .fill([0.07, 0.07, 0.11, 1.0], 0.0, 0.0)
+            .fill(st.color(Role::Background), 0.0, 0.0)
             .on_tap(Msg::Ignore)
             .key(SETTINGS)
     }

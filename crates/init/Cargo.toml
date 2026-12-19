@@ -34,6 +34,7 @@ lumproto = { path = "../lumproto" }
 pinkey = { path = "../pinkey" }
 props = { path = "../props" }
 text = { path = "../text" }
+style = { path = "../style" }
 vendorrc = { path = "../vendorrc" }
 
 [dev-dependencies]

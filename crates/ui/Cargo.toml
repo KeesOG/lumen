@@ -10,6 +10,7 @@ description = "Lumen's UI toolkit (D32): declarative view trees diffed into rend
 render = { path = "../render" }
 text = { path = "../text" }
 input = { path = "../input" }
+style = { path = "../style" }
 
 [lints]
 workspace = true

@@ -28,6 +28,7 @@ text = { path = "../text" }
 wifiproto = { path = "../wifiproto" }
 pinproto = { path = "../pinproto" }
 lumicon = { path = "../lumicon" }
+style = { path = "../style" }
 ui = { path = "../ui" }
 
 [lints]

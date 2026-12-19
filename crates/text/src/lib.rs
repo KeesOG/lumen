@@ -34,6 +34,21 @@ mod tests {
         assert_ne!(f.glyph('Ж'), 0);
     }
 
+    /// A text laid out again in the width it measured to keeps its lines, at any size (the toolkit measures a
+    /// label, then the renderer lays it out in that box): fractional sizes once wrapped a lone word.
+    #[test]
+    fn measured_width_holds_the_text() {
+        let f = inter();
+        for text in ["Later", "Continue", "Low battery", "AV To Wa.", "A hint in a sunken field"] {
+            for tenth in 80..400 {
+                let size = tenth as f32 / 10.0 * 1.5;
+                let free = layout(&f, text, size, f32::INFINITY);
+                let boxed = layout(&f, text, size, free.width);
+                assert_eq!((boxed.lines.len(), boxed.width), (1, free.width), "{text:?} at {size}");
+            }
+        }
+    }
+
     #[test]
     fn kerning_pulls_av_together() {
         let f = inter();

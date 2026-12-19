@@ -83,14 +83,22 @@ pub fn layout(font: &Font, text: &str, size: f32, max_width: f32) -> Layout {
             while j < shaped.len() && !shaped[j].space {
                 j += 1;
             }
-            let word: f32 = shaped[i..j].iter().map(|g| g.adv).sum();
-            if x + word > max_width && !line.is_empty() {
+            // Where the word would end: the right edge of its last glyph, summed the way the glyphs are placed and
+            // the line's width is reported below. So a text laid out again in the width it measured to breaks at
+            // the same places (a sum in another order differs in the last bit, and wrapped a lone word).
+            let edge = |from: f32, g: &Shaped| from + font.advance(g.id) as f32 * scale;
+            let (mut end, mut word) = (x, x);
+            for g in &shaped[i..j] {
+                word = edge(end, g);
+                end += g.adv;
+            }
+            if word > max_width && !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
                 x = 0.0;
             }
             for g in &shaped[i..j] {
                 // A word wider than a whole line breaks where it must.
-                if x + g.adv > max_width && !line.is_empty() && x > 0.0 {
+                if edge(x, g) > max_width && !line.is_empty() && x > 0.0 {
                     lines.push(std::mem::take(&mut line));
                     x = 0.0;
                 }

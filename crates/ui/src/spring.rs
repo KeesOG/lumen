@@ -18,6 +18,13 @@ impl Spring {
     pub const QUICK: Spring = Spring { response: 0.16, damping: 1.0 };
 }
 
+impl From<style::Spring> for Spring {
+    /// A spring token of the system style (D110).
+    fn from(s: style::Spring) -> Spring {
+        Spring { response: s.response, damping: s.damping }
+    }
+}
+
 /// One animated value.
 #[derive(Clone, Copy, Debug)]
 pub struct Value {

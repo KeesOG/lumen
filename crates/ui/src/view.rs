@@ -296,3 +296,23 @@ impl<M> View<M> {
         self
     }
 }
+
+/// The fonts the system style's weights are drawn with (D110). Two weights ship: Regular and SemiBold.
+#[derive(Clone)]
+pub struct Fonts {
+    pub regular: FontRef,
+    pub semibold: FontRef,
+}
+
+impl Fonts {
+    /// The font for a weight (100 to 900): SemiBold from 550 up.
+    pub fn weight(&self, weight: u16) -> &FontRef {
+        if weight >= 550 { &self.semibold } else { &self.regular }
+    }
+}
+
+/// Text in a text style of the system style, in `color`. (The style's line height is not used yet: lines are
+/// set at the font's own.)
+pub fn styled<M>(s: impl Into<String>, fonts: &Fonts, t: style::TextStyle, color: [f32; 4]) -> View<M> {
+    text(s, fonts.weight(t.weight), t.size).color(color)
+}

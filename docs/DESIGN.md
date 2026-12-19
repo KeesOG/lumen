@@ -124,6 +124,14 @@ font. *State: simple scripts only; a full shaper is a later step.*
 **Toolkit (D32).** Declarative: a screen is a function from state to a tree of views, laid out with rows,
 columns and stacks. Changes animate by themselves with springs run by the compositor.
 
+**Style (D110).** One style for the whole system, as data (`crates/style`): typed tokens (colour roles, a type
+scale, spacing, radii, elevation, spring tokens) and the user's choices (dark or light, accent, contrast, text
+size, roundness, motion). Colours are made from two tints through OKLCH with every text pair at its WCAG contrast
+by construction; a theme file (Lumen's own line format, read strictly) changes parts, and a colour of its own
+that breaks a pair is refused. What lies on the wallpaper is drawn with the dark style's glass roles. *State:
+the shell and init's PIN screen draw from it; the user's choices are not kept or shown in Settings yet, and
+apps do not name roles yet (K1 steps 2 and 7).*
+
 **Input (D27).** The compositor reads input itself from the kernel's event devices. Injected input for tests
 goes through virtual kernel devices, so it takes the same path as a finger.
 

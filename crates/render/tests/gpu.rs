@@ -330,8 +330,9 @@ fn big_cards_painted_as_edge_ring_and_flat_inside_show_no_seam() {
     let (at, size, rgb) = ([40.0f32, 100.0f32], [300.0f32, 400.0f32], [0.2f32, 0.4, 0.6]);
     s.add(at, size, Paint::Card { color: [rgb[0], rgb[1], rgb[2], 1.0], radius: 20.0, elevation: 0.0 });
     let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
-    // Gloss is 0.10 at the top edge, 0 at the bottom; y counts down from the card's top in the shot.
-    let face = |y: f32| rgb.map(|c| ((c + 0.10 * (1.0 - (y + 0.5) / size[1])) * 255.0).round() as u8);
+    // Gloss is 0.10 at the top edge, 0 at the bottom, added into the room the colour has left (a light card is
+    // not washed out); y counts down from the card's top in the shot.
+    let face = |y: f32| rgb.map(|c| ((c + 0.10 * (1.0 - (y + 0.5) / size[1]) * (1.0 - c)) * 255.0).round() as u8);
     for (x, y) in [(60u32, 200u32), (190, 300), (300, 450), (190, 121), (190, 478), (61, 300), (318, 300)] {
         let want = face(y as f32 - at[1]);
         assert!(near(px(&shot, x, y), want, 2), "inside at {x},{y}: {:?}, want {want:?}", px(&shot, x, y));

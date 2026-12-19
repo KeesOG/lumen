@@ -44,6 +44,9 @@ struct Args {
     keep: bool,
     pick: bool,
     watch: bool,
+    /// Dev (shots): the system style under these choices (`--light`, `--high-contrast`, `--accent HUE`,
+    /// `--text SCALE`) in place of Lumen's own. The user's choices are not kept yet (K1 step 7).
+    look: Option<style::Choices>,
     /// A discharging battery at this charge in place of the kernel's (UI shots on the PC, which has none).
     battery: Option<u8>,
     /// Wi-Fi online with this many bars (0-3) in place of the service's status (UI shots on the PC).
@@ -675,6 +678,7 @@ impl Running {
 
 fn args() -> Result<Args, String> {
     let mut a = Args {
+        look: None,
         want: Want::Auto,
         demo: false,
         show: None,
@@ -741,6 +745,16 @@ fn args() -> Result<Args, String> {
             }
             "--wake-after" => {
                 a.wake_after = Some(next()?.parse().map_err(|_| "--wake-after SECONDS")?);
+                i += 1;
+            }
+            "--light" => a.look.get_or_insert_default().dark = false,
+            "--high-contrast" => a.look.get_or_insert_default().high_contrast = true,
+            "--accent" => {
+                a.look.get_or_insert_default().accent = Some(next()?.parse().map_err(|_| "--accent HUE")?);
+                i += 1;
+            }
+            "--text" => {
+                a.look.get_or_insert_default().text_scale = next()?.parse().map_err(|_| "--text SCALE")?;
                 i += 1;
             }
             "--battery" => {
@@ -861,6 +875,9 @@ fn run(a: Args) -> Result<(), String> {
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     println!("clock    {wall:.3} s since 1970 (UTC), {}", shell::clock().0);
     // The battery (D67): read now, again whenever the kernel reports a power supply change, and each minute.
+    if let Some(choices) = a.look {
+        ui.with(|h| h.set_look(&choices));
+    }
     if let Some(p) = a.battery {
         let fake = format!("POWER_SUPPLY_STATUS=Discharging\nPOWER_SUPPLY_CAPACITY={p}\n");
         ui.with(|h| h.set_battery(Some(battery::parse(&fake, false))));

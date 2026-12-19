@@ -83,21 +83,27 @@ impl Keyboard {
     /// The keyboard: `enter` labels the Enter key, `ready` lights it; `msg` turns a key into the app's message.
     pub fn view<M: Clone + 'static>(
         &self,
+        st: &style::Style,
         regular: &FontRef,
         semibold: &FontRef,
         enter: &str,
         ready: bool,
         msg: impl Fn(Key) -> M,
     ) -> View<M> {
-        const KEY: [f32; 4] = [1.0, 1.0, 1.0, 0.16];
-        const FUNCTION: [f32; 4] = [1.0, 1.0, 1.0, 0.07];
-        let key = |label: String, grow: f32, fill: [f32; 4], k: Key, font: &FontRef, size: f32| {
-            let v = column(vec![text(label, font, size)])
+        use style::{Radius, Role, TextRole};
+        // On a raised sheet: a letter key stands out of it, a function key lies in it; the key that is on
+        // (shift held, Enter ready) is filled. Each is a fill and the role of the text on it.
+        const KEY: (Role, Role) = (Role::Veil, Role::OnSurface);
+        const FUNCTION: (Role, Role) = (Role::SurfaceSunken, Role::OnSurface);
+        // Key faces are the keys' pictures, sized to the key: they do not grow with the text size.
+        let word = st.text(TextRole::BodyLarge).size;
+        let key = |label: String, grow: f32, (fill, ink): (Role, Role), k: Key, font: &FontRef, size: f32| {
+            let v = column(vec![text(label, font, size).color(st.color(ink))])
                 .cross(Cross::Center)
                 .main(Main::Center)
                 .grow(grow)
                 .height(Size::Fixed(KEY_H))
-                .fill(fill, 9.0, 0.0)
+                .fill(st.color(fill), st.radius(Radius::S), 0.0)
                 .on_tap(msg(k));
             if k == Key::Back { v.on_hold(msg(k)) } else { v }
         };
@@ -135,18 +141,9 @@ impl Keyboard {
             Page::Symbols => ("=\\<", Key::Page(Page::More)),
             Page::More => ("?123", Key::Page(Page::Symbols)),
         };
-        let shift_fill =
-            if self.page == Page::Letters && self.shift != Shift::Off { [1.0, 1.0, 1.0, 0.85] } else { FUNCTION };
-        let mut left_key = key(left_label.into(), 1.5, shift_fill, left, semibold, 18.0);
-        if shift_fill[3] > 0.5 {
-            left_key = column(vec![text(left_label.to_string(), semibold, 18.0).color([0.1, 0.1, 0.15, 1.0])])
-                .cross(Cross::Center)
-                .main(Main::Center)
-                .grow(1.5)
-                .height(Size::Fixed(KEY_H))
-                .fill(shift_fill, 9.0, 0.0)
-                .on_tap(msg(left));
-        }
+        let shift_on = self.page == Page::Letters && self.shift != Shift::Off;
+        let shift_look = if shift_on { (Role::OnSurface, Role::Background) } else { FUNCTION };
+        let left_key = key(left_label.into(), 1.5, shift_look, left, semibold, 18.0);
         let mut r3 = vec![left_key];
         let mid = chars(rows[2]);
         let pad = (7usize.saturating_sub(mid.len())) as f32 * 0.5;
@@ -163,11 +160,11 @@ impl Keyboard {
             Page::Letters => ("?123", Key::Page(Page::Symbols)),
             _ => ("ABC", Key::Page(Page::Letters)),
         };
-        let enter_fill = if ready { [0.30, 0.52, 1.0, 1.0] } else { FUNCTION };
+        let enter_look = if ready { (Role::Accent, Role::OnAccent) } else { FUNCTION };
         let row4 = row(vec![
-            key(page.0.into(), 2.0, FUNCTION, page.1, semibold, 16.0),
-            key("space".into(), 5.0, KEY, Key::Space, regular, 16.0),
-            key(enter.into(), 2.5, enter_fill, Key::Enter, semibold, 16.0),
+            key(page.0.into(), 2.0, FUNCTION, page.1, semibold, word),
+            key("space".into(), 5.0, KEY, Key::Space, regular, word),
+            key(enter.into(), 2.5, enter_look, Key::Enter, semibold, word),
         ])
         .spacing(GAP);
         column(vec![row1, row2, row3, row4]).spacing(10.0).cross(Cross::Stretch).padding_each(5.0, 6.0, 5.0, 14.0)

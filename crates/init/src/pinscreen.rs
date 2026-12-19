@@ -8,6 +8,7 @@ use display::Mode;
 use input::Event;
 use std::collections::HashMap;
 use std::io;
+use style::{Role, TextRole};
 
 const INTER: &[u8] = include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf");
 /// Longest PIN taken (D57: any length; this only bounds the buffer).
@@ -274,6 +275,11 @@ pub fn light_y(m: &Mode) -> f32 {
     glow::light_at(m).1
 }
 
+/// A style colour as this painter takes it: the colour and its opacity.
+fn ink(c: style::Color) -> ([f32; 3], f32) {
+    ([c[0], c[1], c[2]], c[3])
+}
+
 /// Draws the screen into CPU buffers: the night background is made once, glyphs are rasterized once.
 pub struct Painter {
     m: Mode,
@@ -281,6 +287,8 @@ pub struct Painter {
     bg: Vec<u8>,
     font: text::Font,
     glyphs: HashMap<(u16, u32), text::Bitmap>,
+    /// Lumen's own style, dark: this screen comes before /data opens, where the user's choices will be kept.
+    style: style::Style,
 }
 
 impl Painter {
@@ -294,7 +302,7 @@ impl Painter {
         let mut bg = vec![0u8; m.stride * m.height as usize];
         crate::splash::draw_light(&m, &mut bg, light_y);
         let font = text::Font::new(INTER.to_vec()).map_err(io::Error::other)?;
-        Ok(Painter { m, lay, bg, font, glyphs: HashMap::new() })
+        Ok(Painter { m, lay, bg, font, glyphs: HashMap::new(), style: style::Style::default() })
     }
 
     pub fn layout(&self) -> &Layout {
@@ -305,16 +313,19 @@ impl Painter {
     pub fn draw_welcome(&mut self, buf: &mut [u8], pressed: bool) {
         self.clear(buf);
         let (u, cx, top) = (self.lay.u, self.lay.w * 0.5, self.lay.pad_top);
-        let white = [1.0, 1.0, 1.0];
-        let soft = [0.75, 0.80, 0.92];
-        self.text(buf, "Welcome to Lumen", 28.0 * u, cx, top - 160.0 * u, white, 1.0);
-        self.text(buf, "An open phone that keeps what is yours, yours.", 14.0 * u, cx, top - 116.0 * u, soft, 1.0);
+        let st = self.style.clone();
+        let size = |t: TextRole| st.text(t).size * u;
+        let (white, on) = ink(st.color(Role::OnGlass));
+        let (soft, dim) = ink(st.color(Role::OnGlassDim));
+        self.text(buf, "Welcome to Lumen", size(TextRole::Title), cx, top - 160.0 * u, white, on);
+        let lead = "An open phone that keeps what is yours, yours.";
+        self.text(buf, lead, size(TextRole::Label), cx, top - 116.0 * u, soft, dim);
         for (i, line) in WELCOME.iter().enumerate() {
-            self.text(buf, line, 15.0 * u, cx, top + (i as f32 * 26.0 - 20.0) * u, white, 0.92);
+            self.text(buf, line, size(TextRole::Body), cx, top + (i as f32 * 26.0 - 20.0) * u, white, on);
         }
         let (bx, by, bw, bh) = self.lay.start_button();
         self.pill(buf, (bx, by, bw, bh), white, if pressed { 0.34 } else { 0.14 });
-        self.text(buf, "Choose a PIN", 17.0 * u, bx, by, white, 1.0);
+        self.text(buf, "Choose a PIN", size(TextRole::Subheading), bx, by, white, 1.0);
     }
 
     /// A filled bar with round ends: its centre, width and height.
@@ -338,8 +349,9 @@ impl Painter {
     pub fn draw(&mut self, pad: &Pad, buf: &mut [u8], busy: bool) {
         self.clear(buf);
         let (u, cx, top) = (self.lay.u, self.lay.w * 0.5, self.lay.pad_top);
-        let white = [1.0, 1.0, 1.0];
-        self.text(buf, pad.title(), 22.0 * u, cx, top - 160.0 * u, white, 1.0);
+        let st = self.style.clone();
+        let (white, _) = ink(st.color(Role::OnGlass));
+        self.text(buf, pad.title(), st.text(TextRole::Heading).size * u, cx, top - 160.0 * u, white, 1.0);
         // One dot per digit, closer together when many.
         let k = pad.len();
         let gap = (22.0 * u).min(300.0 * u / k.max(1) as f32);
@@ -348,12 +360,12 @@ impl Painter {
             self.disc(buf, x, top - 108.0 * u, 6.0 * u, white, 1.0);
         }
         if let Some((msg, tone)) = &pad.message {
-            let c = match tone {
-                Tone::Quiet => [0.75, 0.80, 0.92],
-                Tone::Warn => [1.0, 0.72, 0.45],
-                Tone::Good => [0.55, 0.92, 0.70],
+            let (c, a) = match tone {
+                Tone::Quiet => ink(st.color(Role::OnGlassDim)),
+                Tone::Warn => ink(st.color(Role::Warning)),
+                Tone::Good => ink(st.color(Role::Positive)),
             };
-            self.text(buf, msg, 14.0 * u, cx, top - 64.0 * u, c, 1.0);
+            self.text(buf, msg, st.text(TextRole::Label).size * u, cx, top - 64.0 * u, c, a);
         }
         let fade = if busy { 0.35 } else { 1.0 };
         for (i, key) in Layout::keys().iter().enumerate() {

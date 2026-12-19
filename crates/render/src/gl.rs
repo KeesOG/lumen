@@ -67,7 +67,9 @@ void main() {
   // the same branch).
   vec2 q = abs(p) - u_half + max(r, 3.0);
   if (max(q.x, q.y) < 0.0 && e < 0.01) {
-    vec3 col = u_color.rgb + gloss * fx;
+    // Light is added into the room a colour has left (a screen blend): a dark card gets its sheen, a light one
+    // is not washed out to white.
+    vec3 col = u_color.rgb + gloss * fx * (1.0 - u_color.rgb);
     o = vec4(col * u_color.a, u_color.a);
     return;
   }
@@ -79,7 +81,7 @@ void main() {
     sh = (1.0 - smoothstep(-e * 0.5, e * 1.8, ds)) * 0.5;
   }
   float rim = 0.18 * (1.0 - smoothstep(0.0, 1.5, abs(d + 1.0)));
-  vec3 col = u_color.rgb + (gloss + rim) * fx;
+  vec3 col = u_color.rgb + (gloss + rim) * fx * (1.0 - u_color.rgb);
   o = vec4(col * cov, cov) + vec4(0.0, 0.0, 0.0, sh) * (1.0 - cov);
 }";
 
@@ -92,7 +94,7 @@ void main() {
   vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0;
   float y = (p.y + 1.0) * 0.5 * u_height - u_margin;
   float gloss = 0.10 * (1.0 - y / (2.0 * u_half.y));
-  v_col = vec4((u_color.rgb + gloss * u_fx) * u_color.a, u_color.a);
+  v_col = vec4((u_color.rgb + gloss * u_fx * (1.0 - u_color.rgb)) * u_color.a, u_color.a);
   gl_Position = vec4(p, 0.0, 1.0);
 }";
 
@@ -660,6 +662,8 @@ impl Gles {
                 Paint::Card { color, radius, elevation } => {
                     let k = &self.card;
                     let e = if mode == Mode::Beautiful { *elevation } else { 0.0 };
+                    // A corner is rounded by at most half the shorter side (a pill, a circle: the style's `Full`).
+                    let radius = &radius.min(l.size[0].min(l.size[1]) * 0.5);
                     (gl.glUseProgram)(k.prog);
                     (gl.glUniform2f)(k.org, org.0, org.1);
                     (gl.glUniform2f)(k.half, l.size[0] * 0.5, l.size[1] * 0.5);
@@ -697,6 +701,7 @@ impl Gles {
                 }
                 Paint::Shadow { radius, blur } => {
                     let k = &self.shadow;
+                    let radius = &radius.min(l.size[0].min(l.size[1]) * 0.5);
                     (gl.glUseProgram)(k.prog);
                     (gl.glUniform2f)(k.org, org.0, org.1);
                     (gl.glUniform2f)(k.half, l.size[0] * 0.5, l.size[1] * 0.5);
