@@ -326,6 +326,11 @@ impl Policy {
         self.writes.iter().any(|(s, t)| self.is(ty, t, 0) && self.is(domain, s, 0))
     }
 
+    /// Whether `domain` is a member of attribute `attr`.
+    pub fn is_a(&self, domain: &str, attr: &str) -> bool {
+        self.is(self.resolve(domain), attr, 0)
+    }
+
     /// The types the policy gives to `dir` of kernel filesystem `fs` or to something under it (never one
     /// given to a directory above it: that is not this directory's own).
     pub fn types_under(&self, fs: &str, dir: &str) -> Vec<&str> {
@@ -542,6 +547,14 @@ pub enum Refused {
     Value(String),
 }
 
+/// The service classes Android starts in a normal boot (not `charger`, not a maker's own).
+const BOOT_CLASSES: &[&str] = &["core", "early_hal", "hal", "main", "late_start"];
+/// The labels of Android's shells and tool boxes: a service that runs one is a script, not a driver's half
+/// (and is not run at all, D63).
+const SHELLS: &[&str] = &["vendor_shell_exec", "shell_exec", "vendor_toolbox_exec", "toolbox_exec"];
+/// The attribute Android's policy gives every domain that serves a HAL.
+const HAL_SERVERS: &str = "halserverdomain";
+
 /// The three, read from the partitions.
 #[derive(Debug, Default)]
 pub struct Rules {
@@ -645,6 +658,21 @@ impl Rules {
     pub fn feeds(&self, path: &str, seclabel: Option<&str>, dirs: &[&str]) -> bool {
         let Some(domain) = self.domain_of_start(path, seclabel) else { return false };
         dirs.iter().flat_map(|d| self.policy.types_under("sysfs", d)).any(|t| self.policy.may_write(&domain, t))
+    }
+
+    /// Whether service `s` is the vendor's half of the kernel driver that shows itself under `dirs` (D113): a
+    /// program of its own that the vendor starts in a normal boot, that [`Rules::feeds`] the driver and that
+    /// the policy does not mark as a HAL's server (those start on demand, whatever their script declares).
+    pub fn driver_half(&self, s: &crate::Service, dirs: &[&str]) -> bool {
+        let Some(path) = s.argv.first() else { return false };
+        let Some(domain) = self.domain_of_start(path, s.seclabel.as_deref()) else { return false };
+        !s.disabled
+            && s.interfaces.is_empty()
+            && s.registers.is_empty()
+            && s.classes.iter().any(|c| BOOT_CLASSES.contains(&c.as_str()))
+            && !self.policy.is_a(&domain, HAL_SERVERS)
+            && !self.files.label(path).is_some_and(|l| SHELLS.contains(&l))
+            && self.feeds(path, s.seclabel.as_deref(), dirs)
     }
 
     /// The domain a process of `from` enters when it runs the program at `path`: the policy's transition, else

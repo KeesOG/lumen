@@ -555,6 +555,8 @@ fn log(m: &str) {
     crate::log(m);
 }
 
+/// Where the kernel's thermal framework shows itself in sysfs, as a policy's `genfscon` writes the paths.
+const THERMAL_TREE: &[&str] = &["/devices/virtual/thermal", "/class/thermal"];
 impl Supervisor {
     /// The table as this image has it (`conf` = /lumen/boot.conf).
     pub fn new(conf: &HashMap<String, String>, token_base: u64) -> Supervisor {
@@ -709,6 +711,7 @@ impl Supervisor {
 
     /// Starts the vendor's userspace half of a kernel driver that waits for it (D68), from the vendor's own script.
     fn start_driver_halves(&mut self, poller: &Poller) {
+        self.start_thermal_halves(poller);
         let Some(program) = battery::driver_half(std::path::Path::new(battery::CLASS)) else { return };
         let Some((scripts, _)) = &self.vendor else { return };
         let Some(sv) = scripts.running_program(program) else {
@@ -717,6 +720,24 @@ impl Supervisor {
         let name = sv.name.clone();
         log(&format!("battery: the kernel waits for its driver half: {name}"));
         self.start_vendor_own(&name, poller);
+    }
+
+    /// Starts the vendor's thermal policy daemons (D113): the kernel's thermal drivers of many makers only
+    /// measure, and the limits (charging, processor, backlight) are set by a daemon of the vendor's. Which
+    /// service that is, is read from the vendor's own policy: the one allowed to write the thermal tree.
+    fn start_thermal_halves(&mut self, poller: &Poller) {
+        let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return };
+        let names: Vec<String> = scripts
+            .services
+            .iter()
+            .filter(|s| rules.driver_half(s, THERMAL_TREE))
+            .filter(|s| s.argv.first().is_some_and(|a| vendorrc::elf::is_program(std::path::Path::new(a))))
+            .map(|s| s.name.clone())
+            .collect();
+        for name in names {
+            log(&format!("thermal: the vendor's policy daemon, by its own policy: {name}"));
+            self.start_vendor_own(&name, poller);
+        }
     }
 
     /// Starts vendor service `name` as init's own (not a manager's), once.

@@ -102,3 +102,14 @@ all 7 Qualcomm phones, nothing on 3 Exynos, Unisoc T612 and one Pixel (their the
 the kernel). It also names what must not be started by it: Android's own `ueventd` (one phone), a power or
 health HAL that declares no interface in its script (Pixel 6, 9), the vendor's shell scripts (2 phones; not
 run under D63 anyway). So the rule is not yet enough alone; nothing is started by it on a phone yet.
+
+**Built and on the reference phone, 2026-12-19.** `Rules::driver_half` adds: started in a normal boot (its
+class), not a HAL's server by the policy (`halserverdomain`), not a shell by its label, and the file is a
+program (ELF), not a script. The corpus then names only thermal daemons (`thermal_manager`; `thermal-engine`
+on the 7 Qualcomm phones, where 6 lack the program file in the corpus and the two with vendor scripts cannot be
+told apart from scripts there). init starts what the rule names beside the battery's driver half. Device log:
+`thermal: the vendor's policy daemon, by its own policy: thermal_manager`, then the kernel takes the vendor's
+limits from it (`tscpu_write_atm_setting`, `tscpu_write_ctm`, coolers bound: `tscpu_bind binding OK`), where
+before no limit table was loaded. Proven on the reference phone only; a Qualcomm `thermal-engine` (a daemon
+that stays and opens sockets) is untested. Open: a service under `/system/vendor/` (older phones) is not yet
+taken as the vendor's by init.

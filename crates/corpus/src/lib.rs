@@ -650,12 +650,21 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
         let mut feeds: Vec<String> = scripts
             .services
             .iter()
-            // Not a HAL (those start on demand), not one the vendor keeps off, not a script run by a shell.
-            .filter(|s| !s.disabled && s.interfaces.is_empty() && s.registers.is_empty())
             .filter(|s| {
-                s.argv.first().is_some_and(|a| !a.ends_with("/sh") && p.feeds(a, s.seclabel.as_deref(), THERMAL))
+                s.argv.first().is_some_and(|a| {
+                    a.starts_with("/vendor/") || a.starts_with("/odm/") || a.starts_with("/system/vendor/")
+                })
             })
-            .map(|s| s.name.clone())
+            .filter(|s| p.driver_half(s, THERMAL))
+            .filter_map(|s| {
+                // The corpus holds few program files: one that is absent cannot be told from a script here.
+                let file = root.join(s.argv.first()?.trim_start_matches("/system").trim_start_matches('/'));
+                match (file.exists(), vendorrc::elf::is_program(&file)) {
+                    (true, true) => Some(s.name.clone()),
+                    (true, false) => None,
+                    (false, _) => Some(format!("{}(file absent)", s.name)),
+                }
+            })
             .collect();
         feeds.sort();
         r.put("helpers", State::Ok, format!("may write the kernel's thermal tree: [{}]", feeds.join(" ")));

@@ -73,6 +73,13 @@ fn le(b: &[u8], o: usize, n: usize) -> u64 {
     b.get(o..o.saturating_add(n)).unwrap_or_default().iter().rev().fold(0, |v, &x| (v << 8) | x as u64)
 }
 
+/// Whether the file at `path` is a program the kernel runs itself (an ELF file), not a script that needs an
+/// interpreter (D63: Android's shell is not run).
+pub fn is_program(path: &Path) -> bool {
+    let mut id = [0u8; 4];
+    File::open(path).and_then(|mut f| f.read_exact(&mut id)).is_ok() && id == *b"\x7fELF"
+}
+
 /// The dynamic string table of an ELF file (32- or 64-bit, little-endian), read alone: the header, the program
 /// headers, the dynamic section, then the table through the load segment that holds it. Tens of KB, not the
 /// whole binary.
@@ -218,6 +225,11 @@ mod tests {
         assert_eq!(registrations(&got), ["android.hardware.light@2.0::ILight"]);
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         assert_eq!(dynamic_strings(&path), None);
+        assert!(!is_program(&path), "a script");
+        std::fs::write(&path, b"\x7fEL").unwrap();
+        assert!(!is_program(&path), "cut short");
+        std::fs::write(&path, tiny_elf(strings)).unwrap();
+        assert!(is_program(&path));
         std::fs::remove_file(path).unwrap();
     }
 }
