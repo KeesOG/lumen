@@ -49,6 +49,8 @@ const POWER: u64 = 5;
 const STOP: u64 = 6;
 const PROPS: u64 = 7;
 const SERVICES: u64 = 16;
+/// Property connections still sending their request (FL10): far above any service's token.
+const PROP_CONNS: u64 = 1 << 40;
 
 pub fn log(msg: &str) {
     let line = format!("lumen-init: {msg}\n");
@@ -269,6 +271,7 @@ fn main() {
     if let Some(p) = &prop_sock {
         watch("property socket", poller.add(p, PROPS));
     }
+    let mut prop_conns = propsvc::Pending::new(PROP_CONNS);
     let stop_timer = Timer::new().map_err(|e| log(&format!("shutdown timer: {e}"))).ok();
     if let Some(t) = &stop_timer {
         watch("shutdown timer", poller.add(t, STOP));
@@ -368,7 +371,15 @@ fn main() {
                 }
                 PROPS => {
                     if let Some(p) = &prop_sock {
-                        services.property_requests(p, &poller);
+                        let got = prop_conns.accept(p, &|s, t| poller.add(s, t), log);
+                        if !got.is_empty() {
+                            services.property_requests(got, &poller);
+                        }
+                    }
+                }
+                t if prop_conns.slot(t).is_some() => {
+                    if let Some(r) = prop_conns.slot(t).and_then(|s| prop_conns.ready(s, log)) {
+                        services.property_requests(vec![r], &poller);
                     }
                 }
                 LOGSINK => {

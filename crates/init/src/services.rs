@@ -675,10 +675,10 @@ impl Supervisor {
     }
 
     /// Requests on the vendor's property socket (D76), answered by the vendor edge.
-    pub fn property_requests(&mut self, l: &std::os::unix::net::UnixListener, poller: &Poller) {
+    pub fn property_requests(&mut self, requests: Vec<crate::propsvc::Request>, poller: &Poller) {
         let v = self.vendor.as_ref().map(|(v, n)| (v, n));
         let (svcs, rules) = (&self.svcs, self.rules.as_ref());
-        let starts = self.boot.requests(l, v, rules, &|pid| who(svcs, rules, pid));
+        let starts = self.boot.requests(requests, v, rules, &|pid| who(svcs, rules, pid));
         self.start_own(starts, poller);
         // A helper's report may be the boot settling (D80).
         self.settled(poller);

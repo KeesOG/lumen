@@ -8,7 +8,6 @@
 //! Lumen owns itself is left alone: USB device mode (Lumen's bridge and, later, its own functions) and anything
 //! Android-only ([`vendorrc::Step::NotOurs`]).
 use std::io;
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::time::Instant;
 
@@ -128,12 +127,12 @@ impl VendorBoot {
     /// domain `who_is` gives the caller, D82), written, answered; then the blocks they satisfy run.
     pub fn requests(
         &mut self,
-        l: &UnixListener,
+        requests: Vec<propsvc::Request>,
         v: Option<(&Scripts, &Names)>,
         rules: Option<&vendorrc::sepolicy::Rules>,
         who_is: &dyn Fn(i32) -> propsvc::Who,
     ) -> Starts {
-        for r in propsvc::requests(l, log) {
+        for r in requests {
             let caller = who_is(r.pid);
             let who = match &caller {
                 propsvc::Who::Vendor(Some(d)) => format!("pid {} (uid {}, {d})", r.pid, r.uid),

@@ -15,7 +15,6 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::Duration;
 
 pub const SOCKET: &str = "/dev/socket/property_service";
 const AREA: &str = "/dev/__properties__";
@@ -25,8 +24,6 @@ const MAX_STR: usize = 4096;
 /// Android's first app id: apps never set properties.
 const FIRST_APP_ID: u32 = 10000;
 const SYSTEM: u32 = 1000;
-/// How long a client may take to send its request once connected (bionic writes it in one call).
-const READ_TIME: Duration = Duration::from_millis(250);
 
 /// bionic's answer codes (`system_properties/include/property_info …`, `PROP_ERROR_*`).
 pub mod code {
@@ -194,41 +191,155 @@ impl Request {
     }
 }
 
-/// The requests waiting: each connection read (bounded in time and size), malformed ones answered and dropped.
-pub fn requests(l: &UnixListener, log: fn(&str)) -> Vec<Request> {
-    let mut out = vec![];
-    while let Ok((mut stream, _)) = l.accept() {
-        let cred = match lsys::peer_cred(stream.as_raw_fd()) {
-            Ok(c) => c,
-            Err(e) => {
-                log(&format!("property service: who connected: {e}"));
-                continue;
-            }
-        };
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(READ_TIME));
-        let mut buf = Vec::with_capacity(256);
+/// A connection whose request has not arrived whole yet.
+struct Conn {
+    stream: UnixStream,
+    pid: i32,
+    uid: u32,
+    buf: Vec<u8>,
+    since: std::time::Instant,
+}
+
+enum Step {
+    More,
+    Done(String, String),
+    Bad(u32),
+}
+
+impl Conn {
+    /// Reads what is there, never waiting.
+    fn advance(&mut self) -> Step {
         let mut chunk = [0u8; 512];
-        let parsed = loop {
-            match parse(&buf) {
+        loop {
+            match parse(&self.buf) {
                 Ok(None) => {}
-                done => break done,
+                Ok(Some((name, value))) => return Step::Done(name, value),
+                Err(c) => return Step::Bad(c),
             }
-            match stream.read(&mut chunk) {
-                Ok(0) | Err(_) => break Err(if buf.len() < 4 { code::READ_CMD } else { code::READ_DATA }),
-                Ok(n) => buf.extend_from_slice(chunk.get(..n).unwrap_or_default()),
-            }
-        };
-        match parsed {
-            Ok(Some((name, value))) => out.push(Request { pid: cred.pid, uid: cred.uid, name, value, stream }),
-            Ok(None) => {}
-            Err(c) => {
-                log(&format!("property service: pid {} (uid {}): bad request ({c:#x})", cred.pid, cred.uid));
-                let _ = stream.write_all(&c.to_le_bytes());
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Step::Bad(if self.buf.len() < 4 { code::READ_CMD } else { code::READ_DATA }),
+                Ok(n) => self.buf.extend_from_slice(chunk.get(..n).unwrap_or_default()),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Step::More,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return Step::Bad(code::READ_DATA),
             }
         }
     }
-    out
+
+    /// One step: the request when whole; `Err(Some)` still waits; a broken one is answered and dropped (`Err(None)`).
+    fn step(mut self, log: fn(&str)) -> Result<Request, Option<Conn>> {
+        match self.advance() {
+            Step::More => Err(Some(self)),
+            Step::Done(name, value) => Ok(Request { pid: self.pid, uid: self.uid, name, value, stream: self.stream }),
+            Step::Bad(c) => {
+                log(&format!("property service: pid {} (uid {}): bad request ({c:#x})", self.pid, self.uid));
+                let _ = self.stream.write_all(&c.to_le_bytes());
+                Err(None)
+            }
+        }
+    }
+}
+
+/// How many connections may be open with their request still on the way.
+pub const SLOTS: usize = 32;
+
+/// The connections init is still reading (FL10). Init never waits for a client: every read is non-blocking, each
+/// connection is its own descriptor on the loop (token `base` + slot), and there are at most [`SLOTS`]. When all
+/// are taken, the one waiting longest makes room: a process that connects and says nothing costs init one
+/// descriptor until then, and no time.
+pub struct Pending {
+    slots: Vec<Option<Conn>>,
+    base: u64,
+}
+
+impl Pending {
+    pub fn new(base: u64) -> Pending {
+        Pending { slots: (0..SLOTS).map(|_| None).collect(), base }
+    }
+
+    /// The slot of a loop token, if it is one of ours.
+    pub fn slot(&self, token: u64) -> Option<usize> {
+        token.checked_sub(self.base).and_then(|i| usize::try_from(i).ok()).filter(|i| *i < SLOTS)
+    }
+
+    /// New connections: requests that are whole already come back; the others wait on `watch` (the loop).
+    pub fn accept(
+        &mut self,
+        l: &UnixListener,
+        watch: &dyn Fn(&UnixStream, u64) -> std::io::Result<()>,
+        log: fn(&str),
+    ) -> Vec<Request> {
+        let mut out = vec![];
+        while let Ok((stream, _)) = l.accept() {
+            let cred = match lsys::peer_cred(stream.as_raw_fd()) {
+                Ok(c) => c,
+                Err(e) => {
+                    log(&format!("property service: who connected: {e}"));
+                    continue;
+                }
+            };
+            if stream.set_nonblocking(true).is_err() {
+                continue;
+            }
+            let conn = Conn {
+                stream,
+                pid: cred.pid,
+                uid: cred.uid,
+                buf: Vec::with_capacity(256),
+                since: std::time::Instant::now(),
+            };
+            // bionic writes its request right after connecting: mostly it is here already.
+            let conn = match conn.step(log) {
+                Ok(r) => {
+                    out.push(r);
+                    continue;
+                }
+                Err(None) => continue,
+                Err(Some(c)) => c,
+            };
+            let free = self.slots.iter().position(Option::is_none).or_else(|| {
+                // Full: the one waiting longest goes, after a last look at what it sent.
+                let (i, _) = self.slots.iter().enumerate().min_by_key(|(_, c)| c.as_ref().map(|c| c.since))?;
+                let old = self.slots.get_mut(i)?.take()?;
+                match old.step(log) {
+                    Ok(r) => out.push(r),
+                    Err(None) => {}
+                    Err(Some(mut c)) => {
+                        log(&format!("property service: pid {} (uid {}): no request; closed for room", c.pid, c.uid));
+                        let _ = c.stream.write_all(&code::READ_CMD.to_le_bytes());
+                    }
+                }
+                Some(i)
+            });
+            let Some(i) = free else { continue };
+            if watch(&conn.stream, self.base.saturating_add(i as u64)).is_ok()
+                && let Some(slot) = self.slots.get_mut(i)
+            {
+                *slot = Some(conn);
+            }
+        }
+        out
+    }
+
+    /// The connection in `slot` has bytes (or ended): its request when whole. A closed connection leaves the loop
+    /// by itself.
+    pub fn ready(&mut self, slot: usize, log: fn(&str)) -> Option<Request> {
+        let conn = self.slots.get_mut(slot)?.take()?;
+        match conn.step(log) {
+            Ok(r) => Some(r),
+            Err(rest) => {
+                if let Some(s) = self.slots.get_mut(slot) {
+                    *s = rest;
+                }
+                None
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn waiting(&self) -> usize {
+        self.slots.iter().flatten().count()
+    }
 }
 
 #[cfg(test)]
@@ -300,5 +411,60 @@ mod tests {
         assert!(by_policy(Some(&r), &Who::Stranger, "vendor.d.ready", "1").is_err());
         assert!(by_policy(Some(&r), &Who::Vendor(None), "vendor.d.ready", "1").is_err());
         assert!(by_policy(None, &d, "vendor.d.ready", "1").is_err(), "no policy read: refused");
+    }
+
+    #[test]
+    fn a_silent_or_slow_client_never_makes_init_wait() {
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("lumen-propsvc-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("sock");
+        let _ = std::fs::remove_file(&path);
+        let l = UnixListener::bind(&path).unwrap();
+        l.set_nonblocking(true).unwrap();
+        let watched = std::cell::RefCell::new(Vec::new());
+        let watch = |_: &UnixStream, t: u64| {
+            watched.borrow_mut().push(t);
+            Ok(())
+        };
+        let mut p = Pending::new(1000);
+        assert_eq!((p.slot(999), p.slot(1000), p.slot(1000 + SLOTS as u64)), (None, Some(0), None));
+        let t0 = Instant::now();
+        // Silent clients, more than there are slots; then one honest client; then one in two pieces.
+        let silent: Vec<UnixStream> = (0..SLOTS + 5).map(|_| UnixStream::connect(&path).unwrap()).collect();
+        assert!(p.accept(&l, &watch, |_| {}).is_empty());
+        assert_eq!(p.waiting(), SLOTS, "never more than the slots");
+        let mut honest = UnixStream::connect(&path).unwrap();
+        honest.write_all(&msg(b"vendor.a", b"1")).unwrap();
+        let got = p.accept(&l, &watch, |_| {});
+        assert_eq!(got.len(), 1, "whole at accept: answered without a slot");
+        assert_eq!((got[0].name.as_str(), got[0].value.as_str()), ("vendor.a", "1"));
+        let m = msg(b"vendor.b", b"two");
+        let mut slow = UnixStream::connect(&path).unwrap();
+        slow.write_all(&m[..5]).unwrap();
+        assert!(p.accept(&l, &watch, |_| {}).is_empty());
+        let slot = p.slot(*watched.borrow().last().unwrap()).unwrap();
+        assert!(p.ready(slot, |_| {}).is_none(), "half a request: still waiting");
+        slow.write_all(&m[5..]).unwrap();
+        let r = p.ready(slot, |_| {}).expect("whole now");
+        assert_eq!((r.name.as_str(), r.value.as_str()), ("vendor.b", "two"));
+        r.answer(code::SUCCESS);
+        let mut four = [0u8; 4];
+        slow.read_exact(&mut four).unwrap();
+        assert_eq!(u32::from_le_bytes(four), code::SUCCESS);
+        // The silent ones pushed out were told so and closed; a client that hangs up frees its slot.
+        let mut first = &silent[0];
+        first.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        first.read_exact(&mut four).unwrap();
+        assert_eq!(u32::from_le_bytes(four), code::READ_CMD);
+        let before = p.waiting();
+        drop(silent);
+        for s in 0..SLOTS {
+            assert!(p.ready(s, |_| {}).is_none());
+        }
+        assert!(p.waiting() < before && p.waiting() == 0);
+        assert!(t0.elapsed() < Duration::from_millis(200), "nothing waited: {:?}", t0.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
