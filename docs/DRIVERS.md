@@ -152,3 +152,23 @@ ready, reads the Wi-Fi, Bluetooth and ADC calibration files, writes only into th
 `proinfo`, `nvdata` read back read-only after it. It is not started at boot: the rule for that is with the
 maintainer.
 
+## 9. Every maker program that runs on the reference phone, and why (D116)
+Read from the phone, 2026-12-19 (unlocked, Wi-Fi on, home screen). "Own code?" is an estimate, not yet
+checked against sources.
+
+| Program | Runs | Need it serves | Own code instead? |
+|---|---|---|---|
+| `fuelgauged` | always | the kernel's gauge driver waits for it (charge %) | no: the gauge's algorithm is in it, closed |
+| `fuelgauged_nvram` | 35 s a start | keeps what the gauge learned across restarts | perhaps: the kernel's gauge interface is in the open kernel tree |
+| `thermal_manager` | 0.4 s a start | loads the maker's temperature limits into the kernel | likely: it writes a settings file to open kernel interfaces |
+| `wmt_loader` | 0.5 s a start | loads the Wi-Fi/Bluetooth chip's driver | likely: one ioctl sequence, kernel side open |
+| `wmt_launcher` | always | feeds the chip its firmware and patches | perhaps: kernel side open |
+| `wlan_assistant` | always | hands Wi-Fi calibration to the driver | perhaps |
+| keymaster HAL | always | the chip key that guards the PIN (D111) | no: talks to the trusted side |
+| allocator, composer HALs | always | the screen | no (closed), until a mainline display path |
+| Wi-Fi HAL, `wpa_supplicant` | while Wi-Fi is on | Wi-Fi | `wpa_supplicant` is open source; the HAL perhaps |
+| `nvram_daemon` | **not started** | Bluetooth and sensor calibration (Wi-Fi works without it) | to be looked at first, before running it |
+
+Next under D116: take the short-lived ones first (`thermal_manager`, `wmt_loader`), read what they do from the
+open kernel side and Lineage's trees, and replace each with Lumen's own code where that is proven equal.
+

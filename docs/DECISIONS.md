@@ -807,3 +807,11 @@ partition the logical partitions are mapped from. Lumen's own writers (the insta
 boot-command clear, the partition table) lift the hold for their one write. It stops the ordinary writes of a
 vendor daemon running as root (the calibration daemon is made to write `nvram` and `proinfo`); it does not
 stop an attacker who is root, who can lift it. Only then is the calibration daemon started.
+
+**D116 · 2026-12-19 · As few maker programs as possible; Lumen's own code, with open source as example and proof.**
+A maker's program runs on the phone only when a driver does not work without it and Lumen cannot do its job
+itself; each one that runs has its need and its proof written down (docs/DRIVERS.md section 9). Where open
+source (LineageOS device trees, kernel sources) shows the interface, Lumen does the job in its own small code.
+Narrows D113: "the helpers Android starts" is not a reason to start one. The calibration daemon is not started
+at boot.
+
