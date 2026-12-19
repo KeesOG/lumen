@@ -360,6 +360,7 @@ fn main() {
                             Work::Chip(r, ms) => services.chip_done(r, ms, &poller),
                             Work::Fed(r, ms) => services.fed(r, ms, &poller),
                             Work::Feeding => services.feeding(&poller),
+                            Work::Calibrated(r, ms) => services.calibrated(r, ms, &poller),
                             Work::Power(r) => begin(&mut stop, r, &mut services, &children, stop_timer.as_ref()),
                         }
                     }
@@ -479,6 +480,8 @@ enum Work {
     Fed(Result<Vec<String>, String>, f64),
     /// That hand-over answers the kernel's questions from now on.
     Feeding,
+    /// Lumen's own calibration of the Wi-Fi driver ended: the bytes sent, and how long it took, ms.
+    Calibrated(Result<usize, String>, f64),
 }
 
 /// Where any thread hands work to the loop.

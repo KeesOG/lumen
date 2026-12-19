@@ -260,6 +260,80 @@ pub fn feed(dirs: &[String], power: u64, listening: impl FnOnce()) -> Result<Vec
     }
 }
 
+/// The Wi-Fi driver's control device, and what the maker's helper reports once the driver has its calibration.
+pub const WIFI_CONTROL: &str = "/dev/wmtWifi";
+pub const CALIBRATED_PROPERTY: (&str, &str) = ("vendor.mtk.nvram.ready", "1");
+/// Where MediaTek's phones keep the radio's calibration, the file that may name another one than `WIFI` in
+/// it, and the file that may give another hardware address (all as the open helper of LineageOS,
+/// `android_hardware_mediatek/wlan/wlan_assistant`, and the maker's own on the reference phone read them).
+const CALIBRATION_DIR: &str = "/mnt/vendor/nvdata/APCFG/APRDEB";
+const CALIBRATION_NAME: &str = "/data/vendor/nvramwifi";
+const ADDRESS: &str = "/data/vendor/macwifi";
+/// No calibration file is near this size (the reference phone's: 2050 bytes).
+const CALIBRATION_MOST: u64 = 64 * 1024;
+
+/// A hardware address written as `aa:bb:cc:dd:ee:ff`.
+pub fn address(text: &str) -> Option<[u8; 6]> {
+    let mut out = [0u8; 6];
+    let mut parts = text.trim().split(':');
+    for b in &mut out {
+        *b = parts
+            .next()
+            .filter(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()))
+            .and_then(|p| u8::from_str_radix(p, 16).ok())?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// What the Wi-Fi driver is sent: its command, then the calibration file without its last 2 bytes (a
+/// checksum), which must be whole blocks of 256; `address` replaces the 6 bytes at 4. The file is foreign
+/// bytes.
+pub fn calibration_message(file: &[u8], address: Option<[u8; 6]>) -> Option<Vec<u8>> {
+    let data = file.get(..file.len().checked_sub(2)?)?;
+    if data.is_empty() || data.len() % 256 != 0 {
+        return None;
+    }
+    let mut data = data.to_vec();
+    if let Some(a) = address {
+        data.get_mut(4..10)?.copy_from_slice(&a);
+    }
+    let mut message = b"WR-BUF:NVRAM".to_vec();
+    message.append(&mut data);
+    Some(message)
+}
+
+/// Gives the Wi-Fi driver the radio's calibration (D116), which a helper of the maker's does on Android: one
+/// write to the driver's control device. The bytes sent, or why not (then the maker's helper runs).
+/// The maker's helper stays to send the file again when it changes; nothing on Lumen changes it.
+pub fn calibrate() -> Result<usize, String> {
+    use std::io::{Read, Write};
+    let name = match std::fs::read_to_string(CALIBRATION_NAME) {
+        Ok(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => "WIFI".to_string(),
+    };
+    if name.contains('/') || name == ".." || name == "." {
+        return Err(format!("{CALIBRATION_NAME} names {name:?}, not a file in the calibration folder"));
+    }
+    let path = format!("{CALIBRATION_DIR}/{name}");
+    let mut file = Vec::new();
+    let read = std::fs::File::open(&path).and_then(|f| f.take(CALIBRATION_MOST).read_to_end(&mut file));
+    read.map_err(|e| format!("{path}: {e}"))?;
+    let other = match std::fs::read_to_string(ADDRESS) {
+        Ok(text) => Some(address(&text).ok_or_else(|| format!("{ADDRESS} holds no hardware address"))?),
+        Err(_) => None,
+    };
+    let message =
+        calibration_message(&file, other).ok_or_else(|| format!("{path}: {} bytes is no calibration", file.len()))?;
+    let mut dev =
+        std::fs::OpenOptions::new().write(true).open(WIFI_CONTROL).map_err(|e| format!("{WIFI_CONTROL}: {e}"))?;
+    // One write: the driver takes a command whole.
+    match dev.write(&message) {
+        Ok(n) if n == message.len() => Ok(n),
+        Ok(n) => Err(format!("{WIFI_CONTROL} took {n} of {} bytes", message.len())),
+        Err(e) => Err(format!("{WIFI_CONTROL}: {e}")),
+    }
+}
+
 /// The chip's number as the maker's programs read it from the property.
 pub fn chip_value(chip: u32) -> String {
     format!("0x{chip:04x}")
@@ -340,6 +414,38 @@ mod tests {
         assert!(patches(&pair(&[0x23]), 0x8a00).is_err());
         let long = Entry { number: 1, address: [0; 3], name: "n".repeat(256) };
         assert_eq!(long.record(), None);
+    }
+
+    #[test]
+    fn the_calibration_is_sent_as_the_makers_helper_sends_it() {
+        // 2048 bytes of calibration and 2 of checksum, as on the reference phone: 2060 bytes go to the driver.
+        let file: Vec<u8> = (0..2050u32).map(|i| i as u8).collect();
+        let message = calibration_message(&file, None).unwrap();
+        assert_eq!(message.len(), 2060);
+        assert_eq!(&message[..12], b"WR-BUF:NVRAM");
+        assert_eq!(&message[12..], &file[..2048]);
+        let other = calibration_message(&file, address("02:00:00:aa:bb:cc\n")).unwrap();
+        assert_eq!(&other[16..22], [0x02, 0, 0, 0xaa, 0xbb, 0xcc]);
+        assert_eq!((&other[12..16], &other[22..]), (&message[12..16], &message[22..]));
+    }
+
+    #[test]
+    fn a_broken_calibration_or_address_is_not_sent() {
+        for len in [0usize, 1, 2, 3, 257, 2049, 2051] {
+            assert_eq!(calibration_message(&vec![0; len], None), None, "{len} bytes");
+        }
+        assert!(calibration_message(&[0; 258], None).is_some());
+        for text in [
+            "",
+            "02:00:00:aa:bb",
+            "02:00:00:aa:bb:cc:dd",
+            "02-00-00-aa-bb-cc",
+            "0g:00:00:aa:bb:cc",
+            "+2:00:00:aa:bb:cc",
+            "2:0:0:a:b:c",
+        ] {
+            assert_eq!(address(text), None, "{text:?}");
+        }
     }
 
     #[test]

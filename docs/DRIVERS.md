@@ -163,7 +163,7 @@ checked against sources.
 | ~~`thermal_manager`~~ | **no longer run** (2026-12-19) | loads the maker's temperature limits into the kernel | **done**: `power::thermal_table`, see below |
 | ~~`wmt_loader`~~ | **no longer run** (2026-12-20) | starts the Wi-Fi/Bluetooth chip's driver | **done**: `init/connsys.rs`, see below |
 | ~~`wmt_launcher`~~ | **no longer run** (2026-12-20) | hands the chip its firmware at its first power-on | **done**: `init/connsys.rs` (`feed`), see below |
-| `wlan_assistant` | always | hands Wi-Fi calibration to the driver | perhaps |
+| ~~`wlan_assistant`~~ | **no longer run** (2026-12-20) | hands Wi-Fi calibration to the driver | **done**: `init/connsys.rs` (`calibrate`), see below |
 | keymaster HAL | always | the chip key that guards the PIN (D111) | no: talks to the trusted side |
 | allocator, composer HALs | always | the screen | no (closed), until a mainline display path |
 | Wi-Fi HAL, `wpa_supplicant` | while Wi-Fi is on | Wi-Fi | `wpa_supplicant` is open source; the HAL perhaps |
@@ -239,3 +239,17 @@ nothing; it was the maker's program itself that told the kernel "I may be killed
   phone only by itself and a factory-test tool) and could dump the chip's debug log on the kernel's request;
   Lumen does neither. A chip reset after a firmware crash was not tried (by the kernel source it asks no new
   question). Only this one phone ran it; phones with a separate combo chip keep the maker's programs.
+
+**`wlan_assistant` replaced by one write of Lumen's own (D116), reference phone, 2026-12-20.** LineageOS
+publishes an open version of this helper (`android_hardware_mediatek/wlan/wlan_assistant`); the maker's own,
+traced on the phone, does the same: read the radio's calibration file (`WIFI` in the calibration folder, or
+the name a small file gives), drop its 2 checksum bytes, write it behind the command `WR-BUF:NVRAM` to the
+Wi-Fi driver's control device, report "ready". `connsys::calibrate` does that once, on a thread (2.6 ms), and
+init reports "ready" as the helper would. The helper is told from the vendor's policy (a daemon of the
+vendor's own, no HAL, allowed to write that device node). A file that is no calibration (size not whole
+blocks), a name that leaves the folder or an unreadable address file is not sent: the maker's helper runs.
+Proof: 3 starts of 3, the kernel logs the same write (2060 bytes, 2048 taken), Wi-Fi connected, no late
+frame, no helper process. Not covered: the maker's helper stays running to send the file again when it
+changes; nothing on Lumen changes it today, and when something does (the calibration keeper, if it is ever
+started) this must be revisited. The fallback to the maker's helper is tested on the PC only.
+

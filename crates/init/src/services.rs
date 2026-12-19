@@ -494,6 +494,11 @@ pub struct Supervisor {
     feed_asked: bool,
     /// The hand-over answers the kernel's questions from now on: the chip's clients need not wait longer.
     feed_listening: bool,
+    /// The maker's helper that gives the Wi-Fi driver its calibration, held while Lumen does that itself; that
+    /// it was begun; that it could not be done (the maker's helper runs).
+    calib_waits: Vec<String>,
+    calib_asked: bool,
+    calib_failed: bool,
     /// The vendor's SELinux policy, read (not run) for who may set which property (D82).
     rules: Option<vendorrc::sepolicy::Rules>,
 }
@@ -629,6 +634,9 @@ impl Supervisor {
             feed_waits: Vec::new(),
             feed_asked: false,
             feed_listening: false,
+            calib_waits: Vec::new(),
+            calib_asked: false,
+            calib_failed: false,
             rules: None,
         }
     }
@@ -648,6 +656,8 @@ impl Supervisor {
         // Lumen's own start of the connectivity chip's driver is a step of the boot like the maker's one-shot
         // it stands in for: its clients wait for it.
         let one_shot = one_shot || !self.chip_waits.is_empty() || (!self.feed_waits.is_empty() && !self.feed_listening);
+        // The Wi-Fi driver's calibration is such a step too (its helper's report is what its clients wait for).
+        let one_shot = one_shot || !self.calib_waits.is_empty();
         // A driver's helper that has not reported yet (D80: the driver is not ready for its clients).
         let helper = self.svcs.iter().find(|s| s.pid.is_some_and(|p| self.boot.helper_pending(&s.name, p)));
         if let Some(h) = helper.filter(|_| self.up && managers_ready && !one_shot && !self.helper_waited) {
@@ -742,6 +752,71 @@ impl Supervisor {
             self.start_own(names, poller);
         }
         self.feed_start();
+        self.calibrate_start();
+    }
+
+    /// Gives the Wi-Fi driver its calibration once the driver's control device has its node. On a thread: no
+    /// call into a maker's driver is made on the loop.
+    fn calibrate_start(&mut self) {
+        if self.calib_waits.is_empty()
+            || self.calib_asked
+            || !std::path::Path::new(crate::connsys::WIFI_CONTROL).exists()
+        {
+            return;
+        }
+        self.calib_asked = true;
+        std::thread::spawn(|| {
+            let t = Instant::now();
+            let r = crate::connsys::calibrate();
+            crate::post(crate::Work::Calibrated(r, t.elapsed().as_secs_f64() * 1e3));
+        });
+    }
+
+    /// Lumen's own calibration of the Wi-Fi driver ended: reported as the maker's helper reports it, or the
+    /// maker's helper runs after all.
+    pub fn calibrated(&mut self, r: Result<usize, String>, ms: f64, poller: &Poller) {
+        let held = std::mem::take(&mut self.calib_waits);
+        match r {
+            Ok(bytes) => {
+                log(&format!(
+                    "Wi-Fi driver: calibration given by Lumen ({bytes} bytes, {ms:.1} ms); not run: {}",
+                    held.join(", ")
+                ));
+                if let Some((scripts, ids)) = &self.vendor {
+                    let more = self.boot.own_reports(scripts, ids, &[crate::connsys::CALIBRATED_PROPERTY]);
+                    self.start_own(more, poller);
+                }
+            }
+            Err(e) => {
+                log(&format!(
+                    "Wi-Fi driver: calibration not given ({e}); the maker's helper runs: {}",
+                    held.join(", ")
+                ));
+                self.calib_failed = true;
+                held.iter().for_each(|n| self.start_vendor_own(n, poller));
+            }
+        }
+        self.settled(poller);
+    }
+
+    /// Holds the maker's helper that gives the Wi-Fi driver its calibration: a daemon of the vendor's own (no
+    /// HAL) that the policy lets write the driver's control device. Lumen does its one write itself.
+    fn own_calibration(&mut self, names: crate::vendorboot::Starts) -> crate::vendorboot::Starts {
+        let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return names };
+        if self.calib_failed {
+            return names;
+        }
+        let helps = |n: &String| {
+            scripts.service(n).is_some_and(|s| {
+                !s.oneshot && rules.own_daemon(s).is_some() && rules.writes_node(s, crate::connsys::WIFI_CONTROL)
+            })
+        };
+        let (held, rest): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| helps(n));
+        if !held.is_empty() {
+            self.calib_waits.extend(held);
+            self.calibrate_start();
+        }
+        rest
     }
 
     /// Begins Lumen's own hand-over of the connectivity chip's firmware once its driver was started by Lumen
@@ -797,6 +872,7 @@ impl Supervisor {
     /// Starts vendor services the vendor's boot asked for, as init's own.
     fn start_own(&mut self, names: crate::vendorboot::Starts, poller: &Poller) {
         let names = self.own_chip_start(names);
+        let names = self.own_calibration(names);
         for n in names {
             self.start_vendor_own(&n, poller);
         }

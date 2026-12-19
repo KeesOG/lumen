@@ -7,14 +7,15 @@
 - 0 late frames in the measured runs (docs/SPEED.md, BENCH.md).
 - Corpus: 393 phones, 378 Lineage devices read by Lumen's readers, 0 warnings. No second phone has run it.
 ## Working on: as few maker programs as possible (D116, docs/DRIVERS.md section 9)
-- No longer run: the thermal table loader, the connectivity chip's loader (`wmt_loader`) and its firmware
-  feeder (`wmt_launcher`). Lumen's own code does their jobs; each falls back to the maker's program.
-- Still run: `fuelgauged`, `fuelgauged_nvram`, `wlan_assistant`, the supplicant, 4 HALs (graphics ×2,
-  keymaster, Wi-Fi). Non-root ones hold no capability beyond their file's (D116).
+- No longer run: the thermal table loader, the connectivity chip's loader (`wmt_loader`), its firmware
+  feeder (`wmt_launcher`) and the Wi-Fi calibration helper (`wlan_assistant`). Lumen's own code does their
+  jobs; each falls back to the maker's program.
+- Still run: `fuelgauged`, `fuelgauged_nvram`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi).
+  Non-root ones hold no capability beyond their file's (D116).
 - Never started: `nvram_daemon` (its job must be read first).
 - Vendor data is a writable copy over read-only partitions (D114); 35 partitions are locked (D115).
 ## Next, in order
-1. `wlan_assistant`, then `fuelgauged_nvram`, then confine the root-started supplicant.
+1. `fuelgauged_nvram`, then confine the root-started supplicant.
 2. Asked by the maintainer 2026-12-20: an audit of all core systems when the D116 work is done, everything
    firmware-related most thoroughly (chip start, firmware hand-over and serving, thermal table, locks).
 3. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).

@@ -54,7 +54,7 @@ Each line in the middle column is proven on the reference phone with a test, a d
 | **Network** | Wi-Fi: scan, join with a password, reconnect | Mobile data, Bluetooth |
 | **Phone** | Battery, dimming, sleep and wake, clean power-off | Calls, SMS, sound, camera |
 | **Updates** | Signed system images, install with backup and read-back | Updates on the phone itself |
-| **Drivers** | The maker's drivers started by Lumen; 3 of the maker's helper programs replaced by Lumen's own code; firmware partitions locked against writing | The remaining 4 helper programs |
+| **Drivers** | The maker's drivers started by Lumen; 4 of the maker's helper programs replaced by Lumen's own code; firmware partitions locked against writing | The remaining 3 helper programs |
 | **Developer tools** | `lum`: run, push, pull, screenshot, tap and flash over USB, also as tools for AI agents | |
 
 ## Measured
@@ -94,8 +94,8 @@ About 71,000 lines of Rust in 67 small crates. Numbers come from [docs/BENCH.md]
   different makers.
 - **As few of the maker's programs as possible.** Some drivers come with a small closed program that feeds
   them a table or a firmware file. Where open kernel source shows what such a program does, Lumen does the job
-  itself in a few lines and the program is no longer started. On the reference phone that is three so far:
-  the heat-limit table, the Wi-Fi and Bluetooth chip's start, and that chip's firmware. Each keeps the maker's
+  itself in a few lines and the program is no longer started. On the reference phone that is four so far:
+  the heat-limit table, the Wi-Fi and Bluetooth chip's start, that chip's firmware, and the Wi-Fi calibration. Each keeps the maker's
   program as a fallback. [docs/DRIVERS.md](docs/DRIVERS.md) lists every one that still runs and why.
 - **Nothing of Android runs.** No Android services, no Java, no Android shell. Lumen only *reads* the files a
   maker wrote for Android (start-up scripts, partition tables, service lists), in one small and heavily tested
