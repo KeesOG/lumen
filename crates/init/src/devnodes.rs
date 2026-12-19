@@ -27,6 +27,11 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
     if !node_name(&name) {
         return Err(io::Error::other(format!("bad device name {name:?}")));
     }
+    // Try mode (D108): the storage's raw-command devices that ask for no capability (`bsg`: UFS and SCSI
+    // transport commands) get no node at all, so nothing can open them.
+    if crate::try_mode() && get("SUBSYSTEM").as_deref() == Some("bsg") {
+        return Ok((false, false));
+    }
     let (Ok(ma), Ok(mi)) = (ma.parse(), mi.parse()) else { return Ok((false, false)) };
     let perm = get("DEVMODE").and_then(|m| u32::from_str_radix(&m, 8).ok()).unwrap_or(0o600);
     let path = format!("/dev/{name}");

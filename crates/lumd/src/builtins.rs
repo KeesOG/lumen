@@ -22,8 +22,45 @@ pub fn run(argv: &[&str]) -> Option<io::Result<String>> {
             .map(|p| p.parse().map_err(|_| io::Error::other(format!("bad pid {p}"))))
             .try_for_each(|p: io::Result<i32>| lsys::signal(p?, lsys::SIGTERM))
             .map(|()| String::new()),
+        "fingerprint" if !a.is_empty() => a.iter().map(|p| fingerprint(p)).collect(),
         _ => return None,
     })
+}
+
+/// One line for a file or block device: its size and a fingerprint of every byte (the SHA-256 of the SHA-256s
+/// of its 16 MiB pieces, read on four threads). For proving that a partition is byte for byte what it was.
+fn fingerprint(path: &str) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    use std::os::unix::fs::FileExt;
+    const PIECE: u64 = 16 << 20;
+    const THREADS: u64 = 4;
+    let size = fs::File::open(path)?.seek(SeekFrom::End(0))?;
+    let pieces = size.div_ceil(PIECE);
+    let hash = |from: u64, to: u64| -> io::Result<Vec<u8>> {
+        let f = fs::File::open(path)?;
+        let mut buf = vec![0u8; PIECE as usize];
+        let mut out = Vec::new();
+        for i in from..to {
+            let len = PIECE.min(size.saturating_sub(i.saturating_mul(PIECE))) as usize;
+            let piece = buf.get_mut(..len).ok_or_else(|| io::Error::other("piece"))?;
+            f.read_exact_at(piece, i.saturating_mul(PIECE))?;
+            out.extend_from_slice(&crypto::sha256(piece));
+        }
+        Ok(out)
+    };
+    let per = pieces.div_ceil(THREADS).max(1);
+    let parts: Vec<io::Result<Vec<u8>>> = std::thread::scope(|s| {
+        let hash = &hash;
+        let running: Vec<_> =
+            (0..THREADS).map(|t| s.spawn(move || hash((t * per).min(pieces), ((t + 1) * per).min(pieces)))).collect();
+        running.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(io::Error::other("hash thread")))).collect()
+    });
+    let mut all = Vec::new();
+    for p in parts {
+        all.extend_from_slice(&p?);
+    }
+    let sum: String = crypto::sha256(&all).iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{sum} {size:>12} {path}\n"))
 }
 
 fn ls(path: &str) -> io::Result<String> {

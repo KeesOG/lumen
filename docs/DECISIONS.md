@@ -735,3 +735,18 @@ reaches into that room; on a phone coming from another system this is the first 
 before a PIN is chosen, so the installer must say that installing erases the phone's data. Not chosen: `cache`
 or the other slot's `system` (two ways to prove, and it destroys the maker's fallback system on two-slot
 phones); everything in the boot image there (phones with a small boot partition could not be supported).
+
+**D108 · 2026-12-19 · A try that can be written: only the start-up partition, everything else read-only (adds to
+D102).** Most bootloaders start nothing from memory, so "try before you install" did not exist there: the first
+start of Lumen was the install. Now: (1) `lumen-install try --write` writes Lumen's signed start-up to the
+start-up partition (`boot`, or `init_boot`) with the try settings in front, and nothing else. (2) That start
+runs in try mode (D102): every storage device read-only in the kernel, the data partition never opened; on
+top, no program can hold CAP_SYS_RAWIO and the storage's raw-command nodes (`bsg`) are not made; Lumen's
+programs are received into memory and proven against the signed root as always; the try ends at its time limit.
+(3) It is allowed on a model Lumen was never tested on, with a plain warning: this is how a model gets tested.
+(4) `restore` writes the phone's own start-up image back (the file given to the installer, kept beside it; on
+two-slot phones to the slot it was kept for, which is made the starting one). `install` after a try is the step
+that erases data; on an untested model it needs `--untested-model`. Attacker stopped: none new; it removes the
+reason to install blind. Honest limits: the bootloader itself may write its own log partition while in fastboot
+mode (seen on the reference phone); raw commands by the maker's kernel drivers are not covered; two-slot phones
+are unproven. Not chosen: a try from the `recovery` partition (not every phone has one; kept as a later extra).

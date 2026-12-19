@@ -201,6 +201,11 @@ impl<L: Link> Client<L> {
         self.command("boot")
     }
 
+    /// Makes `slot` (`a` or `b`) the one the bootloader starts, on a phone with two.
+    pub fn set_active(&mut self, slot: &str) -> Result<Reply> {
+        self.command(&format!("set_active:{slot}"))
+    }
+
     /// Restarts the phone into its normal system.
     pub fn reboot(&mut self) -> Result<Reply> {
         self.command("reboot")

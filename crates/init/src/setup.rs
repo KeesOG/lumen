@@ -61,15 +61,23 @@ impl Painter {
     /// The set-up screen (D105): what Lumen is doing, step by step, and what the person has to do (nothing but
     /// keep the cable in). `why`: the reason shown with [`Shown::Failed`].
     pub fn draw_setup(&mut self, buf: &mut [u8], shown: Shown, why: &str) {
+        self.draw_setup_as(buf, shown, why, crate::try_mode())
+    }
+
+    /// `trial`: this start is a try (D108): the programs go to memory and nothing on the phone changes.
+    pub fn draw_setup_as(&mut self, buf: &mut [u8], shown: Shown, why: &str, trial: bool) {
         self.clear(buf);
         let lay = self.layout();
         let (u, cx, top, w) = (lay.u, lay.w * 0.5, lay.pad_top, lay.w);
         let white = [1.0, 1.0, 1.0];
         let soft = [0.75, 0.80, 0.92];
         let warm = [1.0, 0.78, 0.55];
-        self.text(buf, "Setting up Lumen", 28.0 * u, cx, top - 160.0 * u, white, 1.0);
+        let title = if trial { "Trying Lumen" } else { "Setting up Lumen" };
+        self.text(buf, title, 28.0 * u, cx, top - 160.0 * u, white, 1.0);
         let sub = match shown {
+            Shown::Failed if trial => ["Lumen cannot be tried", "on this phone as it is."],
             Shown::Failed => ["Lumen cannot be set up", "on this phone as it is."],
+            _ if trial => ["Nothing on this phone is changed.", "Keep the cable to your computer connected."],
             _ => ["This is done once.", "Keep the cable to your computer connected."],
         };
         for (i, line) in sub.iter().enumerate() {
@@ -166,10 +174,6 @@ pub fn until_programs(splash: &mut Option<splash::Splash>) {
     if storage::programs_mounted() {
         return;
     }
-    if crate::try_mode() {
-        // Nothing on the phone's storage may change in a try (D102).
-        return log("set-up: try mode writes nothing: Lumen's programs are not on this phone, the system cannot start");
-    }
     // The screen is set-up's from here, where the start-up light had it.
     let mut screen = splash.take().and_then(|s| {
         s.stop();
@@ -248,7 +252,11 @@ pub fn until_programs(splash: &mut Option<splash::Splash>) {
         }
         if storage::programs_mounted() {
             show(Shown::Starting, "");
-            log("set-up: done: Lumen's programs are on this phone and open through dm-verity");
+            log(if crate::try_mode() {
+                "set-up: done: Lumen's programs are in memory (try mode) and open through dm-verity"
+            } else {
+                "set-up: done: Lumen's programs are on this phone and open through dm-verity"
+            });
             break;
         }
         log("set-up: what was written is not the named image: waiting again");
@@ -306,6 +314,14 @@ mod tests {
                 let mut mem = display::Memory::new(w, h);
                 let mut paint = Painter::new(mem.mode()).unwrap();
                 paint.draw_setup(mem.back(), shown, why);
+                // A try says so, in every state.
+                let mut trial = display::Memory::new(w, h);
+                paint.draw_setup_as(trial.back(), shown, why, true);
+                assert!(trial.pixels() != mem.pixels());
+                if let (Ok(dir), "waiting") = (std::env::var("LUMEN_SHOT_DIR"), name) {
+                    let png = pngw::encode(w, h, trial.pixels());
+                    std::fs::write(format!("{dir}/trial-{name}-{w}x{h}.png"), png).unwrap();
+                }
                 if let Ok(dir) = std::env::var("LUMEN_SHOT_DIR") {
                     std::fs::write(format!("{dir}/setup-{name}-{w}x{h}.png"), pngw::encode(w, h, mem.pixels()))
                         .unwrap();

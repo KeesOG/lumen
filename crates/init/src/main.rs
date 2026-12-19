@@ -85,6 +85,11 @@ fn main() {
     // then the phone restarts (release builds abort when this hook returns; the restart comes before that).
     std::panic::set_hook(Box::new(|info| {
         log(&format!("PANIC: {info}; restarting"));
+        // A dev image lets PID 1 end here: the kernel's own panic follows, and its crash record (pstore) keeps
+        // the kernel log with the line above across the restart. A clean restart would keep nothing.
+        if cfg!(feature = "dev") {
+            return;
+        }
         let e = lsys::reboot("");
         log(&format!("reboot: {e}"));
     }));
@@ -107,6 +112,9 @@ fn main() {
     step("/dev/kmsg", lsys::make_node("/dev/kmsg", lsys::S_IFCHR, 0o600, 1, 11));
     *KMSG.lock().unwrap_or_else(|p| p.into_inner()) = OpenOptions::new().write(true).open("/dev/kmsg").ok();
     log(&format!("Lumen {} starting", env!("CARGO_PKG_VERSION")));
+    // The standard library's random numbers (every HashMap takes one) come from this node on kernels older than
+    // 5.6 while the kernel's pool is still filling, and it panics without it: there before any other code runs.
+    step("/dev/urandom", lsys::make_node("/dev/urandom", lsys::S_IFCHR, 0o666, 1, 9));
     step("printk_devkmsg=on", devkmsg);
     // S16: the kernel's hardening switches, before any other program runs.
     let (line, refused) = harden::apply(std::path::Path::new("/proc/sys"), cfg!(feature = "dev"));
@@ -138,6 +146,14 @@ fn main() {
     let conf = config();
     if try_mode() {
         log(&format!("try mode: {}", devnodes::locked_report()));
+        // The read-only flag stops writes and mounts. Raw commands to the storage chip (its protected area
+        // included) are a different door, and the kernel opens it only to CAP_SYS_RAWIO: no program started from
+        // here on can ever hold it (D108). Before the first thread, so every thread and child inherits it.
+        const CAP_SYS_RAWIO: u64 = 17;
+        match lsys::drop_bounding(!(1 << CAP_SYS_RAWIO)) {
+            Ok(()) => log("try mode: raw storage commands closed to every program (no CAP_SYS_RAWIO)"),
+            Err(e) => log(&format!("try mode: RAW STORAGE COMMANDS NOT CLOSED: {e}")),
+        }
     } else if let Some(p) = conf.get("bcb") {
         clear_bcb(p);
     }
@@ -636,10 +652,15 @@ pub const INSTALL_CONF: &str = "/lumen/install.conf";
 /// The longest a try may run when the installer's number is missing or not a number.
 const TRY_LIMIT: u64 = 300;
 
+/// Whether the installer's file turns try mode on (the last `try` line counts, as in [`settings`]).
+fn asks_try(installer: &str) -> bool {
+    conf_lines(installer).filter(|(k, _)| k == "try").last().is_some_and(|(_, v)| v == "1")
+}
+
 fn settings(image: &str, installer: &str) -> HashMap<String, String> {
     let mut conf: HashMap<String, String> = conf_lines(image).collect();
     let extra: HashMap<String, String> = conf_lines(installer).collect();
-    if extra.get("try").map(String::as_str) == Some("1") {
+    if asks_try(installer) {
         // A try always ends by itself: the shorter of the image's and the installer's limit.
         let secs = |v: Option<&String>| v.and_then(|s| s.parse::<u64>().ok()).filter(|s| *s > 0);
         let limit = [secs(extra.get("limit")), secs(conf.get("limit"))].into_iter().flatten().min();
@@ -657,7 +678,7 @@ fn settings(image: &str, installer: &str) -> HashMap<String, String> {
 /// restarts the phone into the system it had.
 pub fn try_mode() -> bool {
     static TRY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TRY.get_or_init(|| config().contains_key("try"))
+    *TRY.get_or_init(|| asks_try(&fs::read_to_string(INSTALL_CONF).unwrap_or_default()))
 }
 
 /// The bootloader control block (Android's `misc`; whatever the vendor fstab mounts at /misc) holds
@@ -704,5 +725,11 @@ mod settings_tests {
         assert_eq!(settings("limit=60\n", "try=1\nlimit=900\n").get("limit").map(String::as_str), Some("60"));
         // Without `try=1` the file changes nothing.
         assert_eq!(settings(image, "limit=5\ntry=yes\n").get("limit"), None);
+        // The early answer (read before /dev exists, without a map) says the same as the full settings.
+        for file in
+            ["", "try=1\n", "try=yes\n", "limit=5\n", "# try=1\n", "try=0\ntry=1\n", "try=1\ntry=0\n", " try = 1 \n"]
+        {
+            assert_eq!(super::asks_try(file), settings(image, file).contains_key("try"), "{file:?}");
+        }
     }
 }

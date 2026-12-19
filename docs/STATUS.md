@@ -2,14 +2,14 @@
 
 **Updated:** 2026-12-19 · **Milestone:** M4 phone basics (M3 apps core done)
 ## Done
-- Design: DECISIONS.md D1–D107 (D68: always the best way; D78: Android names only in the vendor edge). Workspace, `xtask`, profile `s25clone`.
+- Design: DECISIONS.md D1–D108 (D68: always the best way; D78: Android names only in the vendor edge). Workspace, `xtask`, profile `s25clone`.
 - **Lumen boots natively** from the `recovery` partition: own PID 1 `lumen-init` (up 34 ms after the kernel,
   /dev from sysfs, BCB clear, splash on fbdev), own bridge `lumd` over USB FunctionFS; `lum` on the PC: info,
   run, push/pull, logs, shot, flash, reboot, `lum mcp`. Input (D27) `lum tap/swipe/key/input`. tasks/M2.md.
 - **G1.2 B (installed boot)**: own binder + `hwsm`, vendor HALs on demand from the vendor's scripts (their
   user/groups/caps) in 80–106 ms, node owners from ueventd rules. B4: zero-copy scan-out, 59.6 fps (BENCH.md).
 ## How to test natively
-**Lumen is installed on `boot`** (2026-12-19, written by `lumen-install install`: split image, programs on `lumen` in `super`, fixes up to F63, key wrap `pinkey` v2: older boot backups cannot open /data; boot PIN screen asks only the PIN, test PIN **1234**, `lum pin` types it; the shell starts by itself as uid 8005 with the lock screen on every wake (pad keys at y 954/1087/1220/1353, x 196/360/524) and Settings (Change PIN, developer mode: off every boot, on in Settings with the PIN); boot logo on `logo` (D73); D39–D41 own uids + seccomp, dm-verity, signed; previous boot: see `ls -t .private/backup/boot-lum-*`; signing key .private/keys/image.key).
+**Lumen is installed on `boot`** (2026-12-19, written by `lumen-install install`: split image, programs on `lumen` in `super`, fixes up to F65; `lumen-install try --write` (D108: a try that writes only `boot`, 35 of 37 partitions proven unchanged, the other two explained in AUDIT F64), key wrap `pinkey` v2: older boot backups cannot open /data; boot PIN screen asks only the PIN, test PIN **1234**, `lum pin` types it; the shell starts by itself as uid 8005 with the lock screen on every wake (pad keys at y 954/1087/1220/1353, x 196/360/524) and Settings (Change PIN, developer mode: off every boot, on in Settings with the PIN); boot logo on `logo` (D73); D39–D41 own uids + seccomp, dm-verity, signed; previous boot: see `ls -t .private/backup/boot-lum-*`; signing key .private/keys/image.key).
 Test a change: `cargo xtask image && cargo xtask flash-recovery --boot` (recovery = test slot), then
 `lum info`; reboot back yourself when done (600 s timer is only a net). Promote: `cargo xtask install`. Way back:
 Vol Up + Power → fastboot. Pushed shell: image `--conf shell=`, `lum detach /tmp/shell.log /tmp/lumen/shell`.

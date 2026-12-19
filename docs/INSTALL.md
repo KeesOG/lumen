@@ -114,6 +114,22 @@ What is proven and what is not:
   helpers in try mode as always, with their data partitions read-only.
 - No release exists yet, so no project key is built in: `try` takes the key of your own build.
 
+**A try on a phone whose bootloader starts nothing from memory (D108):** `try --write` writes Lumen to the
+start-up partition only and runs it in try mode; your system and data stay as they are, nothing you do in Lumen
+is kept, and it is allowed on models Lumen was never tested on (it says so first).
+
+```
+cargo run -p installer -- try --write --boot <the phone's boot.img> \
+    --ramdisk .private/boot/lumen-ramdisk.cpio --key .private/keys/image.pub \
+    --vbmeta <vbmeta.img> --programs .private/boot/lumen-system.img
+cargo run -p installer -- restore       # back to the phone's own system, or `install` to keep Lumen
+```
+
+Proven on the reference phone: of its 37 partitions, 35 had the same fingerprint before and during the try;
+`boot` was written on purpose, and `expdb` is the maker's bootloader's own log, which it writes while in fastboot
+mode whatever is installed. `restore` writes back the boot image **you gave with `--boot`**: give the one that
+is on the phone. Not proven: two-slot phones, `init_boot`, any untested model.
+
 The whole install is one command (the phone in fastboot mode):
 
 ```

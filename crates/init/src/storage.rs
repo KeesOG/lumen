@@ -284,6 +284,14 @@ pub const SETUP_NODE: &str = "/dev/block/mapper/lumen-setup";
 /// partition of that name, if the phone has one. Returns the node and what was done, for the log.
 pub fn setup_node(bytes: u64) -> io::Result<(String, Vec<String>)> {
     use std::io::Write;
+    if crate::try_mode() {
+        // D108: a try changes nothing on the phone. The programs are kept in memory for this start.
+        memory_node(bytes)?;
+        return Ok((
+            SETUP_NODE.to_string(),
+            vec![format!("try mode: {} KiB of memory for Lumen's programs", bytes >> 10)],
+        ));
+    }
     let boot = props::Boot::read();
     let super_path =
         super_node(&boot).ok_or_else(|| other("the bootloader's super partition name is not a name".into()))?;
@@ -345,6 +353,56 @@ pub fn setup_node(bytes: u64) -> io::Result<(String, Vec<String>)> {
     Ok((SETUP_NODE.to_string(), lines))
 }
 
+/// The node of the block device in memory that holds Lumen's programs in try mode (D108).
+const MEMORY_NODE: &str = "/dev/block/lumen-programs";
+const MEMORY_FILE: &str = "/dev/lumen-programs.img";
+
+/// A block device of `bytes` in memory (a file in /dev's tmpfs behind a loop device), with a node for set-up
+/// to write through ([`SETUP_NODE`]) and one that stays ([`MEMORY_NODE`]). Made once per start.
+fn memory_node(bytes: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    const LOOP_CTL_GET_FREE: u64 = 0x4C82;
+    const LOOP_SET_FD: u64 = 0x4C00;
+    fs::create_dir_all("/dev/block/mapper")?;
+    let dev = match fs::metadata(MEMORY_NODE) {
+        Ok(m) => {
+            use std::os::unix::fs::MetadataExt;
+            let rdev = m.rdev();
+            // The kernel's dev_t: 12 bits of major above 20 bits of minor (low 8 minor bits first).
+            (((rdev >> 8) & 0xfff) as u32, ((rdev & 0xff) | ((rdev >> 12) & 0xfff00)) as u32)
+        }
+        Err(_) => {
+            let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(MEMORY_FILE)?;
+            file.set_len(bytes.div_ceil(4096) * 4096)?;
+            // The loop driver's control device is misc 10:237 in every kernel that has the driver.
+            let control = "/dev/lumen-loop-control";
+            let _ = fs::remove_file(control);
+            lsys::make_node(control, lsys::S_IFCHR, 0o600, 10, 237)?;
+            let ctl = File::open(control).map_err(|e| {
+                other(format!("this kernel has no loop devices ({e}): a try cannot hold Lumen's programs"))
+            })?;
+            // SAFETY: LOOP_CTL_GET_FREE takes no argument and returns a free loop device's number.
+            let n = unsafe { lsys::ioctl_ptr::<u8>(ctl.as_raw_fd(), LOOP_CTL_GET_FREE, std::ptr::null_mut()) }?;
+            let _ = fs::remove_file(control);
+            // Its device numbers from the kernel (the minor depends on a boot parameter).
+            let numbers = fs::read_to_string(format!("/sys/block/loop{n}/dev"))?;
+            let dev = numbers
+                .trim()
+                .split_once(':')
+                .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
+                .ok_or_else(|| other(format!("loop{n}: device numbers {numbers:?}")))?;
+            let _ = fs::remove_file(MEMORY_NODE);
+            lsys::make_node(MEMORY_NODE, lsys::S_IFBLK, 0o600, dev.0, dev.1)?;
+            let lo = fs::OpenOptions::new().read(true).write(true).open(MEMORY_NODE)?;
+            // SAFETY: LOOP_SET_FD takes a file descriptor as its argument (an integer, passed as the pointer value).
+            unsafe { lsys::ioctl_ptr::<u8>(lo.as_raw_fd(), LOOP_SET_FD, file.as_raw_fd() as usize as *mut u8) }?;
+            dev
+        }
+    };
+    let _ = fs::remove_file(SETUP_NODE);
+    lsys::make_node(SETUP_NODE, lsys::S_IFBLK, 0o600, dev.0, dev.1)
+}
+
 /// Set-up is over: the writable mapping goes (the partition is opened read-only, through dm-verity).
 pub fn setup_done() {
     let _ = fs::remove_file(SETUP_NODE);
@@ -380,6 +438,14 @@ fn mount_some(only: Option<&str>) -> io::Result<Vec<String>> {
     fs::create_dir_all("/dev/block/mapper")?;
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let pins = Pins::new(&read("/lumen/verity"), &read(crate::INSTALL_CONF));
+    // D108: in a try Lumen's programs are in memory, opened as everywhere: through dm-verity, signed root.
+    if only == Some(PROGRAMS) && crate::try_mode() && Path::new(MEMORY_NODE).exists() {
+        let r = dm::device_of(MEMORY_NODE)
+            .and_then(|dev| mount_at(&control, PROGRAMS, PROGRAMS, MEMORY_NODE.to_string(), dev, &pins))
+            .map(|l| format!("{PROGRAMS} (in memory: try mode) {l}"));
+        lines.push(r.unwrap_or_else(|e| format!("{PROGRAMS}: {e}")));
+        return Ok(lines);
+    }
     if !Path::new(super_path).exists() {
         lines.push("no super partition: the plain partitions by name".into());
         for name in PLAIN.into_iter().filter(|n| only.is_none_or(|o| o == *n)) {

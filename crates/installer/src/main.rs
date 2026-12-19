@@ -20,6 +20,12 @@ lumen-install: Lumen on a phone, through the phone's own bootloader
               --vendor-boot FILE  the phone's vendor_boot image, when it has one
               --limit SECONDS     how long Lumen runs before the phone restarts into its own system
                                   (default 300, at least 30, at most 3600)
+              --write             for a phone whose bootloader starts nothing from memory, and for any phone
+                                  Lumen was never tested on: the try is written to the start-up partition
+                                  (the phone's own image is kept first). Lumen runs with all of the phone's
+                                  storage read-only; the phone's system and data stay as they are. Then
+                                  `restore` puts the phone back, or `install` keeps Lumen.
+                                  Also takes --programs FILE and --keep DIR, as `install` does.
   install   write Lumen to the phone's start-up partition (`init_boot` where the phone has one, else `boot`),
             only on models Lumen is proven on. The phone's own image is kept on this computer first, as the
             way back. Installing erases the phone's data: Lumen cannot read another system's data and makes
@@ -31,6 +37,7 @@ lumen-install: Lumen on a phone, through the phone's own bootloader
               --programs FILE     Lumen's programs image, sent once the phone waits for it (as `programs`)
               --keep DIR          where the phone's own image is kept (default: your data folder)
               --erase-my-data     do not ask before writing
+              --untested-model    install on a model Lumen is not marked proven on, after a try that worked
   restore   write the phone's own image back, from where `install` kept it
               --image FILE        another copy of the phone's own image
               --keep DIR          where `install` kept it
@@ -141,12 +148,14 @@ fn verdict(f: &Facts) -> (bool, String) {
         return no("this is the recovery's fastboot. Restart the phone into its bootloader and ask again.");
     }
     match known::find(&f.product) {
-        None => no("not yet. Lumen has no record of this model, so nothing is written to it. You can help \
-                    without risk: add its firmware to the firmware check (docs/INSTALL.md)."),
+        None => no("not yet. Lumen has no record of this model. You can help without risk: add its firmware to \
+                    the firmware check (docs/INSTALL.md). `try --write` tries Lumen on it: only the start-up \
+                    partition is written, and the phone's system and data stay as they are."),
         Some(m) if m.support != known::Support::Proven => no(&format!(
             "not yet. Lumen has not been tested on a {} ({}): its firmware passes Lumen's firmware check, but no \
-             phone of this model has run Lumen, so nothing is written to it. `try` starts Lumen once without \
-             writing anything, where the bootloader allows it.",
+             phone of this model has run Lumen. `try` starts Lumen once without writing anything, where the \
+             bootloader allows it; `try --write` writes only the start-up partition, keeps the phone's own \
+             image first, and leaves the phone's system and data as they are.",
             m.name, m.id
         )),
         Some(m) => match target(f) {
@@ -485,6 +494,10 @@ struct Install {
     keep: Option<String>,
     image: Option<String>,
     erase: bool,
+    /// `try --write`: a try written to the start-up partition, ending after this many seconds (D108).
+    trial: Option<u64>,
+    /// `install` on a model no phone of which is marked proven: the person tried it and says so.
+    untested: bool,
 }
 
 fn install_args(args: &[String], restore: bool) -> Result<Install, String> {
@@ -502,8 +515,22 @@ fn install_args(args: &[String], restore: bool) -> Result<Install, String> {
             ("--vbmeta", false) => i.vbmeta.push(value()?),
             ("--programs", false) => i.programs = Some(value()?),
             ("--erase-my-data", false) => i.erase = true,
+            ("--untested-model", false) => i.untested = true,
+            ("--write", false) => i.trial = i.trial.or(Some(TRIAL_SECS)),
+            ("--yes", false) if i.trial.is_some() || args.iter().any(|a| a == "--write") => i.erase = true,
+            ("--limit", false) => {
+                let v = value()?;
+                i.trial = Some(v.parse().ok().filter(|s| LIMITS.contains(s)).ok_or(format!(
+                    "--limit {v}: a number of seconds from {} to {} (a try always ends by itself)",
+                    LIMITS.start(),
+                    LIMITS.end()
+                ))?);
+            }
             (other, _) => return Err(format!("unknown option {other:?} (see `lumen-install help`)")),
         }
+    }
+    if i.trial.is_some() && !args.iter().any(|a| a == "--write") {
+        return Err("--limit belongs to a try (`try`, or `try --write`)".into());
     }
     if !restore {
         for (name, v) in [("--boot", &i.boot), ("--ramdisk", &i.ramdisk), ("--key", &i.key)] {
@@ -529,6 +556,9 @@ fn pin_lines(files: &[String]) -> Result<Vec<String>, String> {
 /// How long `install` waits for the phone to come up in set-up mode before it leaves the programs to
 /// `lumen-install programs`.
 const SETUP_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long a try written to the start-up partition runs before the phone restarts (into the try again: it
+/// then waits for its programs once more), unless `--limit` says otherwise.
+const TRIAL_SECS: u64 = 1800;
 
 fn install(args: &[String]) -> Result<(), String> {
     let i = install_args(args, false)?;
@@ -546,19 +576,40 @@ fn install(args: &[String]) -> Result<(), String> {
     let f = read_facts(&mut phone);
     // The answer first, before anything else is said or done.
     let (can, why) = verdict(&f);
-    if !can {
-        return Err(format!("{why}\nNothing was sent to the phone."));
-    }
-    println!("{why}\n");
     writable(&f)?;
-    let model = known::find(&f.product)
-        .filter(|m| m.support == known::Support::Proven)
-        .ok_or("this model is not marked proven. Nothing was sent.")?;
     let (partition, room) = target(&f)?;
+    let model = known::find(&f.product);
+    match (can, i.trial.is_some(), i.untested) {
+        (true, true, _) => println!("Lumen is proven on this model ({:?}).\n", f.product),
+        (true, false, _) => println!("{why}\n"),
+        // A try is what an untested phone is for: it can be undone exactly (D108).
+        (false, true, _) => println!(
+            "Lumen has not run on this model ({:?}) before: this try is how to find out. Only `{partition}` is \
+             written; if Lumen does not start, put the phone in fastboot mode again (its key combination) and \
+             run `lumen-install restore`.\n",
+            f.product
+        ),
+        (false, false, true) => println!(
+            "Lumen is not marked proven on this model ({:?}); you say it ran in a try on this phone.\n",
+            f.product
+        ),
+        (false, false, false) => {
+            return Err(format!(
+                "{why}\nTo find out on this phone: `lumen-install try --write` (it can be undone). To install \
+                 after a try that worked: add --untested-model. Nothing was sent to the phone."
+            ));
+        }
+    }
+    let skips_ramdisk = model.as_ref().is_some_and(|m| m.skips_ramdisk);
+    let (name, id) = model.map_or((f.product.clone(), "no record".to_string()), |m| (m.name, m.id));
     let room = usize::try_from(room).map_err(|_| "partition size".to_string())?;
-    let stock =
-        bootimg::phone::Stock { image: &boot, vendor_ramdisk, room: Some(room), skips_ramdisk: model.skips_ramdisk };
-    let archive = if pins.is_empty() { ramdisk } else { bootimg::phone::phone_archive(&ramdisk, &pins) };
+    let stock = bootimg::phone::Stock { image: &boot, vendor_ramdisk, room: Some(room), skips_ramdisk };
+    let archive = match i.trial {
+        // The try settings sit in front of the signed archive: cut short, there is no program to start.
+        Some(secs) => bootimg::phone::try_archive(&ramdisk, secs),
+        None if pins.is_empty() => ramdisk,
+        None => bootimg::phone::phone_archive(&ramdisk, &pins),
+    };
     let built = bootimg::phone::image(&stock, &archive).map_err(|e| format!("{}: {e}", i.boot))?;
     // The way back first: the phone's own image, kept before anything is written. An earlier copy is the
     // original and stays.
@@ -579,11 +630,9 @@ fn install(args: &[String]) -> Result<(), String> {
         "Phone: {} ({}). Lumen's ramdisk is signed by key {} (ml-dsa-87 + ed25519).\n\
          Image: {} KiB for `{partition}` ({} KiB), from {} (header v{}), ramdisk as {:?}; {} dm-verity values \
          of the maker's partitions.\n\
-         The phone's own image is kept in {} (`lumen-install restore` writes it back).\n\n\
-         Installing erases this phone's data: Lumen cannot read another system's data and makes the data \
-         partition new when you choose a PIN. (Data of an earlier Lumen on this phone stays.)",
-        model.name,
-        model.id,
+         The phone's own image is kept in {} (`lumen-install restore` writes it back).\n",
+        name,
+        id,
         key.id(),
         built.bytes.len() / 1024,
         room / 1024,
@@ -593,11 +642,31 @@ fn install(args: &[String]) -> Result<(), String> {
         pins.len(),
         kept.display()
     );
+    let word = match i.trial {
+        Some(secs) => {
+            println!(
+                "This is a try: only `{partition}` is written. Lumen then runs with every part of the phone's \
+                 storage held read-only: the system that is on the phone and its data stay exactly as they \
+                 are, and nothing you do in Lumen is kept. It restarts after {secs} s. While it is written, \
+                 the phone starts Lumen, not its own system.\n\
+                 Afterwards: `lumen-install restore` puts the phone back as it was; `lumen-install install` \
+                 keeps Lumen (that erases the phone's data)."
+            );
+            "try"
+        }
+        None => {
+            println!(
+                "Installing erases this phone's data: Lumen cannot read another system's data and makes the \
+                 data partition new when you choose a PIN. (Data of an earlier Lumen on this phone stays.)"
+            );
+            "erase"
+        }
+    };
     if !i.erase {
-        println!("Type `erase` and Enter to write, anything else to stop:");
+        println!("Type `{word}` and Enter to write, anything else to stop:");
         let mut line = String::new();
         io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-        if line.trim() != "erase" {
+        if line.trim() != word {
             return Err("stopped. Nothing was written to the phone.".into());
         }
     }
@@ -606,7 +675,8 @@ fn install(args: &[String]) -> Result<(), String> {
     let _ = phone.reboot();
     let Some(programs) = &i.programs else {
         println!(
-            "If Lumen's start-up light stays on, it waits for its programs: `lumen-install programs --image FILE`."
+            "If the phone shows \"Setting up Lumen\" or \"Trying Lumen\", it waits for its programs: \
+             `lumen-install programs --image FILE`."
         );
         return Ok(());
     };
@@ -619,7 +689,7 @@ fn install(args: &[String]) -> Result<(), String> {
                 println!(
                     "Lumen is written. The phone did not ask for its programs in that time ({e}).\n\
                      - Lumen's welcome or PIN screen shows: it has them already, nothing more to do.\n\
-                     - Its start-up light stays on: `lumen-install programs --image {programs}`"
+                     - It shows \"Setting up Lumen\" or \"Trying Lumen\": `lumen-install programs --image {programs}`"
                 );
                 return Ok(());
             }
@@ -636,15 +706,40 @@ fn install(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The partition whose kept image `restore` writes back: the one of the slot now booted if it was kept, else
+/// the same partition of the other slot (`names`: the files in the folder of kept images).
+fn kept_partition(names: &[String], now: &str) -> Option<String> {
+    let has = |p: &str| names.iter().any(|n| n.strip_suffix(".img") == Some(p));
+    if has(now) {
+        return Some(now.to_string());
+    }
+    let (base, slot) = now.rsplit_once('_')?;
+    let other = format!("{base}_{}", if slot == "a" { "b" } else { "a" });
+    (matches!(slot, "a" | "b") && has(&other)).then_some(other)
+}
+
 fn restore(args: &[String]) -> Result<(), String> {
     let i = install_args(args, true)?;
     let mut phone = connect()?;
     let f = read_facts(&mut phone);
     writable(&f)?;
-    let (partition, room) = target(&f)?;
+    let (mut partition, mut room) = target(&f)?;
+    let dir = keep_dir(i.keep.as_deref(), &f);
     let from = match &i.image {
         Some(p) => std::path::PathBuf::from(p),
-        None => keep_dir(i.keep.as_deref(), &f).join(format!("{partition}.img")),
+        None => {
+            // The partition the image was taken from, by the name it was kept under: a phone with two slots
+            // may have changed slot by itself since (its bootloader does after starts nobody confirmed).
+            let names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+                .unwrap_or_default();
+            if let Some(kept) = kept_partition(&names, &partition).filter(|k| *k != partition) {
+                let var = format!("partition-size:{kept}");
+                room = phone.getvar(&var).ok().and_then(|v| fastboot::number(&v)).unwrap_or(room);
+                partition = kept;
+            }
+            dir.join(format!("{partition}.img"))
+        }
     };
     let image = std::fs::read(&from).map_err(|e| {
         format!("{}: {e}\nGive the phone's own image of `{partition}` with --image. Nothing was sent.", from.display())
@@ -664,9 +759,18 @@ fn restore(args: &[String]) -> Result<(), String> {
     }
     println!("Writing {} ({} KiB) back to `{partition}`…", from.display(), image.len() / 1024);
     write(&mut phone, &f, &partition, &image)?;
+    // On a phone with two slots: the slot the image belongs to is the one to start.
+    if let Some(slot) = partition.rsplit_once('_').map(|(_, s)| s).filter(|s| matches!(*s, "a" | "b")) {
+        match phone.set_active(slot) {
+            Ok(_) => println!("Slot {slot} is the one the phone starts."),
+            Err(e) => {
+                println!("The bootloader did not confirm starting slot {slot} ({e}): choose it in the bootloader.")
+            }
+        }
+    }
     println!(
-        "Written. The phone restarts into its own system. That system cannot read Lumen's data and will ask to \
-         erase the phone."
+        "Written. The phone restarts into its own system. After a try, everything is as it was. After an \
+         install, that system cannot read Lumen's data and will ask to erase the phone."
     );
     let _ = phone.reboot();
     Ok(())
@@ -674,7 +778,10 @@ fn restore(args: &[String]) -> Result<(), String> {
 
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        // Written to the start-up partition where the bootloader starts nothing from memory (D108).
+        Some("try") if args.iter().any(|a| a == "--write") => install(args.get(1..).unwrap_or_default()),
         Some("try") => try_it(args.get(1..).unwrap_or_default()),
+        Some("keep") => install(args.get(1..).unwrap_or_default()),
         Some("check") => {
             let mut phone = connect()?;
             // `getvar all`, and where a bootloader has none, the few values asked one by one.
@@ -945,5 +1052,36 @@ mod tests {
             let (can, why) = ask(&Facts { product, unlocked: Some(true), ..Default::default() });
             assert!(!can && why.contains("size"), "{why}");
         }
+    }
+
+    #[test]
+    fn restore_follows_the_slot_the_image_was_kept_from() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // One slot, or the slot still booted: that partition.
+        assert_eq!(kept_partition(&names(&["boot.img"]), "boot").as_deref(), Some("boot"));
+        assert_eq!(kept_partition(&names(&["init_boot_a.img", "x"]), "init_boot_a").as_deref(), Some("init_boot_a"));
+        // The bootloader moved to the other slot since: the image goes back where it came from.
+        assert_eq!(kept_partition(&names(&["boot_a.img"]), "boot_b").as_deref(), Some("boot_a"));
+        // Nothing kept, or another partition's image: none.
+        assert_eq!(kept_partition(&names(&[]), "boot"), None);
+        assert_eq!(kept_partition(&names(&["boot_a.img"]), "init_boot_b"), None);
+        assert_eq!(kept_partition(&names(&["boot_b.img"]), "boot"), None);
+    }
+
+    #[test]
+    fn a_written_try_always_has_a_time_limit_and_install_never_becomes_one() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let files = ["--boot", "b", "--ramdisk", "r", "--key", "k"];
+        let with = |more: &[&str]| install_args(&args(&[&files[..], more].concat()), false);
+        assert_eq!(with(&["--write"]).unwrap().trial, Some(TRIAL_SECS));
+        assert_eq!(with(&["--write", "--limit", "60"]).unwrap().trial, Some(60));
+        assert_eq!(with(&["--limit", "60", "--write"]).unwrap().trial, Some(60));
+        assert!(with(&["--write", "--limit", "0"]).is_err());
+        assert!(with(&["--write", "--limit", "999999"]).is_err());
+        // Plain install: no try, no --limit, and `--yes` does not stand in for the word `erase`.
+        assert_eq!(with(&[]).unwrap().trial, None);
+        assert!(with(&["--limit", "60"]).is_err());
+        assert!(with(&["--yes"]).is_err());
+        assert!(with(&["--write", "--yes"]).unwrap().erase);
     }
 }

@@ -12,6 +12,6 @@ screenshot); the details of each step are in its task file under `tasks/`. Today
 | M3 | Apps: sandbox, handles, the app protocol, own surfaces, signed `.lum` files, SDK for Rust and C | Core done; next: typing in apps, widgets, app life cycle (D89, D96) | tasks/A1.md to A5.md |
 | M4 | Phone basics: battery, sleep, power-off, lock screen, Settings, Wi-Fi; then notifications, sound, calls and SMS | In progress: the first six are done | tasks/B1.md, L1.md, L2.md, W1.md, S1.md |
 | M4.5 | Second security audit: fixes, firmware check over many phones, virtual phone, start-up on Google's generic kernel; start-up screens on newer kernels (KMS, F49); then the maker's security policy (D92), own boot key (D93), signed updater (D94) | In progress: fixes F24 to F50, firmware check (15 phones) and virtual phone done | AUDIT.md |
-| M5 | Many phones: one real phone per chip family, an installer for everyone | Started; installer (D102): all steps built, `install`/`restore`/`programs` proven on the reference phone only; open task: tasks/I8.md | INSTALL.md |
+| M5 | Many phones: one real phone per chip family, an installer for everyone | Started; installer (D102): all steps built, `install`/`restore`/`programs` proven on the reference phone only; a written try (D108, `try --write`) proven there too; open task: tasks/I8.md | INSTALL.md |
 | M6 | Developer launch: SDK guide, app template, app store, release images built in the open | Planned | |
 | M7 | For phone makers: mainline-kernel backend, brand packs, signed over-the-air updates | Planned | |
