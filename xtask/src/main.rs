@@ -14,6 +14,8 @@ cargo xtask <cmd>
   gen                   write the app protocol's Rust and C from schema/app.schema (D40, D49)
   sdk-c [file.c]        build a C app (default sdk/examples/counter.c) against sdk/include + liblumenc.a, static
   build <crate>         cross-build a binary for the device (release)
+  repro                 build the programs of a release from a copy of the source at another path and compare
+                        them byte for byte with the build here (S18: anyone can rebuild what is signed)
   run <crate> [-- args] build, push to the device dev dir, run as root, stream output
   shell <cmd...>        root shell one-liner on the device
   image [--limit S] [--base P]  native Lumen image: stock kernel/DTB of partition P (default: the profile's
@@ -57,6 +59,10 @@ fn main() -> ExitCode {
         Some("check") => check(),
         Some("gen") => generate(true),
         Some("sdk-c") => sdk_c(&device, args.get(1).map(String::as_str)).map(|p| println!("built {}", p.display())),
+        Some("repro") => repro(&device),
+        Some("build-release") => {
+            arg(&args, 1).and_then(|c| build_as(&device, &c, false).map(|p| println!("built {}", p.display())))
+        }
         Some("build") => arg(&args, 1).and_then(|c| build(&device, &c).map(|p| println!("built {}", p.display()))),
         Some("run") => arg(&args, 1).and_then(|c| run(&device, &c, rest_after_dashdash(&args))),
         Some("shell") if args.len() > 1 => shell(&args[1..].join(" ")),
@@ -250,6 +256,87 @@ const STATIC_CRATES: [&str; 13] = [
 /// Crates with a `dev` feature (D42): the bridge and what starts it.
 const DEV_CRATES: [&str; 3] = ["lumen-init", "lumd", "shell"];
 
+/// The builder's own paths that would otherwise be written into a program, and what stands in for them.
+fn build_paths() -> Vec<(String, &'static str)> {
+    let cargo_home = env::var("CARGO_HOME")
+        .ok()
+        .or_else(|| env::var("HOME").ok().map(|h| format!("{h}/.cargo")))
+        .unwrap_or_default();
+    let mut v = vec![(root().display().to_string(), "/lumen")];
+    if !cargo_home.is_empty() {
+        v.push((cargo_home, "/cargo"));
+    }
+    // A path with a space cannot be passed in the flags as they are split: such a builder gets no remap, and
+    // `repro` says so by failing.
+    v.retain(|(from, _)| !from.contains(' '));
+    v
+}
+
+/// The programs a release carries, built without dev features.
+const RELEASE_PROGRAMS: [&str; 7] = ["lumen-init", "lumd", "hwsm", "sm", "appd", "wifid", "shell"];
+
+/// S18: the tracked source is copied to another path and built there with nothing shared but the downloaded
+/// crates; every program must come out byte for byte as the one built here.
+fn repro(device: &str) -> R<()> {
+    let copy = root().join("target/repro/a-different-path/lumen-src");
+    let _ = fs::remove_dir_all(copy.parent().unwrap_or(&copy));
+    fs::create_dir_all(&copy).map_err(|e| e.to_string())?;
+    let out = Command::new("git").args(["ls-files", "-z"]).current_dir(root()).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("git ls-files failed".into());
+    }
+    let mut n = 0;
+    for rel in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let rel = Path::new(std::str::from_utf8(rel).map_err(|e| e.to_string())?);
+        let (from, to) = (root().join(rel), copy.join(rel));
+        if !from.is_file() {
+            continue; // deleted here, not committed yet
+        }
+        fs::create_dir_all(to.parent().unwrap_or(&copy)).map_err(|e| e.to_string())?;
+        fs::copy(&from, &to).map_err(|e| format!("{}: {e}", rel.display()))?;
+        n += 1;
+    }
+    println!("repro: {n} files copied to {}", copy.display());
+    let mut differ = Vec::new();
+    for krate in RELEASE_PROGRAMS {
+        let here = build_as(device, krate, false)?;
+        let mut cmd = Command::new("cargo");
+        cmd.args(["run", "-q", "-p", "xtask", "--", "--device", device, "build-release", krate]).current_dir(&copy);
+        // The copy finds its own root and target folder; nothing of this build's environment leaks in.
+        for var in ["CARGO_TARGET_DIR", "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_MANIFEST_DIR"] {
+            cmd.env_remove(var);
+        }
+        let o = cmd.output().map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!("repro: {krate} in the copy: {}", String::from_utf8_lossy(&o.stderr)));
+        }
+        let rel = here.strip_prefix(root()).map_err(|e| e.to_string())?;
+        let (a, b) =
+            (fs::read(&here).map_err(|e| e.to_string())?, fs::read(copy.join(rel)).map_err(|e| e.to_string())?);
+        let same = a == b;
+        println!(
+            "repro: {krate:<11} {} KiB  {}  {}",
+            a.len() / 1024,
+            hex8(&crypto::sha256(&a)),
+            if same { "same".to_string() } else { format!("DIFFERS (there {})", hex8(&crypto::sha256(&b))) }
+        );
+        let text = String::from_utf8_lossy(&a);
+        let leaked = build_paths().iter().any(|(from, _)| text.contains(from.as_str()));
+        if leaked {
+            println!("repro: {krate} holds a path of this machine");
+        }
+        if !same || leaked {
+            differ.push(krate);
+        }
+    }
+    if differ.is_empty() {
+        println!("repro: ok ({} programs, the same bytes from another path)", RELEASE_PROGRAMS.len());
+        Ok(())
+    } else {
+        Err(format!("repro: not reproducible: {}", differ.join(", ")))
+    }
+}
+
 /// A device build for development (`xtask build`/`run`, dev images): crates with a `dev` feature get it.
 fn build(device: &str, krate: &str) -> R<PathBuf> {
     build_as(device, krate, true)
@@ -275,6 +362,11 @@ fn build_as(device: &str, krate: &str, dev: bool) -> R<PathBuf> {
     let mut flags = format!("-C target-cpu={}", get("build.target_cpu", "generic"));
     if let Some(f) = p.get("build.features").filter(|f| !f.is_empty()) {
         flags += &format!(" -C target-feature={f}");
+    }
+    // The same source gives the same program wherever it is built (S18): no path of the builder's machine goes
+    // into it (the standard library's are /rustc/<commit> already).
+    for (from, to) in build_paths() {
+        flags += &format!(" --remap-path-prefix={from}={to}");
     }
     // What goes on the phone carries no debug data: it is most of an unstripped program (the shell: 8.6 of 10.8
     // MiB) and the ramdisk has to fit the boot partition of every phone (AUDIT U10).

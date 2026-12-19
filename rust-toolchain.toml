@@ -1,4 +1,5 @@
 [toolchain]
-channel = "stable"
-targets = ["aarch64-linux-android", "x86_64-unknown-linux-gnu", "aarch64-unknown-none-softfloat"]
+# Pinned (S18): the same compiler for everyone, so a signed program can be rebuilt bit for bit.
+channel = "1.100.1"
+targets = ["aarch64-linux-android", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "aarch64-unknown-none-softfloat"]
 components = ["clippy", "rustfmt"]

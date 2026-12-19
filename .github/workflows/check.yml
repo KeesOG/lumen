@@ -30,3 +30,14 @@ jobs:
       - name: Logs when it fails
         if: failure()
         run: tail -n 80 .private/logs/*.log || true
+  repro:
+    # S18: what is signed can be rebuilt by anyone: the release programs from a copy of the source at another
+    # path must be the same bytes.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build twice, compare
+        run: cargo xtask repro
