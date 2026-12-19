@@ -54,6 +54,7 @@ Each line in the middle column is proven on the reference phone with a test, a d
 | **Network** | Wi-Fi: scan, join with a password, reconnect | Mobile data, Bluetooth |
 | **Phone** | Battery, dimming, sleep and wake, clean power-off | Calls, SMS, sound, camera |
 | **Updates** | Signed system images, install with backup and read-back | Updates on the phone itself |
+| **Drivers** | The maker's drivers started by Lumen; 3 of the maker's helper programs replaced by Lumen's own code; firmware partitions locked against writing | The remaining 4 helper programs |
 | **Developer tools** | `lum`: run, push, pull, screenshot, tap and flash over USB, also as tools for AI agents | |
 
 ## Measured
@@ -65,11 +66,13 @@ Each line in the middle column is proven on the reference phone with a test, a d
 | **7.4 MiB** | everything Lumen needs to start, home screen included |
 | **1.69 s** | for one PIN guess, enforced by the phone's own chip; ten wrong guesses erase the key |
 | **0** | third-party code in what runs on the phone, except formally verified cryptography |
-| **457** | tests, run with one command; every reader of outside data is tested with broken input |
+| **557** | tests, run with one command; every reader of outside data is tested with broken input |
 | **15** | phones from 9 makers whose real firmware Lumen's readers are checked against |
+| **378** | LineageOS-supported devices whose start-up scripts and device rules Lumen reads without a warning |
+| **35 of 37** | partitions of the reference phone the kernel refuses to write while Lumen runs |
 
-About 60,000 lines of Rust in 59 small crates. Numbers come from [docs/BENCH.md](docs/BENCH.md) and
-[docs/AUDIT.md](docs/AUDIT.md).
+About 71,000 lines of Rust in 67 small crates. Numbers come from [docs/BENCH.md](docs/BENCH.md) and
+[docs/AUDIT.md](docs/AUDIT.md) and [docs/DRIVERS.md](docs/DRIVERS.md).
 
 ## How it is built
 
@@ -82,13 +85,18 @@ About 60,000 lines of Rust in 59 small crates. Numbers come from [docs/BENCH.md]
   ──────────────────────────────────────────────────────────────────────────────────────────────────────
   vendor edge         the one layer that understands the files a maker wrote for Android
   ──────────────────────────────────────────────────────────────────────────────────────────────────────
-  the maker's hardware drivers and their helper processes, unchanged, started by Lumen
+  the maker's hardware drivers, and the few helper programs they still need, started by Lumen
   the phone's own Linux kernel
 ```
 
 - **The kernel and drivers stay.** Lumen starts the maker's drivers the way they expect and talks to them
   through the standard interfaces every Android phone has to offer. That is how one image can serve phones from
   different makers.
+- **As few of the maker's programs as possible.** Some drivers come with a small closed program that feeds
+  them a table or a firmware file. Where open kernel source shows what such a program does, Lumen does the job
+  itself in a few lines and the program is no longer started. On the reference phone that is three so far:
+  the heat-limit table, the Wi-Fi and Bluetooth chip's start, and that chip's firmware. Each keeps the maker's
+  program as a fallback. [docs/DRIVERS.md](docs/DRIVERS.md) lists every one that still runs and why.
 - **Nothing of Android runs.** No Android services, no Java, no Android shell. Lumen only *reads* the files a
   maker wrote for Android (start-up scripts, partition tables, service lists), in one small and heavily tested
   layer.
@@ -108,6 +116,8 @@ The whole design as one story: [docs/DESIGN.md](docs/DESIGN.md). The reasoning b
 | A changed app or system image | Hybrid signatures (post-quantum ML-DSA-87 plus Ed25519). Apps are checked block by block while they run. |
 | A stolen phone | Storage is encrypted with AES-256. The key needs your PIN *and* a key inside the chip, so guessing must happen on that phone, at the chip's pace, with a limit. |
 | A prepared memory card or USB disk | Only the phone's own storage can provide system partitions. |
+| A bug in one of the maker's closed helper programs | Fewer of them run at all. One that is not root can never hold more rights than its own program file grants. |
+| Something rewriting the phone's firmware or calibration | The kernel refuses writes to every partition but the two Lumen needs. The maker's programs save their data to a copy on encrypted storage instead. |
 | Hostile data from a file, the USB cable or the network | Code that reads outside data must not crash on it: no unchecked indexing or arithmetic, enforced by the build. |
 | Bugs in cryptography | No self-written cryptography: formally verified libraries, pinned. |
 | A large attack surface | No Android services, no interpreters, no third-party code in the system. |
@@ -115,7 +125,8 @@ The whole design as one story: [docs/DESIGN.md](docs/DESIGN.md). The reasoning b
 **Known limits, said plainly.** The security audit is public, open findings included:
 [docs/AUDIT.md](docs/AUDIT.md). The reference phone's chip has a public boot-ROM weakness, so on that phone a long
 PIN is the real protection against someone holding it. Phones without a usable hardware key get a software-only
-PIN guard, and the phone says which protection it has. The maker's drivers are closed code that Lumen can fence
+PIN guard, and the phone says which protection it has. The partition lock and the replaced helper programs are
+proven on the reference phone only. The maker's drivers are closed code that Lumen can fence
 in but not fix.
 
 Found a problem? See [SECURITY.md](SECURITY.md).
@@ -130,6 +141,7 @@ Support grows step by step, and three kinds of proof are kept apart:
 | **Runs on the phone** | Everything, with the real drivers | 1 phone: the reference phone (MediaTek) |
 | **Virtual phone** | Lumen starts on Google's real generic kernel: the newer boot formats, driver modules, storage, the start-up screen | Passes |
 | **Firmware check** | Lumen reads that model's real files, and its boot image builds and fits | 15 phones |
+| **Configuration check** | Lumen reads the start-up scripts and device rules LineageOS publishes for a model. No firmware, so no boot image and no security policy | 378 devices, 0 warnings |
 
 <details>
 <summary><b>The 15 firmware-checked phones</b> (read and built on a PC, not booted)</summary>
@@ -297,6 +309,7 @@ a device log, a measurement), and the docs must say what is proven and what is n
 | [docs/DECISIONS.md](docs/DECISIONS.md) | The numbered log of every design decision and its reason |
 | [docs/AUDIT.md](docs/AUDIT.md) | Security audit: findings, fixes, what is still open |
 | [docs/BENCH.md](docs/BENCH.md) | Measured speed |
+| [docs/DRIVERS.md](docs/DRIVERS.md) | Which of the maker's programs run, which Lumen replaced, with the proof |
 | [docs/STATUS.md](docs/STATUS.md), [docs/ROADMAP.md](docs/ROADMAP.md) | Working notes: where things stand today |
 | `crates/` | The system, one small crate per job |
 | `apps/`, `sdk/` | App names and icons; the C header and example |
