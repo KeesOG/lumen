@@ -44,6 +44,13 @@ pub unsafe fn ioctl_ptr<T>(fd: RawFd, req: u64, arg: *mut T) -> io::Result<i32> 
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
+/// `ioctl` whose argument is a number, not a pointer; the kernel's answer or its error.
+pub fn ioctl_value(fd: RawFd, req: u64, arg: u64) -> io::Result<i32> {
+    // SAFETY: the kernel reads `arg` as a value for the requests this is used with; no memory is passed.
+    let r = unsafe { ioctl(fd, req, arg) };
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+}
+
 /// A shared, writable mapping of a device or file; unmapped on drop.
 pub struct Mapping {
     ptr: *mut u8,

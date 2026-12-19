@@ -97,6 +97,19 @@ impl VendorBoot {
         std::mem::take(&mut self.starts)
     }
 
+    /// What a program of the vendor's would have reported, reported by Lumen's own code that did its work
+    /// (D116): the properties are set and the vendor's blocks that wait for them run as for the vendor's own
+    /// process (D79).
+    pub fn own_reports(&mut self, v: &Scripts, n: &Names, sets: &[(&str, &str)]) -> Starts {
+        for (name, value) in sets {
+            self.set(name, value);
+            self.by_vendor = true;
+            self.settle(v, n);
+            self.by_vendor = false;
+        }
+        std::mem::take(&mut self.starts)
+    }
+
     /// The rest of the hardware setup, from `late-init` to `boot` (the early hardware class at `late-fs`).
     pub fn rest_of_setup(&mut self, v: &Scripts, n: &Names) -> Starts {
         self.raise(v, n, &vendorrc::BOOT_EVENTS[2..]);

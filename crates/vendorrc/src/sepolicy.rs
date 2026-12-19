@@ -43,6 +43,8 @@ pub struct Policy {
     transitions: Vec<(String, String, String)>,
     /// `allow source target (file (… write …))`: who may write files of which type.
     writes: Vec<(String, String)>,
+    /// `allow source target (chr_file (… write …))`: who may write device nodes of which type.
+    node_writes: Vec<(String, String)>,
     /// `genfscon <filesystem> <path> (… type …)`: the label of a kernel filesystem's path and all under it.
     genfs: Vec<(String, String, String)>,
     /// Statements that could not be read.
@@ -260,6 +262,8 @@ impl Policy {
                     self.sets.push((name(0)?, name(1)?));
                 } else if class == Some("file") && has("write") {
                     self.writes.push((name(0)?, name(1)?));
+                } else if class == Some("chr_file") && has("write") {
+                    self.node_writes.push((name(0)?, name(1)?));
                 }
             }
             "genfscon" => {
@@ -324,6 +328,12 @@ impl Policy {
     pub fn may_write(&self, domain: &str, ty: &str) -> bool {
         let (domain, ty) = (self.resolve(domain), self.resolve(ty));
         self.writes.iter().any(|(s, t)| self.is(ty, t, 0) && self.is(domain, s, 0))
+    }
+
+    /// Whether `domain` may write device nodes of type `ty`.
+    pub fn may_write_node(&self, domain: &str, ty: &str) -> bool {
+        let (domain, ty) = (self.resolve(domain), self.resolve(ty));
+        self.node_writes.iter().any(|(s, t)| self.is(ty, t, 0) && self.is(domain, s, 0))
     }
 
     /// Whether `domain` is a member of attribute `attr`.
@@ -688,6 +698,15 @@ impl Rules {
         self.own_daemon(s).is_some_and(|domain| types.iter().any(|t| self.policy.may_write(&domain, t)))
     }
 
+    /// Whether the vendor's policy lets service `s` write the device node at `node`: the service is that
+    /// device's user program.
+    pub fn writes_node(&self, s: &crate::Service, node: &str) -> bool {
+        let Some(domain) = s.argv.first().and_then(|p| self.domain_of_start(p, s.seclabel.as_deref())) else {
+            return false;
+        };
+        self.files.label(node).is_some_and(|t| self.policy.may_write_node(&domain, t))
+    }
+
     /// The domain of service `s` when it is a daemon of the vendor's own that a normal boot starts: not kept
     /// off, of a class Android starts, not a HAL's server by its script or by the policy (those start on
     /// demand), not a shell.
@@ -801,6 +820,9 @@ mod tests {
         assert!(p.may_write("heat", "sysfs_heat"));
         // May write the label of all of sysfs, may only read this directory's own: not its writer.
         assert!(!p.may_write("cool", "sysfs_heat"));
+        p.read("(type node)(allow heat node (chr_file (ioctl read write open)))(allow cool node (chr_file (read)))");
+        assert!(p.may_write_node("heat", "node") && !p.may_write_node("cool", "node"));
+        assert!(!p.may_write("heat", "node"), "a device node is not a file");
         assert_eq!(p.bad, 2, "the two broken genfscon lines are counted and left out");
     }
 

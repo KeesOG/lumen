@@ -8,6 +8,7 @@
 //! Services: `services.rs` (D44). Image settings: /lumen/boot.conf (`key=value`, from xtask image).
 
 mod charger;
+mod connsys;
 mod devmode;
 mod devnodes;
 mod diskcrypt;
@@ -221,6 +222,7 @@ fn main() {
     if let Err(e) = pin_service {
         log(&format!("pin socket: {e}"));
     }
+    let _ = POST.set((Mutex::new(done_tx.clone()), waker.as_ref().ok().cloned()));
     let worker_waker = waker.as_ref().ok().cloned();
     thread::spawn(move || {
         let tell = |w: Work| {
@@ -355,6 +357,7 @@ fn main() {
                             Work::Vendor(None) | Work::Charging(None) => {}
                             Work::Charging(Some(v)) => services.adopt_vendor(v, true, &poller),
                             Work::Full => services.full(&poller),
+                            Work::Chip(r, ms) => services.chip_done(r, ms, &poller),
                             Work::Power(r) => begin(&mut stop, r, &mut services, &children, stop_timer.as_ref()),
                         }
                     }
@@ -366,6 +369,7 @@ fn main() {
                         let _ = poller.remove(&h.sock);
                         hotplug = None;
                     }
+                    services.devices_changed(&poller);
                     // The battery is read on each power-supply event: empty → a clean power-off (D71).
                     if let Some(h) = &mut hotplug
                         && std::mem::take(&mut h.power)
@@ -467,6 +471,24 @@ enum Work {
     Full,
     /// Turn off or restart (the charger was taken away).
     Power(power::ctl::Request),
+    /// Lumen's own start of the connectivity chip's driver ended (D116): its result and how long it took, ms.
+    Chip(Option<Result<u32, String>>, f64),
+}
+
+/// Where any thread hands work to the loop.
+static POST: std::sync::OnceLock<Post> = std::sync::OnceLock::new();
+
+/// The loop's work queue and what wakes it.
+type Post = (Mutex<mpsc::Sender<Work>>, Option<Arc<Waker>>);
+
+/// Hands `w` to the loop and wakes it.
+fn post(w: Work) {
+    if let Some((tx, waker)) = POST.get() {
+        let _ = tx.lock().unwrap_or_else(|p| p.into_inner()).send(w);
+        if let Some(k) = waker {
+            k.wake();
+        }
+    }
 }
 
 /// What init shows first.

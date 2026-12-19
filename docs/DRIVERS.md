@@ -161,7 +161,7 @@ checked against sources.
 | `fuelgauged` | always | the kernel's gauge driver waits for it (charge %) | no: the gauge's algorithm is in it, closed |
 | `fuelgauged_nvram` | 35 s a start | keeps what the gauge learned across restarts | perhaps: the kernel's gauge interface is in the open kernel tree |
 | ~~`thermal_manager`~~ | **no longer run** (2026-12-19) | loads the maker's temperature limits into the kernel | **done**: `power::thermal_table`, see below |
-| `wmt_loader` | 0.5 s a start | loads the Wi-Fi/Bluetooth chip's driver | likely: one ioctl sequence, kernel side open |
+| ~~`wmt_loader`~~ | **no longer run** (2026-12-20) | starts the Wi-Fi/Bluetooth chip's driver | **done**: `init/connsys.rs`, see below |
 | `wmt_launcher` | always | feeds the chip its firmware and patches | perhaps: kernel side open |
 | `wlan_assistant` | always | hands Wi-Fi calibration to the driver | perhaps |
 | keymaster HAL | always | the chip key that guards the PIN (D111) | no: talks to the trusted side |
@@ -196,4 +196,20 @@ line, `tscpu_write_atm_setting input 0 2000 10 15 1 685 0 280 0`). 35 settings w
 kernel does not have are the same 3 the maker's program could not write. Wi-Fi online, no late frame.
 Other MediaTek phones: untested; a phone without the table or the directories is left as it was (its thermal
 daemon, if the policy names one, is started as before).
+
+**`wmt_loader` replaced by Lumen's own calls (D116), reference phone, 2026-12-20.** What the maker's program
+does was read from its 15 KB of code and from the kernel's log of its calls: on the detect device
+(`/dev/wmtdetect`) ask which chip the processor carries, set it, clean up the detect driver, start the chip's
+driver; then report the chip (`persist.vendor.connsys.chipid`) and "ready" (`vendor.connsys.driver.ready`).
+`init/connsys.rs` makes the same four calls (14 to 19 ms) and init reports the two properties as the maker's
+program would, so the vendor's blocks that wait for "ready" run as before (4 blocks, 6 steps: the Wi-Fi,
+Bluetooth, GPS and FM drivers). Which service is the maker's loader is read from the vendor's policy (the
+one-shot allowed to write that device node); it is held until Lumen's calls end and not run when they did.
+Two things the first tries showed: the device's node exists only once the loop has handled its event (the
+loader is held until then, no retry), and the driver's start asks for a firmware file that this same loop
+must answer (the calls run on a thread; done on the loop they took 61 s, the kernel's firmware time-out).
+Proof: 3 starts of 3 with the driver up through Lumen, `wmt_loader` never run, Wi-Fi connected, no late
+frame. Not covered: a phone with a separate combo chip (the kernel then names no chip in the processor):
+there the maker's program runs as before; no such phone has been tried. Bluetooth, GPS and FM themselves are
+not used by Lumen yet, so only their drivers' loading is seen, not their working.
 
