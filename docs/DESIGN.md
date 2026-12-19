@@ -76,7 +76,8 @@ Calibration partitions are mounted read-only and never written.
 
 **Display (D17).** One `Display` trait with three backends, picked from what the hardware reports: fbdev (first
 pixels on old kernels), the standard display service of Android phones, and KMS for newer and mainline kernels.
-*State: fbdev and the display service are built; KMS is not.*
+*State: fbdev and the display service are built. KMS is built for init's own screens (splash, PIN) and proven on
+the virtual phone; the shell's GPU renderer on KMS is not built.*
 
 **Proof without owning every phone (D91, D99).** Real firmware of many phones is unpacked outside the
 repository, and tests run every vendor-edge reader over it and build Lumen's boot image for each (the firmware

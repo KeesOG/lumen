@@ -41,6 +41,8 @@ impl Splash {
 impl Drop for Splash {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // A splash still waiting for the screen's device hears it here.
+        crate::devnodes::changed();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -49,7 +51,7 @@ impl Drop for Splash {
 
 fn run(bloom: bool, stop: &AtomicBool) -> std::io::Result<String> {
     let opened = Instant::now();
-    let mut d = display::open()?;
+    let mut d = crate::devnodes::open_display(&|| stop.load(Ordering::SeqCst))?;
     let m = d.mode();
     let g = Gamma::new();
     let (cx, cy) = light_at(&m);
@@ -76,6 +78,8 @@ fn run(bloom: bool, stop: &AtomicBool) -> std::io::Result<String> {
         d.present()?;
         let start = *start.get_or_insert_with(|| {
             setup = opened.elapsed();
+            // When the screen first lights up is a fact of every boot worth having in the log.
+            crate::log(&format!("splash: first frame shown on {} after {} ms", d.name(), setup.as_millis()));
             Instant::now()
         });
         frames += 1;

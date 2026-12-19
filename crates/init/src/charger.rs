@@ -107,7 +107,7 @@ fn light_at(m: &Mode) -> (f32, f32) {
 }
 
 fn run(ready: &AtomicBool) -> io::Result<Outcome> {
-    let mut d = display::open()?;
+    let mut d = crate::devnodes::open_display(&|| false)?;
     let m = d.mode();
     let mut input = input::open((m.width, m.height))?;
     let g = Gamma::new();

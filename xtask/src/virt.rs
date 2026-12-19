@@ -277,6 +277,50 @@ pub fn run(device: &str) -> R<()> {
     Ok(())
 }
 
+/// Reads QEMU's picture of the screen (binary PPM) and says whether the splash is on it: not all one colour, and
+/// brightest near the place the light sits (the upper middle).
+fn screen_proof(shot: &Path) -> R<String> {
+    let data = fs::read(shot).map_err(|e| format!("virt: no picture of the screen ({}): {e}", shot.display()))?;
+    let mut fields = data.splitn(4, |b| b.is_ascii_whitespace());
+    let (magic, w, h) = (fields.next(), fields.next(), fields.next());
+    let num = |f: Option<&[u8]>| f.and_then(|f| std::str::from_utf8(f).ok()?.parse::<usize>().ok());
+    let (Some(b"P6"), Some(w), Some(h), Some(rest)) = (magic, num(w), num(h), fields.next()) else {
+        return Err("virt: the screen picture is not a PPM".into());
+    };
+    let pixels = rest.split_at(rest.iter().position(|b| b.is_ascii_whitespace()).map_or(0, |i| i + 1)).1;
+    if pixels.len() < w * h * 3 || w == 0 || h == 0 {
+        return Err(format!("virt: the screen picture is cut short ({w}x{h}, {} bytes)", pixels.len()));
+    }
+    let light = |x: usize, y: usize| pixels[(y * w + x) * 3..][..3].iter().map(|c| *c as u32).sum::<u32>();
+    let (mut best, mut at) = (0, (0, 0));
+    for y in (0..h).step_by(4) {
+        for x in (0..w).step_by(4) {
+            if light(x, y) > best {
+                (best, at) = (light(x, y), (x, y));
+            }
+        }
+    }
+    let corner = light(2, 2);
+    // QEMU's own "not active" notice is grey letters on black: the splash's sky has colour.
+    let colour = |x: usize, y: usize| {
+        let p = &pixels[(y * w + x) * 3..][..3];
+        p.iter().max().map_or(0, |m| *m as u32) - p.iter().min().map_or(0, |m| *m as u32)
+    };
+    let coloured =
+        (0..h).step_by(8).flat_map(|y| (0..w).step_by(8).map(move |x| (x, y))).filter(|(x, y)| colour(*x, *y) > 12);
+    if coloured.count() < 200 {
+        let _ = Command::new("magick").arg(shot).arg(shot.with_extension("png")).status();
+        return Err(format!(
+            "virt: the screen shows no picture of Lumen's ({w}x{h}; see .private/logs/virt-screen.png)"
+        ));
+    }
+    let _ = Command::new("magick").arg(shot).arg(shot.with_extension("png")).status();
+    if best <= corner + 60 {
+        return Err(format!("virt: the screen is one colour ({w}x{h}): nothing was drawn"));
+    }
+    Ok(format!("screen {w}x{h}: the light is at {},{} (picture: .private/logs/virt-screen.png)", at.0, at.1))
+}
+
 /// One start of the virtual phone; the lines of Lumen's init that prove it, or what was not seen.
 fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Vec<String>> {
     let late = kind == Disk::LateUsb;
@@ -285,7 +329,9 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         cmd.env("LD_LIBRARY_PATH", local.join("lib"));
         cmd.arg("-L").arg(local.join("share/qemu"));
     }
-    cmd.args(["-machine", "virt", "-cpu", "max", "-smp", "2", "-m", "2048", "-nographic", "-no-reboot"])
+    cmd.args(["-machine", "virt", "-cpu", "max", "-smp", "2", "-m", "2048", "-display", "none", "-no-reboot"])
+        // The phone's screen: a mode-setting card whose driver is one of the vendor's modules (AUDIT U4).
+        .args(["-device", "virtio-gpu-pci,xres=720,yres=1560"])
         .args(["-serial", "stdio"])
         .arg("-kernel")
         .arg(dir.join("kernel"))
@@ -299,9 +345,8 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     if late {
         // Only the USB controller at first: the disk is plugged in once init has loaded the modules and waits.
         cmd.args(["-device", "qemu-xhci,id=usb,addr=0x6"]);
-        cmd.arg("-monitor").arg(format!("unix:{},server=on,wait=off", monitor.display()));
     } else {
-        cmd.args(["-device", "virtio-blk-pci,drive=d0,addr=0x5", "-monitor", "none"]);
+        cmd.args(["-device", "virtio-blk-pci,drive=d0,addr=0x5"]);
         if kind == Disk::WithCard {
             // The same image on a controller the bootloader does not name; USB is found before the module loads.
             let card = dir.join("card.img");
@@ -310,6 +355,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
             cmd.args(["-device", "qemu-xhci,id=slot,addr=0x7", "-device", "usb-storage,drive=d1,bus=slot.0"]);
         }
     }
+    cmd.arg("-monitor").arg(format!("unix:{},server=on,wait=off", monitor.display()));
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", qemu.display()))?;
     let out = child.stdout.take().ok_or("qemu: no output")?;
@@ -321,6 +367,10 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
             }
         }
     });
+    let logs = root().join(".private/logs");
+    fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
+    let shot = logs.join("virt-screen.ppm");
+    let _ = fs::remove_file(&shot);
     let start = Instant::now();
     let mut log = Vec::new();
     let mut plugged = None;
@@ -341,11 +391,30 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                         Err(e) => log.push(format!("virt: QEMU's monitor: {e}")),
                     }
                 }
+                // The splash's first frame is on screen: a picture of the virtual screen, while it still runs
+                // (when the splash ends it lets go of the screen, and nothing else in this run takes it).
+                if kind == Disk::Virtio && line.contains("lumen-init: splash: first frame shown") {
+                    use std::os::unix::net::UnixStream;
+                    if let Ok(mut m) = UnixStream::connect(&monitor) {
+                        let _ = m.write_all(format!("screendump {}\n", shot.display()).as_bytes());
+                        let wait = Instant::now();
+                        while !shot.exists() && wait.elapsed() < Duration::from_secs(3) {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
                 log.push(line);
                 if end {
-                    // A moment more for the lines right behind it (the kernel's panic text).
+                    // A moment more for the lines right behind it (the kernel's panic text), and for the splash,
+                    // which reports when it ends.
+                    let until = Instant::now() + Duration::from_secs(8);
                     while let Ok(l) = rx.recv_timeout(Duration::from_millis(1500)) {
+                        let splash = l.contains("lumen-init: splash:");
                         log.push(l);
+                        if splash || Instant::now() > until {
+                            break;
+                        }
                     }
                     break true;
                 }
@@ -356,8 +425,6 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     drop(plugged);
     let _ = child.kill(); // the QEMU this command started
     let _ = child.wait();
-    let logs = root().join(".private/logs");
-    fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     let file = match kind {
         Disk::Virtio => "virt.log",
         Disk::LateUsb => "virt-usb.log",
@@ -388,6 +455,12 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
             "the partition arriving after init went on",
             &["storage: /dev/block/by-name/", "appeared after"],
         )?);
+    }
+    // The screen's driver is a module: init's splash waits for the card and draws on it.
+    proof.push(line("the screen's device arriving", &["display: /dev/dri/card0 appeared after"])?);
+    proof.push(line("the splash drawn through the mode-setting interface", &["splash: ", "kms"])?);
+    if kind == Disk::Virtio {
+        proof.push(screen_proof(&shot)?);
     }
     proof.push(line("the plain layout", &["storage: no super partition"])?);
     proof.push(line("system of slot a", &["storage: system_a", "-> /system_root"])?);

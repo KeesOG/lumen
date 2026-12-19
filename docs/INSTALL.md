@@ -34,8 +34,8 @@ cargo xtask virt
 ```
 
 It passes when Lumen's first process loads the 147 driver modules, waits for a disk that is plugged in late,
-mounts the booted slot's partitions, and ignores a second disk that carries the same partition names. It has no
-screen yet.
+mounts the booted slot's partitions, ignores a second disk that carries the same partition names, and draws its
+start-up light on the virtual screen (a picture is saved in `.private/logs/virt-screen.png`).
 
 ## 4. Add a phone to the firmware check
 
@@ -43,13 +43,15 @@ The firmware check reads a model's real files with the same code the phone runs,
 for it. You do not need the phone.
 
 ```
-crates/corpus/unpack.sh <corpus> <id> <factory-image.zip>          # a maker's full factory image
-crates/corpus/fetch.sh  <corpus> <id> <maker/codename> <branch>    # config files from a public firmware dump
-cargo run -p corpus                                                # one report per phone: ok, GAP or absent
+cargo xtask phone add <maker-codename> <factory-image.zip>          # a maker's full factory image
+cargo xtask phone add <maker-codename> --dump <maker/codename> <branch>   # or: config files from a public dump
+cargo xtask phone report <maker-codename>                           # the report again
+cargo xtask phone list                                              # every phone you have, with its gaps
 ```
 
-Describe the phone in `<corpus>/<id>/phone.txt` (`name`, `soc`, `android`, `source`; see the top of
-`crates/corpus/src/lib.rs`). Firmware is the maker's: it stays outside the repo and is only read, never run.
+The first command unpacks the image into the corpus folder (`.private/corpus`, or `$LUMEN_CORPUS`), fills in what
+the phone's files say about it (`phone.txt`: name, chip, Android version), runs every reader and prints a report
+ready to paste into an issue with the form "Firmware check of a phone". `cargo run -p corpus` reports all phones. Firmware is the maker's: it stays outside the repo and is only read, never run.
 A `GAP` line is a real finding: please open an issue with the report's lines for that phone.
 
 ## 5. Install on the reference phone
@@ -103,7 +105,7 @@ What is still missing before it can serve other phones:
 |---|---|
 | Boot image for every format (old and new) | Built and checked on the PC for 14 phones (a 15th has config files only) |
 | Start-up on Google's generic kernel | Passes on the virtual phone |
-| Screen on newer kernels (KMS) | Not built |
+| Screen on newer kernels (KMS) | Start-up screens (splash, PIN) built and shown on the virtual phone; the shell's GPU path on KMS is not built |
 | A real phone of each chip family | Only MediaTek so far |
 | Hardware key holders other than MediaTek's | Not built; such phones get the software-only PIN guard |
 | The installer itself | `check` built and run on the reference phone; `try`, `install`, `restore` not built (the reference phone installs through `xtask`) |

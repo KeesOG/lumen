@@ -1,12 +1,12 @@
 #!/bin/bash
 # Dev tool (D91): turns a factory image zip into a corpus phone folder.
 #   unpack.sh <corpus dir> <phone id> <factory.zip>
-# Needs unzip, simg2img, debugfs and fsck.erofs (FSCK_EROFS, default <corpus>/.tools/erofs-utils/fsck/fsck.erofs).
+# Needs unzip, simg2img, debugfs and fsck.erofs (erofs-utils; FSCK_EROFS names another one).
 # Keeps the boot-chain images whole and, of the file systems, the vendor and odm trees and the `etc` folders
 # and build.prop of the system partitions: what the vendor-edge readers read.
 set -euo pipefail
 corpus=$(realpath "$1"); id=$2; zip=$(realpath "$3")
-erofs=${FSCK_EROFS:-$corpus/.tools/erofs-utils/fsck/fsck.erofs}
+erofs=${FSCK_EROFS:-$(command -v fsck.erofs || echo "$corpus/.tools/erofs-utils/fsck/fsck.erofs")}
 dir=$corpus/$id; work=$dir/.work
 mkdir -p "$dir/images" "$dir/root" "$work/zip" "$work/img"
 unzip -qo "$zip" -d "$work/zip"

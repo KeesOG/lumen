@@ -1,9 +1,10 @@
-//! The `Display` trait and its backends (D17: fbdev → composer → KMS). Every value that differs between devices
+//! The `Display` trait and its CPU-buffer backends (D17): fbdev on older kernels, KMS on newer ones. Every value that differs between devices
 //! (size, stride, pixel layout, buffer count) is read from the kernel, never assumed (D18).
 
 use std::io;
 
 pub mod fbdev;
+pub mod kms;
 
 /// Where each 8-bit channel sits in a little-endian 32-bit pixel (bit shift), as the device reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,10 +97,16 @@ pub fn open() -> io::Result<Box<dyn Display>> {
         Ok(d) => return Ok(Box::new(d)),
         Err(e) => errs.push(format!("fbdev: {e}")),
     }
+    // A kernel without fbdev (Google's generic kernel): the mode-setting interface.
+    match kms::Kms::open() {
+        Ok(d) => return Ok(Box::new(d)),
+        Err(e) => errs.push(format!("kms: {e}")),
+    }
     Err(io::Error::new(io::ErrorKind::NotFound, errs.join("; ")))
 }
 
 /// The screen size in pixels, from the same backends `open` tries, without taking the screen.
 pub fn size() -> io::Result<(u32, u32)> {
     fbdev::size()
+        .or_else(|fb| kms::size().map_err(|kms| io::Error::new(kms.kind(), format!("fbdev: {fb}; kms: {kms}"))))
 }

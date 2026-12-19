@@ -128,7 +128,7 @@ Support grows step by step, and three kinds of proof are kept apart:
 | Proof | What it shows | Today |
 |---|---|---|
 | **Runs on the phone** | Everything, with the real drivers | 1 phone: the reference phone (MediaTek) |
-| **Virtual phone** | Lumen starts on Google's real generic kernel: the newer boot formats, driver modules, storage | Passes |
+| **Virtual phone** | Lumen starts on Google's real generic kernel: the newer boot formats, driver modules, storage, the start-up screen | Passes |
 | **Firmware check** | Lumen reads that model's real files, and its boot image builds and fits | 15 phones |
 
 <details>
@@ -219,7 +219,7 @@ cargo xtask app calculator     # build, package and sign the app file
 | 3 | Apps: sandbox, signed app files, SDK | Core done; typing and widgets next |
 | 4 | Phone basics: Wi-Fi, lock screen, battery, then sound, calls, SMS | In progress |
 | 5 | Second security audit: fixes, firmware check, virtual phone | In progress |
-| 6 | Many phones: screen on newer kernels, one real phone per chip family, an installer | Next |
+| 6 | Many phones: the shell on newer kernels' display path, one real phone per chip family, an installer | Started: start-up screens draw on newer kernels (virtual phone), installer `check` |
 | 7 | Developer launch: SDK guide, app template, app store | Planned |
 | 8 | For phone makers: mainline-kernel phones, signed over-the-air updates | Planned |
 
@@ -277,8 +277,11 @@ a device log, a measurement), and the docs must say what is proven and what is n
 
 ## Take part
 
-- **Check your phone's firmware.** No need to own or risk the phone: add its factory image to the firmware
-  check and report what comes out. [docs/INSTALL.md](docs/INSTALL.md#4-add-a-phone-to-the-firmware-check)
+- **Test your phone's model.** No need to risk the phone: `cargo xtask phone add <name> <factory-image.zip>`
+  reads its firmware on your PC and prints a report to paste into an issue.
+  [docs/INSTALL.md](docs/INSTALL.md#4-add-a-phone-to-the-firmware-check)
+- **Bring your AI assistant.** [AGENTS.md](AGENTS.md) tells any AI coding tool how to build, test a phone and
+  follow the project's rules.
 - **Write an app** with the SDK and tell us where it was hard.
 - **Send a change.** [CONTRIBUTING.md](CONTRIBUTING.md) has the rules the code follows.
 - **Report a security problem** in private. [SECURITY.md](SECURITY.md)

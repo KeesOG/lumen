@@ -26,6 +26,7 @@ cargo xtask <cmd>
                         target/lum/<id>.lum, for `lum install` (D86: the icon is checked here first)
   lum <dir> [-o out]    A3: app directory (manifest + bin/<arch>/main + assets) into a signed `.lum` (D54): read-only
                         ext4 image + dm-verity tree + footer, signed by .private/keys/developer.key; read back
+  phone add|report|list  the firmware check for one phone, with a report for an issue (`cargo xtask phone`)
   virt                  D91: Lumen's start on a virtual phone with Google's generic kernel (QEMU): v4 images,
                         the vendor's modules from the ramdisk, storage after them; parts in <corpus>/.virt
   install               D4: image from the stock boot (no time limit) written to `boot` through lum, the
@@ -41,6 +42,7 @@ type R<T> = Result<T, String>;
 
 mod kmod;
 mod logo;
+mod phone;
 mod private;
 mod schema;
 mod virt;
@@ -75,6 +77,7 @@ fn main() -> ExitCode {
             arg(&args, 1).and_then(|d| lum_file(Path::new(&d), out.map(PathBuf::from)))
         }
         Some("virt") => virt::run(&device),
+        Some("phone") => phone::run(args.get(1..).unwrap_or(&[])),
         Some("install") => install(&device),
         Some("logo") => logo::install(&device, args.iter().any(|a| a == "--dry")),
         Some("flash-recovery") => {

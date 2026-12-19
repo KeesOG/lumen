@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+corpus = { path = "../crates/corpus" }
 avb = { path = "../crates/avb" }
 imgsig = { path = "../crates/imgsig" }
 bootimg = { path = "../crates/bootimg" }

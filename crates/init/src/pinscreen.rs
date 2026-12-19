@@ -408,7 +408,7 @@ pub fn run(
     mut attempt: impl FnMut(&[u8]) -> io::Result<String>,
 ) -> io::Result<String> {
     use std::time::{Duration, Instant};
-    let mut d = display::open()?;
+    let mut d = crate::devnodes::open_display(&|| false)?;
     let m = d.mode();
     let mut input = input::open((m.width, m.height))?;
     let mut paint = Painter::new(m)?;

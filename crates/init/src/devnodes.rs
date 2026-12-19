@@ -34,6 +34,9 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
         fs::create_dir_all(parent)?;
     }
     let node = lsys::make_node(&path, kind, perm, ma, mi).is_ok();
+    if node {
+        changed();
+    }
     // Once storage is up the ueventd rules are known: a node made after that gets its owner and mode at once.
     if node && let Some(r) = crate::hal::RULES.get() {
         let _ = r.apply("/dev", &name);
@@ -47,8 +50,7 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
         fs::create_dir_all("/dev/block/by-name")?;
         link = symlink(&path, format!("/dev/block/by-name/{part}")).is_ok();
         if link {
-            *LINKS.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
-            LINKS.1.notify_all();
+            changed();
         }
     }
     Ok((node, link))
@@ -72,19 +74,54 @@ fn on_boot_device(path: &str, boot: &[String]) -> bool {
     boot.is_empty() || boot.iter().any(|b| path.contains(&format!("/{b}/")))
 }
 
-/// Counts the by-name links made, so a thread can sleep until the next one.
+/// Counts the nodes and by-name links made, so a thread can sleep until the next one.
 static LINKS: (std::sync::Mutex<u64>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// Wakes the threads that wait for a device: something in /dev changed, or a waiter was asked to give up.
+pub fn changed() {
+    *LINKS.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+    LINKS.1.notify_all();
+}
+
+/// How long init waits for a screen whose driver is a module or is probed in the background.
+const DISPLAY_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The nodes a screen shows up as: fbdev (old kernels; Android's place for it too) or a mode-setting card.
+fn display_nodes() -> Vec<String> {
+    ["/dev/fb0", "/dev/graphics/fb0", "/dev/dri/card0"].map(String::from).to_vec()
+}
+
+/// Opens the screen, waiting for its device first (AUDIT U4): on Google's generic kernel the display driver is a
+/// module, loaded after init's first screens want to draw. `give_up` ends the wait early (the splash is told to
+/// stop); the caller wakes the wait with [`changed`].
+pub fn open_display(give_up: &dyn Fn() -> bool) -> io::Result<Box<dyn display::Display>> {
+    let start = std::time::Instant::now();
+    let node = wait_until(&display_nodes(), DISPLAY_LIMIT, give_up);
+    let d = display::open()?;
+    if let Some(node) = node.filter(|_| start.elapsed() >= std::time::Duration::from_millis(1)) {
+        crate::log(&format!("display: {node} appeared after {} ms", start.elapsed().as_millis()));
+    }
+    Ok(d)
+}
 
 /// Waits until one of `paths` exists and returns it; None when none came within `limit`. Storage whose driver is
 /// a module, or is probed in the background, registers its partitions some time after init starts; each arrives as
 /// a uevent the main loop turns into a node and link (this is called on the worker thread). The wait is for that
 /// event; `limit` only bounds it for a phone where the partition never comes.
 pub fn wait_for_any(paths: &[String], limit: std::time::Duration) -> Option<String> {
+    wait_until(paths, limit, &|| false)
+}
+
+/// As [`wait_for_any`]; `give_up` is asked at every change and ends the wait when it says so.
+fn wait_until(paths: &[String], limit: std::time::Duration, give_up: &dyn Fn() -> bool) -> Option<String> {
     let start = std::time::Instant::now();
     let mut made = LINKS.0.lock().unwrap_or_else(|p| p.into_inner());
     loop {
         if let Some(p) = paths.iter().find(|p| std::path::Path::new(p).exists()) {
             return Some(p.clone());
+        }
+        if give_up() {
+            return None;
         }
         let left = limit.checked_sub(start.elapsed())?;
         made = LINKS.1.wait_timeout(made, left).unwrap_or_else(|p| p.into_inner()).0;

@@ -19,7 +19,8 @@ phone, QEMU only for the virtual phone.
 | You have | You can |
 |---|---|
 | A PC | Fix a bug, add a test, improve a doc. Issues marked `good first issue` are small and explained. |
-| A PC and a phone's factory image | Add that phone to the firmware check and report what it says. Nothing is written to any phone. See [docs/INSTALL.md](docs/INSTALL.md#4-add-a-phone-to-the-firmware-check). |
+| A PC and a phone's factory image | Test that phone model: `cargo xtask phone add <maker-codename> <factory-image.zip>` prints a report you paste into an issue. Nothing is written to any phone. See [docs/INSTALL.md](docs/INSTALL.md#4-add-a-phone-to-the-firmware-check). |
+| Any phone with fastboot mode | `cargo run -p installer -- check` reads what its bootloader says (model, lock state, partition sizes) and changes nothing. Paste the output into the same issue. |
 | An idea for an app | Write one with the SDK (start from [crates/hello](crates/hello)) and tell us where it was hard. |
 | A security eye | Read [docs/AUDIT.md](docs/AUDIT.md), try to break something, report it in private: [SECURITY.md](SECURITY.md). |
 
@@ -66,8 +67,18 @@ where things stand. Each larger piece of work has a task file in `docs/tasks/`.
 3. In its text say what changed, why, and how you checked it: on the PC, on the virtual phone
    (`cargo xtask virt`) or on a phone.
 
-Working with an AI assistant is welcome. The rules it has to follow are in [CLAUDE.md](CLAUDE.md); you remain
-responsible for what you send.
+## Working with an AI assistant
+
+Welcome, and prepared for: [AGENTS.md](AGENTS.md) is read automatically by most AI coding tools (Claude Code reads
+[CLAUDE.md](CLAUDE.md), which holds the full rules). Open the repository in your tool and say what you want, for
+example:
+
+- "Add my phone to the firmware check. Its factory image is at ~/Downloads/….zip."
+- "Pick a `good first issue` and do it."
+- "The firmware check shows a GAP for my phone. Find the cause and fix it."
+
+The assistant will find the commands, the rules and the proof it has to give. You remain responsible for what
+you send, and no assistant may write to your phone.
 
 Be kind and stay on the subject: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
