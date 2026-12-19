@@ -32,6 +32,11 @@ pub enum Stage {
     /// calibration writer: the vendor's drivers expect their clients after these, as Android turns Wi-Fi on only
     /// after its boot). For clients of the vendor's HALs.
     Settled,
+    /// Once every service manager of this image has said `ready`: for what uses only HALs that are started when
+    /// asked for (the shell: the composer and the allocator) and is no client of a driver the vendor's boot is
+    /// still bringing up. It does not wait for Wi-Fi's loader and helper (D80, D112): on the reference phone
+    /// that held the first screen back by a second.
+    Managers,
     /// When the owner turns developer mode on at the PIN screen (D62), only for this boot.
     Developer,
 }
@@ -339,12 +344,13 @@ pub const TABLE: &[Spec] = &[
             dirs: &[("/dev/lumen/wifid", 0o755), ("/data/lumen/wifid", 0o700)],
         }),
     },
-    // After the vendor's boot (the composer and allocator it draws with) and /data (the apps it lists).
+    // After the vendor's managers (the composer and allocator it draws with are started when it asks) and /data
+    // (the apps it lists).
     Spec {
         name: "shell",
         conf: "shell",
         argv: &["/lumen/bin/shell"],
-        stage: Stage::Settled,
+        stage: Stage::Managers,
         talk: Talk::Nothing,
         limits: Some(Limits {
             uid: lsys::ids::SHELL,
@@ -603,13 +609,19 @@ impl Supervisor {
             log(&format!("{}: a driver's helper; its driver's clients wait until it reports", h.name));
             self.helper_waited = true;
         }
-        if !self.up || !managers_ready || one_shot || helper.is_some() {
+        if !self.up || !managers_ready {
             return;
         }
+        let settled = !one_shot && helper.is_none();
         for i in 0..self.svcs.len() {
             let Some(s) = self.svcs.get(i) else { continue };
             // Not started yet; and not shutting down (that clears `restart`).
-            let waiting = matches!(s.origin, Origin::Own { stage: Stage::Settled, .. }) && s.pid.is_none() && !s.wanted;
+            let due = match s.origin {
+                Origin::Own { stage: Stage::Managers, .. } => true,
+                Origin::Own { stage: Stage::Settled, .. } => settled,
+                _ => false,
+            };
+            let waiting = due && s.pid.is_none() && !s.wanted;
             if waiting && s.restart && !s.stopped {
                 self.start(i, poller);
             }
@@ -660,6 +672,15 @@ impl Supervisor {
         let starts = self.boot.rest_of_setup(v, n);
         self.start_own(starts, poller);
         self.start_stage(Stage::Vendor, poller);
+        // Every service's directories exist before the later stages start, whatever their order: one service
+        // watches another's (the shell waits for wifid's status there, D83) and may start first (D112).
+        for s in &self.svcs {
+            if let Origin::Own { limits: Some(l), .. } = &s.origin
+                && let Err(e) = make_dirs(l)
+            {
+                log(&format!("{}: {e}", s.name));
+            }
+        }
         self.up = true;
         self.settled(poller);
         let Some((v, n)) = &self.vendor else { return };
@@ -1183,6 +1204,7 @@ mod tests {
             ("vndservicemanager", "sleep 30"),
             ("appd", ""),
             ("wifid", "sleep 30"),
+            ("shell", "sleep 30"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1191,6 +1213,7 @@ mod tests {
         let mut s = Supervisor::new(&conf, 16);
         let at = |s: &Supervisor, n: &str| s.svcs.iter().position(|x| x.name == n).unwrap();
         let (hw, vnd, wifi) = (at(&s, "hwservicemanager"), at(&s, "vndservicemanager"), at(&s, "wifid"));
+        let shell = at(&s, "shell");
         s.start_stage(Stage::Vendor, &poller);
         s.up = true;
         // A vendor one-shot (a driver loader) still runs.
@@ -1212,16 +1235,19 @@ mod tests {
         s.settled(&poller);
         assert!(s.svcs[wifi].pid.is_none(), "no manager ready yet");
         s.line(hw, "ready", &poller);
-        assert!(s.svcs[wifi].pid.is_none(), "one manager of two");
+        assert!(s.svcs[wifi].pid.is_none() && s.svcs[shell].pid.is_none(), "one manager of two");
         s.line(vnd, "ready", &poller);
         assert!(s.svcs[wifi].pid.is_none(), "the loader still runs");
+        // The shell is no client of the driver being loaded: it starts with the managers (D112).
+        let shown = s.svcs[shell].pid.expect("the shell does not wait for a driver's loader");
         loader.kill().unwrap();
         let _ = loader.wait();
         s.ended(loader.id() as i32, 9, &poller);
         let pid = s.svcs[wifi].pid.expect("settled");
         s.line(hw, "ready", &poller);
         assert_eq!(s.svcs[wifi].pid, Some(pid), "a manager back again does not start it twice");
-        for i in [hw, vnd, wifi] {
+        assert_eq!(s.svcs[shell].pid, Some(shown), "nor the shell");
+        for i in [hw, vnd, wifi, shell] {
             lsys::signal(s.svcs[i].pid.unwrap(), lsys::SIGKILL).unwrap();
         }
     }

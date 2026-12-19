@@ -784,3 +784,8 @@ never while locked), so the shell gains no right. It can become a kit app later 
 version: protections and system numbers. Activity (who talked to whom, sensor use, what was blocked) is shown
 as not recorded until the event log exists (AUDIT FL8); it is the next step. Plan and research:
 docs/tasks/H1.md. Not chosen: two dashboards; waiting for the app kit; the event log first.
+
+**D112 · 2026-12-19 · The shell starts with the service managers, not behind a driver's helper (amends D80; speed audit).** Asked by the maintainer ("continue with the open speed items", docs/SPEED.md finding 2). D80's wait
+(no vendor one-shot running, every driver helper reported) is for **clients of the driver being brought up**
+(wifid). The shell uses only HALs started when asked for (composer, allocator), so it starts as soon as every
+service manager is ready (stage *Managers*). Read from what the service is a client of, no names in code.

@@ -195,20 +195,46 @@ pub fn unpack(m: &Mode, g: &Gamma, px: [u8; 4]) -> [f32; 3] {
     [g.lin((w >> f.r) as u8), g.lin((w >> f.g) as u8), g.lin((w >> f.b) as u8)]
 }
 
-/// The night sky with the light's wide halo at (cx, cy) pixels.
+/// The halo by squared distance (units²), in steps of [`HALO_STEP`] up to where it adds nothing ([`ADDS`]): it
+/// is smooth, so a line between two steps is it to far less than a step of the output.
+fn halo_table() -> Vec<f32> {
+    let mut t: Vec<f32> = (0..).map(|i| halo((i as f32 * HALO_STEP).sqrt())).take_while(|&a| a > ADDS).collect();
+    t.extend([0.0, 0.0]);
+    t
+}
+const HALO_STEP: f32 = 16.0;
+
+/// The night sky with the light's wide halo at (cx, cy) pixels. A row the halo does not reach is one colour;
+/// in the others the halo is read from a table (an `exp` for each of a million pixels took the first picture
+/// of every start 118 ms on the reference phone, docs/SPEED.md).
 pub fn base(m: &Mode, g: &Gamma, buf: &mut [u8], cx: f32, cy: f32) {
     let (h, u) = (m.height as f32, unit(m));
+    let table = halo_table();
+    let reach2 = (table.len() - 2) as f32 * HALO_STEP;
+    let scale = 1.0 / (u * u * HALO_STEP);
     for y in 0..m.height as usize {
         let t = y as f32 / h;
         let top = [0.035f32, 0.05, 0.13];
         let bot = [0.10f32, 0.06, 0.24];
         let sky: [f32; 3] = std::array::from_fn(|i| (top[i] + (bot[i] - top[i]) * t).powf(2.2));
         let Some(row) = buf.get_mut(y * m.stride..y * m.stride + m.width as usize * 4) else { return };
-        let dy = (y as f32 - cy) / u;
-        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let dx = (x as f32 - cx) / u;
-            let a = halo((dx * dx + dy * dy).sqrt());
-            *px = pack(m, g, std::array::from_fn(|i| sky[i] + LIGHT[i] * a));
+        let row = row.as_chunks_mut::<4>().0;
+        row.fill(pack(m, g, sky));
+        let dy = y as f32 - cy;
+        let half = (reach2 * u * u - dy * dy).max(0.0).sqrt();
+        if half <= 0.0 {
+            continue;
+        }
+        let col = |v: f32| v.clamp(0.0, m.width as f32) as usize;
+        let (a, b) = (col(cx - half), col(cx + half + 1.0));
+        let Some(part) = row.get_mut(a..b) else { continue };
+        for (x, px) in part.iter_mut().enumerate() {
+            let dx = (a + x) as f32 - cx;
+            let d = (dx * dx + dy * dy) * scale;
+            let (i, f) = (d as usize, d.fract());
+            let (Some(p), Some(q)) = (table.get(i), table.get(i + 1)) else { continue };
+            let halo = p + (q - p) * f;
+            *px = pack(m, g, std::array::from_fn(|i| sky[i] + LIGHT[i] * halo));
         }
     }
 }
@@ -220,30 +246,52 @@ pub fn light_box(m: &Mode, cx: f32, cy: f32) -> (usize, usize, usize, usize) {
     (clip(cx - r, m.width), clip(cy - r, m.height), clip(cx + r + 1.0, m.width), clip(cy + r + 1.0, m.height))
 }
 
-/// Draws the light in `pose` at (cx, cy) over `base` into `buf` (only its box).
+/// What the light must add (linear) to change a pixel: half a step of the output table. Past the last radius
+/// where it adds that much, a pixel is the base's.
+const ADDS: f32 = 0.5 / SRGB_STEPS as f32;
+
+/// Draws the light in `pose` at (cx, cy) over `base` into `buf` (only its box). Each row of the box is the
+/// base's, with the pixels the light reaches worked out: on the processor this is every frame of the start-up
+/// light, and most of the box is beyond the light's reach in most poses (docs/SPEED.md).
 pub fn light(m: &Mode, g: &Gamma, base: &[u8], buf: &mut [u8], cx: f32, cy: f32, pose: &Pose) {
     let u = unit(m);
     let n = (BOX * 1.5 * STEPS) as usize + 2;
     let table: Vec<(f32, f32)> = (0..n).map(|i| inner(i as f32 / STEPS, pose)).collect();
+    // How far the light reaches, pixels.
+    let reach = table.iter().rposition(|&(c, w)| c > ADDS || w > ADDS).map_or(0.0, |i| (i + 2) as f32 / STEPS * u);
     let (x0, y0, x1, y1) = light_box(m, cx, cy);
+    let (f, scale) = (m.format, STEPS / u);
+    let alpha = f.a.map_or(0, |a| 0xffu32 << a);
     for y in y0..y1 {
-        let dy = (y as f32 + 0.5 - cy) / u;
-        for x in x0..x1 {
-            let at = y * m.stride + x * 4;
-            let (Some(src), Some(dst)) = (base.get(at..at + 4), buf.get_mut(at..at + 4)) else { continue };
-            let dx = (x as f32 + 0.5 - cx) / u;
-            let r = (dx * dx + dy * dy).sqrt() * STEPS;
+        let (from, to) = (y * m.stride + x0 * 4, y * m.stride + x1 * 4);
+        let (Some(src), Some(dst)) = (base.get(from..to), buf.get_mut(from..to)) else { continue };
+        dst.copy_from_slice(src);
+        let dy = y as f32 + 0.5 - cy;
+        let half = (reach * reach - dy * dy).max(0.0).sqrt();
+        if half <= 0.0 {
+            continue;
+        }
+        // The pixels of this row within reach (as columns of the box).
+        let col = |v: f32| (v.clamp(x0 as f32, x1 as f32) as usize).saturating_sub(x0);
+        let (a, b) = (col(cx - half - 0.5), col(cx + half + 1.5));
+        let (Some(src), Some(dst)) = (src.get(a * 4..b * 4), dst.get_mut(a * 4..b * 4)) else { continue };
+        let (dy, mut dx) = (dy * scale, ((x0 + a) as f32 + 0.5 - cx) * scale);
+        for (s, d) in src.as_chunks::<4>().0.iter().zip(d_chunks(dst)) {
+            let r = (dx * dx + dy * dy).sqrt();
+            dx += scale;
             // Linear between table steps: no rings from the steps.
-            let (i, f) = (r as usize, r.fract());
-            let (Some(a), Some(b)) = (table.get(i), table.get(i + 1)) else {
-                dst.copy_from_slice(src);
-                continue;
-            };
-            let (c, w) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-            let s = unpack(m, g, [src[0], src[1], src[2], src[3]]);
-            dst.copy_from_slice(&pack(m, g, std::array::from_fn(|k| (s[k] + LIGHT[k] * c + w).min(1.0))));
+            let (i, t) = (r as usize, r.fract());
+            let (Some(p), Some(q)) = (table.get(i), table.get(i + 1)) else { continue };
+            let (c, w) = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+            let px = u32::from_le_bytes(*s);
+            let ch = |shift: u32, k: usize| g.srgb((g.lin((px >> shift) as u8) + LIGHT[k] * c + w).min(1.0)) << shift;
+            *d = (ch(f.r, 0) | ch(f.g, 1) | ch(f.b, 2) | alpha).to_le_bytes();
         }
     }
+}
+
+fn d_chunks(d: &mut [u8]) -> impl Iterator<Item = &mut [u8; 4]> {
+    d.as_chunks_mut::<4>().0.iter_mut()
 }
 
 /// The still scene (sky, halo, light at rest) in one buffer: the PIN screen's background.
@@ -340,6 +388,93 @@ mod tests {
         if let Ok(path) = std::env::var("LUMEN_SHOT") {
             mem.back().copy_from_slice(&a);
             std::fs::write(path, pngw::encode(360, 780, mem.pixels())).unwrap();
+        }
+    }
+
+    /// The light worked out for every pixel of the box: what [`light`] must show.
+    fn every_pixel(m: &Mode, g: &Gamma, base: &[u8], buf: &mut [u8], cx: f32, cy: f32, pose: &Pose) {
+        let u = unit(m);
+        let table: Vec<(f32, f32)> =
+            (0..(BOX * 1.5 * STEPS) as usize + 2).map(|i| inner(i as f32 / STEPS, pose)).collect();
+        let (x0, y0, x1, y1) = light_box(m, cx, cy);
+        for y in y0..y1 {
+            let dy = (y as f32 + 0.5 - cy) / u;
+            for x in x0..x1 {
+                let at = y * m.stride + x * 4;
+                let dx = (x as f32 + 0.5 - cx) / u;
+                let r = (dx * dx + dy * dy).sqrt() * STEPS;
+                let (i, f) = (r as usize, r.fract());
+                let (a, b) = (table[i], table[i + 1]);
+                let (c, w) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+                let s = unpack(m, g, base[at..at + 4].try_into().unwrap());
+                buf[at..at + 4].copy_from_slice(&pack(
+                    m,
+                    g,
+                    std::array::from_fn(|k| (s[k] + LIGHT[k] * c + w).min(1.0)),
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn the_sky_from_the_halo_table_is_the_sky_worked_out_for_every_pixel() {
+        for (w, h, cx, cy) in [(360, 780, 180.0, 108.0), (720, 1560, 360.0, 888.0), (1080, 2400, 20.5, 2390.0)] {
+            let m = display::Memory::new(w, h).mode();
+            let (g, u) = (Gamma::new(), unit(&m));
+            let mut fast = vec![0u8; m.stride * m.height as usize];
+            base(&m, &g, &mut fast, cx, cy);
+            let mut worst = 0;
+            for y in 0..h as usize {
+                let t = y as f32 / h as f32;
+                let (top, bot) = ([0.035f32, 0.05, 0.13], [0.10f32, 0.06, 0.24]);
+                let sky: [f32; 3] = std::array::from_fn(|i| (top[i] + (bot[i] - top[i]) * t).powf(2.2));
+                for x in 0..w as usize {
+                    let (dx, dy) = ((x as f32 - cx) / u, (y as f32 - cy) / u);
+                    let a = halo((dx * dx + dy * dy).sqrt());
+                    let want = pack(&m, &g, std::array::from_fn(|i| sky[i] + LIGHT[i] * a));
+                    let at = y * m.stride + x * 4;
+                    worst = fast[at..at + 4].iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap().max(worst);
+                }
+            }
+            assert!(worst <= 1, "{w}x{h}: a pixel is {worst} steps off");
+        }
+    }
+
+    #[test]
+    fn the_light_drawn_within_its_reach_is_the_light_drawn_everywhere() {
+        for (w, h, cx, cy) in [(360, 780, 180.0, 300.0), (720, 1560, 360.0, 888.0), (360, 780, 30.3, 40.7)] {
+            let m = display::Memory::new(w, h).mode();
+            let g = Gamma::new();
+            let mut b = vec![0u8; m.stride * m.height as usize];
+            base(&m, &g, &mut b, cx, cy);
+            let poses = [
+                Pose::SEED,
+                Pose::REST,
+                Pose::splash(0.2, true),
+                Pose::splash(1.0, true),
+                Pose::splash(3.5, true),
+                Pose::charging(0.6),
+                Pose { scale: 0.0, glow: 0.0, ring: None },
+            ];
+            for p in poses {
+                // A buffer that held another frame: the whole box is drawn again.
+                let (mut fast, mut all) = (vec![7u8; b.len()], b.clone());
+                light(&m, &g, &b, &mut fast, cx, cy, &p);
+                every_pixel(&m, &g, &b, &mut all, cx, cy, &p);
+                let (x0, y0, x1, y1) = light_box(&m, cx, cy);
+                let mut worst = 0;
+                for y in y0..y1 {
+                    let row = y * m.stride + x0 * 4..y * m.stride + x1 * 4;
+                    worst = fast[row.clone()]
+                        .iter()
+                        .zip(&all[row])
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap_or(0)
+                        .max(worst);
+                }
+                assert!(worst <= 1, "{p:?} at {w}x{h}: a pixel is {worst} steps off");
+            }
         }
     }
 

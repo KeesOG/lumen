@@ -169,6 +169,10 @@ fn main() {
     let pose = glow::Pose::splash(0.4, true);
     let t = best(20, || glow::light(&m, &g, black_box(&base), &mut buf, cx, cy, &pose));
     line("start-up light, one moving frame", t, "a 60 Hz frame is 16.7 ms".into());
+    // The widest it gets: the ripple at its farthest.
+    let pose = glow::Pose::splash(glow::BLOOM + 2.6, true);
+    let t = best(20, || glow::light(&m, &g, black_box(&base), &mut buf, cx, cy, &pose));
+    line("start-up light, a frame with the ripple far out", t, String::new());
 
     // A screenshot's PNG (dev tools only; here as the measure of a plain byte loop).
     let t = best(3, || {

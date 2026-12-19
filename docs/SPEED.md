@@ -108,3 +108,17 @@ dev only: best of several runs on the phone), `perf` on the PC. Nothing here is 
 1 is built; next the late frame of a new page (H1), 2 (start order), then candidate A (start-up light in NEON, with the Rust
 loop kept as the generic path and the check that both give the same picture), then B. 5 and 6 wait for a
 verified implementation.
+
+## 5. Done since the audit (2026-12-19, reference phone only)
+| item | before | after |
+|---|---|---|
+| a new page (finding 1) | 8 late frames in 8 | 0 in 8 (paint-ahead room counts processor time) |
+| shell start (finding 2, D112) | input ready 2.55 s after the data opens | 1.35 s: the shell starts with the service managers, not behind Wi-Fi's helper; every service's directories are made first, so the shell still watches wifid's status |
+| start-up light, a frame (finding 3) | 16.2 ms, 7 late of 22 | 9.0 ms (12.2 with the ripple far out), **0 late of 22**: only the pixels the light reaches are worked out. Plain Rust; no assembly was needed |
+| first picture of a start (finding 3) | 118 ms to draw, shown 142 ms after init starts | 54 ms, shown after **48 ms**: the halo from a table, rows it does not reach filled |
+| the kernel's `slub_debug`, `page_owner` (section 3) | suspected cost | none: they come from the stock device tree's `bootargs`, and this kernel is built without slab debugging (no debug attributes under /sys/kernel/slab, caches merged) |
+
+Both drawing changes are held to the every-pixel version by tests (at most one step of a colour off).
+Still open: glyphs (finding 4), SHA-2 and Argon2 (5, 6), text layout and SipHash (7), one late frame the first
+time a page of long text shows, `bootreason=kernel_panic` after a normal restart.
+
