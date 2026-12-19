@@ -653,6 +653,8 @@ impl Supervisor {
             self.clash = Some(why);
         }
         self.rules = Some(crate::hal::policy());
+        // Before any of the vendor's scripts, as Android's init does (D113).
+        log(&crate::vendor::control_groups(&vendor.0, &vendor.1));
         let starts = self.boot.first_setup(&vendor.0, &vendor.1, charging);
         self.vendor = Some(vendor);
         self.start_own(starts, poller);

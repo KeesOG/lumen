@@ -141,6 +141,65 @@ fn write_properties() -> io::Result<usize> {
     Ok(n)
 }
 
+/// Makes the control groups the vendor's scripts, HALs and drivers expect ([`vendorrc::cgroups`], D113): each
+/// hierarchy mounted, its groups made (a `cpuset` group gets every processor and memory node, as Android's init
+/// copies them), all of it given to Android's `system` user where the phone knows one. Returns the line to log.
+pub fn control_groups(scripts: &vendorrc::Scripts, names: &vendorrc::Names) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let plan = vendorrc::cgroups::plan(&fs::read_to_string("/proc/cgroups").unwrap_or_default(), scripts);
+    let system = names.id("system");
+    let (mut made, mut failed) = (vec![], vec![]);
+    for h in &plan {
+        let mounted = fs::create_dir_all(h.path).and_then(|()| {
+            lsys::mount_fs(
+                "none",
+                h.path,
+                h.fstype,
+                MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                if h.fstype == "cgroup" { h.controller } else { "" },
+            )
+        });
+        if let Err(e) = mounted {
+            failed.push(format!("{}: {e}", h.path));
+            continue;
+        }
+        let give = |dir: &Path| {
+            for f in [dir.to_path_buf(), dir.join("tasks"), dir.join("cgroup.procs")] {
+                if let Some(id) = system {
+                    let _ = std::os::unix::fs::chown(&f, Some(id), Some(id));
+                }
+                if f != dir {
+                    let _ = fs::set_permissions(&f, fs::Permissions::from_mode(0o664));
+                }
+            }
+        };
+        give(Path::new(h.path));
+        let mut groups = 0usize;
+        for g in &h.groups {
+            let dir = Path::new(h.path).join(g);
+            if let Err(e) = fs::create_dir(&dir) {
+                failed.push(format!("{}: {e}", dir.display()));
+                continue;
+            }
+            // A new cpuset group runs nothing until it has processors and memory: its parent's.
+            for f in ["cpus", "mems"].iter().filter(|_| h.controller == "cpuset") {
+                let parent = dir.parent().map_or_else(|| Path::new(h.path).to_path_buf(), Path::to_path_buf);
+                if let Ok(v) = fs::read_to_string(parent.join(f)) {
+                    let _ = fs::write(dir.join(f), v.trim());
+                }
+            }
+            give(&dir);
+            groups += 1;
+        }
+        made.push(format!("{} at {} ({groups} groups)", h.controller, h.path));
+    }
+    let failed = if failed.is_empty() { String::new() } else { format!("; failed: {}", failed.join("; ")) };
+    if made.is_empty() && failed.is_empty() {
+        return "control groups: none to make (the kernel offers no controller that is free)".into();
+    }
+    format!("control groups: {}{failed}", made.join(", "))
+}
+
 /// Writes the property area, binds the APEXes, writes the linker configuration; one summary line.
 pub fn setup() -> io::Result<String> {
     let nprops = write_properties()?;

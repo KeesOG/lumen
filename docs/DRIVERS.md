@@ -60,3 +60,23 @@ loggers and crash collectors never run; no Android process at all (D63).
    only helpers the kernel reports waiting for): **DECISION**, asked.
 3. Kernel settings Android writes that a vendor kernel is tuned for (scheduler, dirty pages).
 4. The i2c messages.
+
+## 6. Done (reference phone)
+- **Step 1, 2026-12-19:** the vendor scripts' `priority`, `ioprio`, `writepid` and `rlimit` lines are read and
+  applied when a service starts (`vendorrc::script`, `lsys::run_as_tuned`), and the control groups are made
+  before the vendor's scripts run (`vendorrc::cgroups`: which, from the kernel's `/proc/cgroups`; the groups,
+  Android's base set plus every one the scripts name). On the phone: cpuset (7 groups), cpu (1), schedtune (5);
+  the vendor's script lines that now find their files: init 8 -> 13, post-fs-data 245 -> 257, boot 99 -> 107,
+  boot_completed 22 -> 33; the kernel's "perf boost for stune group no exist" gone (6 -> 0); the composer
+  runs in `cpuset/system-background` with its I/O class, as under Android. Wi-Fi and the screen as before.
+  Not done: the HALs' own thread profiles (`libprocessgroup` wants Android's `task_profiles.json` and the
+  group list file Android's init writes).
+
+## 7. Phones we do not have: Lineage's repositories as the corpus (D99)
+`crates/corpus/lineage-fetch.py` makes a corpus folder per maintained LineageOS device (378 codenames in
+Lineage's own list) from its device trees and the maker's files Lineage tracks: start scripts, device rules,
+storage tables, HAL lists, HAL programs. `cargo run -p corpus` then runs Lumen's readers over each. These are
+source trees placed by rule of thumb, not installed images: no SELinux policy (Lineage builds it), so that
+check shows as a gap for them. Results: see the corpus report; first six (Exynos 850, Helio G99, Tensor G3,
+SM8550, MSM8996, SDM660): scripts, device rules and HAL lists all read with 0 warnings.
+

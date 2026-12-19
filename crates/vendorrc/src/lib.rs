@@ -10,6 +10,7 @@
     deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::arithmetic_side_effects)
 )]
 pub mod action;
+pub mod cgroups;
 pub mod elf;
 pub mod fstab;
 pub mod ids;

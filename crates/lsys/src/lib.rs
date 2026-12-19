@@ -285,6 +285,30 @@ unsafe extern "C" {
 ///   across the uid switch;
 /// - without one, a non-root service keeps nothing (inheritable cleared too) and a root service stays full root.
 ///
+/// How a process is run, set on itself before it becomes its user (an init script's `priority`, `ioprio` and
+/// `rlimit` lines): its nice value, its I/O class (1 real-time, 2 best effort, 3 idle) and level (0–7), and
+/// resource limits (resource number, soft, hard). Only syscalls: safe to call after fork.
+pub fn run_as_tuned(nice: Option<i32>, ioprio: Option<(u8, u8)>, rlimits: &[(u32, u64, u64)]) -> io::Result<()> {
+    const SYS_SETPRIORITY: i64 = if cfg!(target_arch = "aarch64") { 140 } else { 141 };
+    const SYS_IOPRIO_SET: i64 = if cfg!(target_arch = "aarch64") { 30 } else { 251 };
+    const SYS_PRLIMIT64: i64 = if cfg!(target_arch = "aarch64") { 261 } else { 302 };
+    let ok = |r: i64| if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    // SAFETY: integers, and a pointer to a live pair for the call; 0 means this process.
+    unsafe {
+        if let Some(n) = nice {
+            ok(syscall(SYS_SETPRIORITY, 0i64, 0i64, i64::from(n)))?;
+        }
+        if let Some((class, level)) = ioprio {
+            ok(syscall(SYS_IOPRIO_SET, 1i64, 0i64, (i64::from(class) << 13) | i64::from(level)))?;
+        }
+        for (resource, soft, hard) in rlimits {
+            let pair = [*soft, *hard];
+            ok(syscall(SYS_PRLIMIT64, 0i64, i64::from(*resource), pair.as_ptr(), std::ptr::null::<u64>()))?;
+        }
+    }
+    Ok(())
+}
+
 /// `PR_SET_NO_NEW_PRIVS` is not set, as AOSP does not for init services: vendor binaries may carry file
 /// capabilities from the vendor's fs_config (D38 sets it with seccomp for Lumen's own daemons).
 /// Only syscalls: safe to call after fork (nothing allocates).

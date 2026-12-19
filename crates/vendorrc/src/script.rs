@@ -58,7 +58,48 @@ pub struct Service {
     pub sockets: Vec<Socket>,
     /// From a `seclabel` line: the SELinux context it runs in, instead of the policy's transition for its program.
     pub seclabel: Option<String>,
+    /// From `priority`: its nice value.
+    pub priority: Option<i32>,
+    /// From `ioprio <rt|be|idle> <0-7>`: the kernel's I/O class (1, 2, 3) and level.
+    pub ioprio: Option<(u8, u8)>,
+    /// From `writepid`: files (a control group's `tasks`) init writes the service's pid to at each start.
+    pub writepid: Vec<String>,
+    /// From `rlimit <resource> <soft> <hard>`: the kernel's resource number and the two limits.
+    pub rlimits: Vec<(u32, u64, u64)>,
     pub file: String,
+}
+
+/// An `rlimit` line's resource: Android's names (with or without `RLIMIT_`, any case) or the kernel's number.
+fn rlimit_resource(w: &str) -> Option<u32> {
+    const NAMES: [&str; 16] = [
+        "cpu",
+        "fsize",
+        "data",
+        "stack",
+        "core",
+        "rss",
+        "nproc",
+        "nofile",
+        "memlock",
+        "as",
+        "locks",
+        "sigpending",
+        "msgqueue",
+        "nice",
+        "rtprio",
+        "rttime",
+    ];
+    let w = w.to_ascii_lowercase();
+    let w = w.strip_prefix("rlimit_").unwrap_or(&w);
+    w.parse()
+        .ok()
+        .filter(|n| *n < 16)
+        .or_else(|| NAMES.iter().position(|n| *n == w).and_then(|i| u32::try_from(i).ok()))
+}
+
+/// An `rlimit` line's value: a number, or `unlimited` (also written -1).
+fn rlimit_value(w: &str) -> Option<u64> {
+    if matches!(w, "unlimited" | "-1") { Some(u64::MAX) } else { w.parse().ok() }
 }
 
 /// Where init makes services' sockets (Android's `/dev/socket`).
@@ -396,6 +437,23 @@ fn option(s: &mut Service, w: &[String]) {
         ("interface", [fq, instance]) => s.interfaces.push(format!("{fq}/{instance}")),
         ("socket", w) => s.sockets.extend(Socket::parse(w)),
         ("seclabel", [l]) => s.seclabel = Some(l.clone()),
+        // As Android's init reads them; a line it would refuse is left out.
+        ("priority", [n]) => s.priority = n.parse().ok().filter(|n| (-20..=19).contains(n)),
+        ("ioprio", [class, level]) => {
+            let class = match class.as_str() {
+                "rt" => Some(1),
+                "be" => Some(2),
+                "idle" => Some(3),
+                _ => None,
+            };
+            s.ioprio = class.zip(level.parse().ok().filter(|l| *l <= 7));
+        }
+        ("writepid", files) => s.writepid.extend(files.iter().cloned()),
+        ("rlimit", [r, soft, hard]) => {
+            if let (Some(r), Some(soft), Some(hard)) = (rlimit_resource(r), rlimit_value(soft), rlimit_value(hard)) {
+                s.rlimits.push((r, soft, hard));
+            }
+        }
         _ => {}
     }
 }
@@ -463,13 +521,34 @@ impl Service {
             cmd.env(format!("ANDROID_SOCKET_{}", s.name), std::os::fd::AsRawFd::as_raw_fd(&fd).to_string());
             socks.push(fd);
         }
-        // SAFETY: only system calls between fork and exec; `extra` and `socks` were built before. The sockets live in
-        // the closure, so as long as the command: the parent's copies close when it is dropped after the start.
+        // `writepid`: the files are opened here; the child writes its own pid into each before it is its
+        // program, so every thread the program makes is in the group (as Android's init does it). A file that
+        // is not there is left out, as init does: scripts name the groups of every board.
+        let pidfiles: Vec<std::fs::File> =
+            self.writepid.iter().filter_map(|f| std::fs::OpenOptions::new().write(true).open(f).ok()).collect();
+        let (nice, ioprio, rlimits) = (self.priority, self.ioprio, self.rlimits.clone());
+        // SAFETY: only system calls between fork and exec (the pid is written from a buffer on the stack);
+        // `extra`, `socks`, `pidfiles` and `rlimits` were built before. The sockets live in the closure, so as
+        // long as the command: the parent's copies close when it is dropped after the start.
         unsafe {
             cmd.pre_exec(move || {
                 for fd in &socks {
                     lsys::keep_on_exec(std::os::fd::AsRawFd::as_raw_fd(fd))?;
                 }
+                // Its pid in digits, on the stack (nothing allocates after fork).
+                const TENS: [u32; 10] =
+                    [1_000_000_000, 100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1000, 100, 10, 1];
+                let (pid, mut digits) = (std::process::id(), [b'0'; 10]);
+                for (d, ten) in digits.iter_mut().zip(TENS) {
+                    *d = b'0'.wrapping_add(pid.checked_div(ten).and_then(|q| q.checked_rem(10)).unwrap_or(0) as u8);
+                }
+                let first = digits.iter().position(|d| *d != b'0').unwrap_or(9);
+                let digits = digits.get(first..).unwrap_or(&[]);
+                for f in &pidfiles {
+                    // A group that refuses the pid does not stop the service (init logs and goes on).
+                    let _ = std::io::Write::write(&mut &*f, digits);
+                }
+                lsys::run_as_tuned(nice, ioprio, &rlimits)?;
                 lsys::become_user(uid, gid, &extra, caps)
             })
         };
@@ -620,6 +699,25 @@ service vendor.once /vendor/bin/once
 service vendor.composer-hal /apex/com.v.gfx/bin/hw/composer
     interface aidl android.hardware.graphics.composer3.IComposer/default
 "#;
+
+    #[test]
+    fn how_a_service_runs_is_read_as_init_reads_it_and_a_broken_line_is_left_out() {
+        let mut s = Scripts::default();
+        s.parse(
+            "x.rc",
+            "service fsd /vendor/bin/ccci_fsd 0\n    priority -20\n    ioprio rt 4\n    rlimit rtprio 10 10\n    \
+             rlimit RLIMIT_NOFILE 4096 unlimited\n    rlimit 4 0 -1\n    writepid /dev/cpuset/foreground/tasks \
+             /dev/stune/foreground/tasks\n\
+             service bad /vendor/bin/bad\n    priority 40\n    priority\n    ioprio rt 9\n    ioprio fast 1\n    \
+             ioprio be\n    rlimit bogus 1 1\n    rlimit 99 1 1\n    rlimit cpu x 1\n    rlimit cpu 1\n    writepid\n",
+        );
+        let f = s.service("fsd").unwrap();
+        assert_eq!((f.priority, f.ioprio), (Some(-20), Some((1, 4))));
+        assert_eq!(f.rlimits, [(14, 10, 10), (7, 4096, u64::MAX), (4, 0, u64::MAX)]);
+        assert_eq!(f.writepid, ["/dev/cpuset/foreground/tasks", "/dev/stune/foreground/tasks"]);
+        let b = s.service("bad").unwrap();
+        assert_eq!((b.priority, b.ioprio, b.rlimits.len(), b.writepid.len()), (None, None, 0, 0));
+    }
 
     #[test]
     fn services_actions_and_ownership() {
