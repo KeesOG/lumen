@@ -216,8 +216,18 @@ fn disk(dir: &Path, programs: &[u8], own: Option<bool>) -> R<(PathBuf, u64)> {
     Ok((path, at * 512))
 }
 
+fn corpus() -> PathBuf {
+    std::env::var_os("LUMEN_CORPUS").map(PathBuf::from).unwrap_or_else(|| root().join(".private/corpus"))
+}
+
+/// Whether the kernel and the vendor ramdisk the virtual phone starts from are on this PC.
+pub fn parts_present() -> bool {
+    let parts = corpus().join(".virt/dl");
+    parts.join(KERNEL).is_file() && parts.join(VENDOR_RAMDISK).is_file()
+}
+
 pub fn run(device: &str) -> R<()> {
-    let corpus = std::env::var_os("LUMEN_CORPUS").map(PathBuf::from).unwrap_or_else(|| root().join(".private/corpus"));
+    let corpus = corpus();
     let parts = corpus.join(".virt/dl");
     let read = |name: &str| {
         fs::read(parts.join(name)).map_err(|e| {

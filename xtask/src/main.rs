@@ -9,7 +9,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 const HELP: &str = "\
 cargo xtask <cmd>
-  check                 generated code up to date + fmt + clippy + host tests (prints `check: ok`)
+  check                 generated code up to date + fmt + clippy + host tests + the virtual phone where its
+                        parts were fetched (prints `check: ok`)
   gen                   write the app protocol's Rust and C from schema/app.schema (D40, D49)
   sdk-c [file.c]        build a C app (default sdk/examples/counter.c) against sdk/include + liblumenc.a, static
   build <crate>         cross-build a binary for the device (release)
@@ -187,6 +188,13 @@ fn check() -> R<()> {
     }
     quiet("test", Command::new("cargo").args(["test", "--workspace", "-q"]))?;
     quiet("test-dev", Command::new("cargo").args(["test", "--workspace", "-q", "--all-features"]))?;
+    // The virtual phone (AUDIT U12): the generic-kernel path, where its kernel and modules were fetched.
+    if virt::parts_present() {
+        let me = env::current_exe().map_err(|e| e.to_string())?;
+        quiet("virt", Command::new(me).arg("virt"))?;
+    } else {
+        println!("check: the virtual phone was not run (its parts are not here: crates/corpus/virt-fetch.sh)");
+    }
     println!("check: ok");
     Ok(())
 }

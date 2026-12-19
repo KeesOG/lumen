@@ -100,8 +100,9 @@ shared code for a week because no second kind of phone ever ran it.
 - **U11 · `lum` killed in the middle of a request left the bridge deaf**: fixed (F54, three causes). Open: the same test
   on a second USB controller (only MediaTek's so far); `lum logs` still never ends by itself; a greeting after a
   killed `lum` can cost 1.5 s (a link reset the phone's controller survives would make it free).
-- **U12 · The virtual phone runs by hand** (`cargo xtask virt`, parts from `crates/corpus/virt-fetch.sh`), not in
-  `check` or CI: a change can break the generic-kernel path and nothing says so until someone runs it.
+- **U12 · The virtual phone in `check`**: `cargo xtask check` runs all its cases on a PC that has its parts
+  (`crates/corpus/virt-fetch.sh`), and says so when it does not. Open: CI has no parts and no QEMU, so the
+  check on GitHub still skips it.
 - **U13 · `try` from memory on a real phone** (F53): needs a phone whose bootloader does it (Pixels do). Also
   open: phones with `init_boot`, where the image sent is `boot` with Lumen's ramdisk in it and the bootloader
   decides which ramdisk it uses; a notice on screen in try mode (task I8); a maker's program with raw storage
