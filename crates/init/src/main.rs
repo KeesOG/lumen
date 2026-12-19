@@ -622,7 +622,7 @@ fn config() -> HashMap<String, String> {
     settings(&read("/lumen/boot.conf"), &read(INSTALL_CONF))
 }
 
-const INSTALL_CONF: &str = "/lumen/install.conf";
+pub const INSTALL_CONF: &str = "/lumen/install.conf";
 /// The longest a try may run when the installer's number is missing or not a number.
 const TRY_LIMIT: u64 = 300;
 

@@ -63,7 +63,58 @@ fn other(m: String) -> io::Error {
 
 /// The pinned values (D47) by partition name. A line that does not read leaves its partition (first word) with
 /// an error instead of a pin, so it is not mounted: a broken pin never turns into an unverified mount.
-pub fn read_pins(text: &str) -> std::collections::HashMap<String, Result<avb::Hashtree, String>> {
+type PinMap = std::collections::HashMap<String, Result<avb::Hashtree, String>>;
+
+/// The line of the installer's settings file (D104) that carries one partition's values: `verity=<pin line>`.
+const PHONE_PIN: &str = "verity=";
+
+/// Both sources of dm-verity values. `signed` is the image's own file (`/lumen/verity`, inside the signed
+/// archive: the image was built for this phone). `phone` is what the installer read for this phone and put in
+/// front of the signed archive (D104): plain values, not signed, so they are foreign bytes and only ever choose
+/// between "checked against this root" and what a phone without values gets anyway (D47 (3)).
+pub struct Pins {
+    signed: PinMap,
+    phone: PinMap,
+}
+
+/// What a partition is opened with.
+#[derive(Debug, PartialEq)]
+pub enum Pin<'a> {
+    /// No values: mounted as it is and logged as unverified (D47 (3)).
+    None,
+    /// The installer's values describe another image than this partition holds (it was replaced since the
+    /// factory): as `None`, and said so. The image builder makes the same call for the signed file.
+    Replaced,
+    Values(&'a avb::Hashtree),
+    /// A line that does not read: the partition is not mounted.
+    Broken(&'a str),
+}
+
+impl Pins {
+    pub fn new(signed: &str, installer_conf: &str) -> Pins {
+        let phone: String =
+            installer_conf.lines().filter_map(|l| l.trim().strip_prefix(PHONE_PIN)).flat_map(|l| [l, "\n"]).collect();
+        Pins { signed: read_pins(signed), phone: read_pins(&phone) }
+    }
+
+    /// The values for the partition mounted at `at`, which is `size` bytes. The signed file wins.
+    pub fn choose(&self, at: &str, size: u64) -> Pin<'_> {
+        fn pick(r: &Result<avb::Hashtree, String>) -> Pin<'_> {
+            match r {
+                Ok(t) => Pin::Values(t),
+                Err(e) => Pin::Broken(e),
+            }
+        }
+        match (self.signed.get(at), self.phone.get(at)) {
+            (Some(r), _) => pick(r),
+            (None, Some(Ok(t))) if !t.fits(size) => Pin::Replaced,
+            (None, Some(r)) => pick(r),
+            (None, None) => Pin::None,
+        }
+    }
+}
+
+pub fn read_pins(text: &str) -> PinMap {
     let mut pins = std::collections::HashMap::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let name = line.split_whitespace().next().unwrap_or_default().to_string();
@@ -146,7 +197,8 @@ pub fn mount_logical() -> io::Result<Vec<String>> {
     }
     let control = dm::Control::open()?;
     fs::create_dir_all("/dev/block/mapper")?;
-    let pins = read_pins(&fs::read_to_string("/lumen/verity").unwrap_or_default());
+    let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
+    let pins = Pins::new(&read("/lumen/verity"), &read(crate::INSTALL_CONF));
     if !Path::new(super_path).exists() {
         lines.push("no super partition: the plain partitions by name".into());
         for name in PLAIN {
@@ -217,12 +269,14 @@ fn mount_at(
     at: &str,
     mut node: String,
     (major, minor): (u32, u32),
-    pins: &std::collections::HashMap<String, Result<avb::Hashtree, String>>,
+    pins: &Pins,
 ) -> io::Result<String> {
-    let (verity, major, minor) = match pins.get(at) {
-        None => ("unverified", major, minor),
-        Some(Err(e)) => return Err(other(format!("pinned values do not read ({e}): not mounted"))),
-        Some(Ok(t)) => {
+    let size = File::open(&node).and_then(|mut f| f.seek(io::SeekFrom::End(0)))?;
+    let (verity, major, minor) = match pins.choose(at, size) {
+        Pin::None => ("unverified", major, minor),
+        Pin::Replaced => ("unverified (not the image the phone's values describe: replaced)", major, minor),
+        Pin::Broken(e) => return Err(other(format!("pinned values do not read ({e}): not mounted"))),
+        Pin::Values(t) => {
             let top = usize::try_from(t.hash_block)
                 .map_err(|_| other("hash block size".into()))
                 .and_then(|n| read_at(&node, t.tree_offset, n))
@@ -300,6 +354,37 @@ mod tests {
         assert_eq!(pins.len(), 2);
         assert_eq!(pins["vendor"].as_ref().map(|t| t.sectors()), Ok(800));
         assert!(pins["system"].is_err());
+    }
+
+    #[test]
+    fn the_installers_values_choose_only_between_checked_and_what_a_phone_without_values_gets() {
+        let pin = |name: &str, root: &str| {
+            format!("{name} 1 409600 409600 4096 4096 2 417792 sha256 0102 {}", root.repeat(32))
+        };
+        let signed = format!("{}\n", pin("vendor", "ab"));
+        let conf = format!(
+            "# written by the installer\ntry=1\nverity={}\nverity={}\nverity=odm 1 2 3\nverity=\nbridge=/x\n",
+            pin("vendor", "cd"),
+            pin("product", "ef")
+        );
+        let pins = Pins::new(&signed, &conf);
+        let root = |p: Pin| match p {
+            Pin::Values(t) => t.root.first().copied(),
+            _ => None,
+        };
+        // The signed file wins over the installer's line for the same partition.
+        assert_eq!(root(pins.choose("vendor", 1 << 20)), Some(0xab));
+        // The installer's values are used where the image has none, when the partition can be that image.
+        assert_eq!(root(pins.choose("product", 417792)), Some(0xef));
+        // A partition smaller than the described image was replaced: unverified and said so, never an error.
+        assert_eq!(pins.choose("product", 417792 - 1), Pin::Replaced);
+        // A line that does not read: not mounted. No line: as a phone without values.
+        assert!(matches!(pins.choose("odm", 1 << 20), Pin::Broken(_)));
+        assert_eq!(pins.choose("system", 1 << 20), Pin::None);
+        // The signed file's values are not second-guessed by size (the kernel refuses a wrong map).
+        assert_eq!(root(pins.choose("vendor", 16)), Some(0xab));
+        // Nothing in the file: only the signed values.
+        assert_eq!(Pins::new(&signed, "").choose("product", 417792), Pin::None);
     }
 
     #[test]

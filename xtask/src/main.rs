@@ -69,6 +69,10 @@ fn main() -> ExitCode {
             while let Some(c) = take_opt(&mut args, "--conf") {
                 extra.conf.push(c);
             }
+            if let Some(i) = args.iter().position(|a| a == "--phone-values") {
+                args.remove(i);
+                extra.phone_values = true;
+            }
             if let Some(s) = take_opt(&mut args, "--try") {
                 match s.parse() {
                     Ok(secs) => extra.try_secs = Some(secs),
@@ -378,6 +382,9 @@ struct Extra {
     release: bool,
     /// The image as the installer's `try` starts it (D102): try mode, ending after this many seconds.
     try_secs: Option<u64>,
+    /// The image as the installer makes it for a phone (D104): no dm-verity values in the signed archive; the
+    /// factory's values (from the stock backup's vbmeta images, unfiltered) in the installer's part in front.
+    phone_values: bool,
 }
 
 /// What a release image must not contain (D42): the open bridge (its dev build logs this line) and the
@@ -415,8 +422,7 @@ struct PinSource<'a> {
 /// Whether the hashes `t` describes can be on a partition of `size` bytes: data, tree and FEC must fit. A system
 /// replaced after the factory (a GSI) keeps the stock vbmeta, whose descriptor describes the old, larger image.
 fn fits(t: &avb::Hashtree, size: u64) -> bool {
-    let end = if t.fec_roots != 0 && t.fec_offset != 0 { t.fec_offset } else { t.tree_offset };
-    t.image_size <= size && t.tree_offset >= t.image_size && end <= size
+    t.fits(size)
 }
 
 /// The logical partitions' sizes from the head of a `super` image (LP metadata, slot 0).
@@ -507,6 +513,25 @@ fn stock_lp_sizes(device: &str) -> R<HashMap<String, u64>> {
     let _ = child.wait();
     r.map_err(|e| format!("{}: {e}", zst.display()))?;
     lp_sizes(&head)
+}
+
+/// What an installer has for a phone (D104): every hash-tree line of the factory's vbmeta images, as they are.
+/// Whether a partition still is that image is init's call on the phone.
+fn factory_pin_lines(device: &str) -> R<Vec<String>> {
+    let prof = profile(device)?;
+    let dir = root().join(&prof["install.stock_backup"]);
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".img.zst").map(str::to_string))
+        .filter(|n| n.starts_with("vbmeta"))
+        .collect();
+    names.sort();
+    let mut lines = Vec::new();
+    for n in names {
+        let v = avb::parse(&stock_partition(device, &n)?).map_err(|e| format!("{n}: {e}"))?;
+        lines.extend(v.hashtrees.iter().map(avb::Hashtree::pin_line));
+    }
+    Ok(lines)
 }
 
 /// D47 (1): the pinned values come from the phone the image is for, when it runs Lumen (`lum`); else from the
@@ -631,7 +656,8 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
         a.file(path, 0o644, bytes);
     }
     a.file("lumen/boot.conf", 0o644, conf.as_bytes());
-    a.file("lumen/verity", 0o644, pins(device)?.as_bytes());
+    let signed_pins = if extra.phone_values { String::new() } else { pins(device)? };
+    a.file("lumen/verity", 0o644, signed_pins.as_bytes());
     // D48: the key images are signed with, for the updater that will check the next one on the phone.
     let (secret, public) = image_key()?;
     a.file("lumen/keys/image.pub", 0o644, public.text().as_bytes());
@@ -655,7 +681,13 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
     // `--try`: the ramdisk as the installer's `try` sends it, to prove try mode on a phone whose bootloader does
     // not start images from memory (the image goes to its test partition instead).
     let archive = match extra.try_secs {
+        Some(_) if extra.phone_values => return Err("--try and --phone-values: one at a time".into()),
         Some(secs) => bootimg::phone::try_archive(&archive, secs),
+        None if extra.phone_values => {
+            let lines = factory_pin_lines(device)?;
+            println!("image: {} dm-verity lines from the factory images in the installer's part (D104)", lines.len());
+            bootimg::phone::phone_archive(&archive, &lines)
+        }
         None => archive,
     };
     let built = bootimg::phone::image(&stock, &archive).map_err(|e| format!("{base}: {e}"))?;

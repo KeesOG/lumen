@@ -278,6 +278,14 @@ impl Hashtree {
     }
 
     /// The sectors (512 bytes) dm-verity serves: the data part only.
+    /// Whether a partition of `size` bytes can be the image these values describe: the data, its hash tree and
+    /// its error-correction data all lie inside it. False for a partition that was replaced by a smaller image
+    /// since the values were made (D47 (3)).
+    pub fn fits(&self, size: u64) -> bool {
+        let end = if self.fec_roots != 0 && self.fec_offset != 0 { self.fec_offset } else { self.tree_offset };
+        self.image_size <= size && self.tree_offset >= self.image_size && end <= size
+    }
+
     pub fn sectors(&self) -> u64 {
         self.image_size / 512
     }

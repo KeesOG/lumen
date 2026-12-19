@@ -698,8 +698,10 @@ One release file serves every phone (D102), so what differs per phone is read fr
 put in front of the signed archive (as the try settings are, D102). (1) Init takes from there only a short fixed
 list of plain values (today: the hash-tree values of the maker's partitions, the restart-flag partition's name);
 every other line is ignored. (2) Nothing executable comes from there: programs and kernel modules run only from
-project-signed archives or the image of D103. (3) A missing or cut-short front part is the safe case: no maker
-partition is mounted without its values. Attacker stopped: one who edits the unsigned part gains no code
+project-signed archives or the image of D103. (3) Without the front part the phone is as one without such
+values (D47 (3)): the maker's partitions are mounted unverified and the log says so; a line that does not read
+leaves its partition unmounted; values that describe another image than the partition holds (replaced since the
+factory) count as none, and that is said. Attacker stopped: one who edits the unsigned part gains no code
 execution and cannot widen what init accepts. Not chosen: a per-phone key made by the installer (protects only
 where the bootloader can be locked again with an own key); a project-signed file per model (a phone would work
 only after its model was submitted, against D15).

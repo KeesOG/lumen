@@ -86,8 +86,28 @@ impl std::fmt::Display for Error {
 /// The settings come first on purpose: whatever cuts the ramdisk short (a bootloader, a kernel that stops at the
 /// first archive) then leaves no `/init`, so Lumen cannot start at all. It can never start without try mode.
 pub fn try_archive(archive: &[u8], limit_secs: u64) -> Vec<u8> {
+    with_settings(
+        archive,
+        &format!("# written by the installer for one start from memory\ntry=1\nlimit={limit_secs}\n"),
+    )
+}
+
+/// Lumen's ramdisk for one phone (D104): the dm-verity values the installer read from that phone's verified-boot
+/// images (`pin_lines`: one line per partition, as `avb::Hashtree::pin_line` writes them), in front of `archive`
+/// as it was signed. Plain values only; init takes nothing else from this file.
+pub fn phone_archive(archive: &[u8], pin_lines: &[String]) -> Vec<u8> {
+    let mut conf = String::from("# written by the installer: values read from this phone (D104)\n");
+    for l in pin_lines.iter().filter(|l| !l.contains('\n')) {
+        conf.push_str("verity=");
+        conf.push_str(l);
+        conf.push('\n');
+    }
+    with_settings(archive, &conf)
+}
+
+/// A small archive holding the installer's settings file, then `archive` as it was signed.
+fn with_settings(archive: &[u8], conf: &str) -> Vec<u8> {
     let mut extra = crate::cpio::Archive::new();
-    let conf = format!("# written by the installer for one start from memory\ntry=1\nlimit={limit_secs}\n");
     extra.dir("lumen");
     extra.file("lumen/install.conf", 0o644, conf.as_bytes());
     let mut out = extra.finish();
@@ -183,6 +203,22 @@ mod tests {
         img.extend_from_slice(&ramdisk);
         img.resize(8192, 0);
         img
+    }
+
+    #[test]
+    fn the_phones_values_go_in_front_one_line_each() {
+        let mut signed = crate::cpio::Archive::new();
+        signed.file("init", 0o755, b"lumen");
+        let signed = signed.finish();
+        let lines = vec!["vendor 1 2 3".to_string(), "bad\ntry=1".to_string(), "product 4 5 6".to_string()];
+        let both = phone_archive(&signed, &lines);
+        assert!(both.ends_with(&signed));
+        let front = both.len() - signed.len();
+        assert_eq!(front % 4, 0);
+        let text = String::from_utf8_lossy(&both[..front]).into_owned();
+        assert!(text.contains("verity=vendor 1 2 3\nverity=product 4 5 6\n"));
+        // A value with a line break could add a setting of its own: left out.
+        assert!(!text.contains("try=1"));
     }
 
     #[test]
