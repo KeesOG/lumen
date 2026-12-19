@@ -183,6 +183,102 @@ fn plain_nodes(name: &str, slot_suffix: Option<&str>) -> Vec<String> {
 /// the logical partitions in `super`, or on a phone without one (Android 8 and 9 layouts) the plain partitions.
 /// Returns one summary line per partition.
 pub fn mount_logical() -> io::Result<Vec<String>> {
+    mount_some(None)
+}
+
+/// Lumen's programs partition alone: after set-up mode wrote its image (D105).
+pub fn mount_programs() -> io::Result<Vec<String>> {
+    mount_some(Some(PROGRAMS))
+}
+
+/// Whether Lumen's programs partition is mounted (a filesystem of its own where the ramdisk has a folder).
+pub fn programs_mounted() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let dev = |p: &str| fs::metadata(p).map(|m| m.dev()).ok();
+    dev(PROGRAMS_AT).is_some_and(|d| Some(d) != dev("/lumen"))
+}
+
+/// The values of Lumen's programs image from the signed pin file: None for an image that carries its programs
+/// in the ramdisk (no line), or whose line does not read.
+pub fn programs_pin() -> Option<avb::Hashtree> {
+    let text = fs::read_to_string("/lumen/verity").unwrap_or_default();
+    read_pins(&text).remove(PROGRAMS)?.ok()
+}
+
+/// The name of the writable mapping set-up mode gets, and its node.
+const SETUP_MAP: &str = "lumen-setup";
+pub const SETUP_NODE: &str = "/dev/block/mapper/lumen-setup";
+
+/// A writable block device of exactly the sectors of Lumen's programs partition, `bytes` large at least, for
+/// set-up mode (D105). The partition is added to the table of logical partitions when it is not there: this is
+/// the one place Lumen writes to `super`'s table, with copies `lp::add_partition` read back before handing
+/// them out, each copy on storage before the next is written. On a phone without that table: the plain
+/// partition of that name, if the phone has one. Returns the node and what was done, for the log.
+pub fn setup_node(bytes: u64) -> io::Result<(String, Vec<String>)> {
+    use std::io::Write;
+    let boot = props::Boot::read();
+    let super_path =
+        super_node(&boot).ok_or_else(|| other("the bootloader's super partition name is not a name".into()))?;
+    let suffix = boot.slot_suffix.as_deref();
+    if !Path::new(&super_path).exists() {
+        let node = plain_nodes(PROGRAMS, suffix).into_iter().find(|n| Path::new(n).exists()).ok_or_else(|| {
+            other(format!("no table of logical partitions and no partition named {PROGRAMS}: no place for Lumen's programs on this phone yet (AUDIT U10)"))
+        })?;
+        return Ok((node.clone(), vec![format!("the plain partition {node}")]));
+    }
+    let g = lp::geometry(&read_head(&super_path, 12288)?).map_err(|e| other(e.0))?;
+    let need = lp::needed_bytes(&g).ok_or_else(|| other("LP metadata slots larger than memory".into()))?;
+    let head = read_head(&super_path, need)?;
+    let added = lp::add_partition(&head, PROGRAMS, bytes).map_err(|e| other(e.0))?;
+    let mut lines = Vec::new();
+    if added.writes.is_empty() {
+        lines.push(format!("partition {PROGRAMS} is in the table: {} sectors at {}", added.sectors, added.start));
+    } else {
+        let mut f = fs::OpenOptions::new().write(true).open(&super_path)?;
+        for (at, copy) in &added.writes {
+            f.seek(io::SeekFrom::Start(*at))?;
+            f.write_all(copy)?;
+            f.sync_data()?;
+        }
+        lines.push(format!(
+            "partition {PROGRAMS} added to the table of logical partitions ({} copies written): {} sectors at {}",
+            added.writes.len(),
+            added.sectors,
+            added.start
+        ));
+    }
+    let slot = u32::from(boot.second_slot).min(g.metadata_slot_count.saturating_sub(1));
+    let meta = lp::parse(&head, slot).map_err(|e| other(e.0))?;
+    let bd = meta
+        .block_devices
+        .get(added.device as usize)
+        .ok_or_else(|| other(format!("no block device {}", added.device)))?;
+    let on = partition_node(&bd.partition, bd.slot_suffixed, suffix)
+        .ok_or_else(|| other(format!("super names a block device that is not a partition name: {:?}", bd.partition)))?;
+    let device = dm::device_of(on)?;
+    let control = dm::Control::open()?;
+    fs::create_dir_all("/dev/block/mapper")?;
+    if control.status(SETUP_MAP)?.is_some() {
+        control.remove(SETUP_MAP)?;
+    }
+    let target = dm::Linear { sectors: added.sectors, device, start: added.start }.into();
+    let (major, minor) = control.create(SETUP_MAP, &[target], false)?;
+    let _ = fs::remove_file(SETUP_NODE);
+    lsys::make_node(SETUP_NODE, lsys::S_IFBLK, 0o600, major, minor)?;
+    Ok((SETUP_NODE.to_string(), lines))
+}
+
+/// Set-up is over: the writable mapping goes (the partition is opened read-only, through dm-verity).
+pub fn setup_done() {
+    let _ = fs::remove_file(SETUP_NODE);
+    if let Ok(control) = dm::Control::open() {
+        let _ = control.remove(SETUP_MAP);
+        // A read-only mapping left by the mount that failed before set-up would still show what it read then.
+        let _ = control.remove(PROGRAMS);
+    }
+}
+
+fn mount_some(only: Option<&str>) -> io::Result<Vec<String>> {
     let boot = props::Boot::read();
     let super_path =
         super_node(&boot).ok_or_else(|| other("the bootloader's super partition name is not a name".into()))?;
@@ -209,7 +305,7 @@ pub fn mount_logical() -> io::Result<Vec<String>> {
     let pins = Pins::new(&read("/lumen/verity"), &read(crate::INSTALL_CONF));
     if !Path::new(super_path).exists() {
         lines.push("no super partition: the plain partitions by name".into());
-        for name in PLAIN {
+        for name in PLAIN.into_iter().filter(|n| only.is_none_or(|o| o == *n)) {
             let Some(node) = plain_nodes(name, suffix).into_iter().find(|n| Path::new(n).exists()) else { continue };
             let r = dm::device_of(&node).and_then(|dev| {
                 let label = node.rsplit('/').next().unwrap_or(name).to_string();
@@ -240,6 +336,9 @@ pub fn mount_logical() -> io::Result<Vec<String>> {
             lines.push(format!("{}: the other slot's, left alone", p.name));
             continue;
         };
+        if only.is_some_and(|o| o != at) {
+            continue;
+        }
         let r = (|| -> io::Result<String> {
             let targets = p
                 .extents

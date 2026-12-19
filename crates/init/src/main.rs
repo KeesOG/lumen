@@ -19,6 +19,7 @@ mod logsink;
 mod pinscreen;
 mod propsvc;
 mod services;
+mod setup;
 mod shutdown;
 mod splash;
 mod storage;
@@ -485,6 +486,9 @@ fn storage_and_modules() -> bool {
                     log(&format!("kernel modules: {l}"));
                 }
             }
+            // An image whose programs live on their own partition, and that partition is not (yet) the one the
+            // signed ramdisk names: set-up mode (D105), until it is.
+            setup::until_programs();
             // The vendor's policy is read beside the rest (D82): it is needed when the vendor's services start.
             hal::read_policy_early();
         }

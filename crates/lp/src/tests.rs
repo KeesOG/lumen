@@ -324,16 +324,16 @@ fn real_tables_if_present() {
     for (name, d) in heads {
         let g = geometry(&d).unwrap();
         let old = parse(&d, 0).unwrap();
-        let a = add_partition(&d, "lumen", 64 << 20).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let a = add_partition(&d, "lumen_test", 64 << 20).unwrap_or_else(|e| panic!("{name}: {e}"));
         let new = written(&d, &a.writes);
         for slot in 0..g.metadata_slot_count {
             let m = parse(&new, slot).unwrap();
             assert_eq!(m.partitions[..m.partitions.len() - 1], parse(&d, slot).unwrap().partitions[..], "{name}");
-            assert_eq!(m.partition("lumen").unwrap().sectors(), 64 << 11, "{name}");
+            assert_eq!(m.partition("lumen_test").unwrap().sectors(), 64 << 11, "{name}");
         }
         no_overlap(&new);
         println!(
-            "{name}: v{}.{}, {} slots, {} partitions; lumen at sector {} of device {}",
+            "{name}: v{}.{}, {} slots, {} partitions; a new one at sector {} of device {}",
             old.version.0,
             old.version.1,
             g.metadata_slot_count,

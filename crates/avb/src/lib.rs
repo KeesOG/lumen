@@ -332,6 +332,24 @@ impl Hashtree {
         Some((values, tree))
     }
 
+    /// The size of the hash tree [`Hashtree::build`] makes for these values: what follows the data of one of
+    /// Lumen's own images. None for sizes that are not such an image's.
+    pub fn built_tree_len(&self) -> Option<u64> {
+        const BLOCK: u64 = 4096;
+        if self.data_block != 4096 || self.hash_block != 4096 || !self.image_size.is_multiple_of(BLOCK) {
+            return None;
+        }
+        let (mut blocks, mut total) = (self.image_size.checked_div(BLOCK)?, 0u64);
+        if blocks < 2 {
+            return None;
+        }
+        while blocks > 1 {
+            blocks = blocks.div_ceil(128);
+            total = total.checked_add(blocks)?;
+        }
+        total.checked_mul(BLOCK)
+    }
+
     /// Whether a partition of `size` bytes can be the image these values describe: the data, its hash tree and
     /// its error-correction data all lie inside it. False for a partition that was replaced by a smaller image
     /// since the values were made (D47 (3)).

@@ -1,17 +1,21 @@
 //! lumd: the phone side of the Lumen bridge (D22, docs/LUMBRIDGE.md).
 //!
-//! `lumd [--usb] [--tcp PORT] [--allow-reboot]`. USB: own configfs gadget + FunctionFS (any phone with a UDC).
+//! `lumd [--usb] [--tcp PORT] [--allow-reboot] [--setup NODE]`. USB: own configfs gadget + FunctionFS (any phone with a UDC).
 //! TCP binds 127.0.0.1 only: network access waits for an encrypted session (D62 (3)).
 //!
 //! Two builds (D42, D62): the dev build (feature `dev`, dev images only) is the open bridge; the release build lets
 //! in only hosts that sign the session's challenge with a key approved on the phone, and init starts it only when
 //! developer mode is switched on at boot.
+//!
+//! `--setup NODE` is set-up mode (D105, [`setup`]): the only thing taken, from any computer, is Lumen's programs
+//! image, written to NODE and kept only if it is the image the signed ramdisk names.
 
 mod builtins;
 mod events;
 mod gate;
 mod inject;
 mod session;
+mod setup;
 mod usb;
 
 use std::net::TcpListener;
@@ -39,12 +43,21 @@ fn main() {
         match args[i].as_str() {
             "--usb" => want_usb = true,
             "--allow-reboot" => ALLOW_REBOOT.store(true, Ordering::Relaxed),
+            "--setup" => {
+                i += 1;
+                if let Err(e) = setup::begin(args.get(i).map(String::as_str).unwrap_or_default()) {
+                    eprintln!("lumd: set-up: {e}");
+                    std::process::exit(2);
+                }
+            }
             "--tcp" => {
                 i += 1;
                 tcp = Some(args.get(i).and_then(|p| p.parse().ok()).unwrap_or(lumproto::TCP_PORT));
             }
             a => {
-                eprintln!("lumd: unknown argument {a}\nusage: lumd [--usb] [--tcp PORT] [--allow-reboot]");
+                eprintln!(
+                    "lumd: unknown argument {a}\nusage: lumd [--usb] [--tcp PORT] [--allow-reboot] [--setup NODE]"
+                );
                 std::process::exit(2);
             }
         }

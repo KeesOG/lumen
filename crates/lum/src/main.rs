@@ -28,6 +28,7 @@ const USAGE: &str = "usage: lum [--tcp HOST:PORT] [--auth] <command>
   push <local> <remote>   copy a file to the phone
   write <remote> <text>   write text into an existing file in place (a sysfs knob, e.g. the backlight)
   install <app.lum>       install or update an app through the phone's appd (A3, D54)
+  setup <programs image>  send Lumen's programs image to a phone in set-up mode (D105); the phone proves it
   pull [--len N] <remote> <local>
                           copy a file from the phone (only its first N bytes with --len: partition headers)
   logs                    kernel log, live (Ctrl-C stops)
@@ -369,6 +370,12 @@ fn main() {
             let mut words = vec!["run"];
             words.extend(line.split_whitespace());
             call(&mut connect(tcp), &words, None, &mut io::stdout())
+        }
+        ["setup", image] => {
+            // D105: the programs image for a phone in set-up mode; the phone keeps it only if it is the image
+            // its signed start-up names, and says so.
+            let f = File::open(image).unwrap_or_else(|e| die(format!("{image}: {e}")));
+            call(&mut connect(tcp), &["system-image"], Some(Box::new(f)), &mut io::stdout())
         }
         ["push", local, remote] => {
             let f = File::open(local).unwrap_or_else(|e| die(format!("{local}: {e}")));

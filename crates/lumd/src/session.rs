@@ -52,7 +52,7 @@ pub fn send(out: &Out, kind: Kind, stream: u32, payload: &[u8]) -> io::Result<()
     Ok(())
 }
 
-fn exit(out: &Out, stream: u32, status: i32, msg: &str) {
+pub fn exit(out: &Out, stream: u32, status: i32, msg: &str) {
     let _ = send(out, Kind::Exit, stream, &exit_payload(status, msg));
 }
 
@@ -148,7 +148,11 @@ pub fn run(mut input: Box<dyn Read + Send>, output: Box<dyn Write + Send>, packe
                     return format!("auth: {e}");
                 }
             }
-            Kind::Open if !authed && !open => {
+            // Set-up mode (D105): one service, for any computer; the image proves itself.
+            Kind::Open if crate::setup::active() && !crate::setup::is_request(&f.payload) => {
+                exit(&out, f.stream, 1, "set-up mode: this phone takes only Lumen's programs image now (D105)");
+            }
+            Kind::Open if !authed && !open && !crate::setup::active() => {
                 exit(&out, f.stream, 1, "not authenticated: the bridge needs an approved computer (D62)");
             }
             Kind::Open => {
@@ -184,6 +188,10 @@ fn serve(words: Vec<String>, id: u32, rx: Receiver<Frame>, out: Out) {
     let args: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
     let service = words.first().map_or("", String::as_str);
     // Services that take no input drop their queue at once: frames the host sends them are refused, never queued.
+    if crate::setup::active() || service == crate::setup::SERVICE {
+        // Nothing else is reachable in set-up mode, whatever the session loop let through.
+        return crate::setup::serve(service, id, rx, &out);
+    }
     let input = matches!(service, "run" | "push" | "write" | "logs" | "input");
     if !input {
         drop(rx);

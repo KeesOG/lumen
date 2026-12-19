@@ -1260,6 +1260,8 @@ dependencies = [
 name = "lumd"
 version = "0.1.0"
 dependencies = [
+ "avb",
+ "crypto",
  "display",
  "input",
  "lsys",

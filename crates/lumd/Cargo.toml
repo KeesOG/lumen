@@ -23,6 +23,8 @@ display = { path = "../display" }
 pngw = { path = "../pngw" }
 shotproto = { path = "../shotproto" }
 input = { path = "../input" }
+avb = { path = "../avb" }
+crypto = { path = "../crypto" }
 
 [lints]
 workspace = true
