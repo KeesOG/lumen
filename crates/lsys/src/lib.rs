@@ -225,12 +225,41 @@ pub fn mount_fs(src: &str, target: &str, fstype: &str, flags: u64, data: &str) -
 /// Makes block device `path` read-only in the kernel (BLKROSET) until reboot: no write reaches it after this,
 /// whatever later opens or mounts it.
 pub fn block_read_only(path: &str) -> io::Result<()> {
+    block_set_read_only(path, true)
+}
+
+fn block_set_read_only(path: &str, read_only: bool) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     const BLKROSET: u64 = 0x125d;
     let f = std::fs::File::open(path)?;
-    let on: i32 = 1;
+    let on: i32 = read_only.into();
     // SAFETY: valid descriptor; BLKROSET reads one int.
     if unsafe { ioctl(f.as_raw_fd(), BLKROSET, &raw const on) } < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// A block device opened for one write of Lumen's own: writable while this lives, read-only in the kernel again
+/// when it is dropped (if it was before). Anything else (a file, a device that was writable) is left as it is.
+pub struct Writable {
+    relock: Option<String>,
+}
+
+/// Lifts the kernel's read-only hold on block device `path` for as long as the result lives.
+pub fn block_writable(path: &str) -> io::Result<Writable> {
+    use std::os::unix::fs::FileTypeExt;
+    if !std::fs::metadata(path)?.file_type().is_block_device() || !block_is_read_only(path)? {
+        return Ok(Writable { relock: None });
+    }
+    block_set_read_only(path, false)?;
+    Ok(Writable { relock: Some(path.to_string()) })
+}
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        if let Some(path) = self.relock.take() {
+            // Nothing to do about a failure here but leave it writable, as it was held for the write.
+            let _ = block_set_read_only(&path, true);
+        }
+    }
 }
 
 /// Whether the kernel holds block device `path` read-only (BLKROGET).

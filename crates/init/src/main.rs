@@ -30,7 +30,7 @@ mod vendorboot;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Write};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -107,6 +107,9 @@ fn main() {
     step("mount /dev", lsys::mount_fs("tmpfs", "/dev", "tmpfs", MS_NOSUID, "mode=0755"));
     step("mount /tmp", lsys::mount_fs("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777"));
     if cfg!(feature = "dev") {
+        // The kernel's record of its last crash (where it keeps one), for the developer to read: a missing
+        // filesystem is no fault.
+        let _ = lsys::mount_fs("pstore", "/sys/fs/pstore", "pstore", MS_NOSUID | MS_NODEV | MS_NOEXEC, "");
         // Where the bridge puts pushed programs (vendor::PROGRAM_DIRS, dev builds only, D42): made by init on the
         // fresh /tmp before anyone else runs, root's and 0755, so only root can place a program there.
         use std::os::unix::fs::DirBuilderExt;
@@ -117,6 +120,10 @@ fn main() {
     log(&format!("Lumen {} starting", env!("CARGO_PKG_VERSION")));
     // The standard library's random numbers (every HashMap takes one) come from this node on kernels older than
     // 5.6 while the kernel's pool is still filling, and it panics without it: there before any other code runs.
+    // It first waits on /dev/random for the pool, so that node is needed as much (seen on the reference phone:
+    // "failed to generate random data: NotFound" 1.35 s after power-on, a kernel panic, in a start whose pool
+    // was not ready yet).
+    step("/dev/random", lsys::make_node("/dev/random", lsys::S_IFCHR, 0o666, 1, 8));
     step("/dev/urandom", lsys::make_node("/dev/urandom", lsys::S_IFCHR, 0o666, 1, 9));
     step("printk_devkmsg=on", devkmsg);
     // S16: the kernel's hardening switches, before any other program runs.
@@ -548,6 +555,9 @@ fn storage_and_modules(splash: &mut Option<splash::Splash>) -> bool {
 /// The PIN (D59, D60) and /data; the splash back when it still runs. Developer mode is turned on later, in
 /// Settings (D87, [`keyguard`]).
 fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
+    if !try_mode() {
+        log(&format!("storage: every partition but Lumen's own: {}", devnodes::locked_report()));
+    }
     if try_mode() {
         // Storage that came with a driver module is locked by now too.
         log(&format!("try mode: {}", devnodes::locked_report()));
@@ -704,7 +714,9 @@ fn clear_bcb(part: &str) {
         if !cmd.starts_with(b"boot-recovery") {
             return Ok(false);
         }
-        f.rewind()?;
+        drop(f);
+        let _held = lsys::block_writable(&path)?;
+        let mut f = OpenOptions::new().write(true).open(&path)?;
         f.write_all(&[0u8; 32])?;
         f.sync_all()?;
         Ok(true)

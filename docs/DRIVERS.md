@@ -130,3 +130,16 @@ Corpus (15 phones with a policy): the charging signal names daemons on 2 (the re
 `thermal-engine` and its power-off charging program); on Qualcomm phones the chargers' daemons are kept off in
 the script and started by name elsewhere, which this rule does not follow. Still open: `nvram_daemon`
 (calibration to Wi-Fi, Bluetooth, sensors), gauge daemon "init failed" x4 a start (unchanged).
+
+**Partition lock (D115), built and on the reference phone, 2026-12-19.** 35 partitions held read-only by the
+kernel (`nvram`, `proinfo`, `nvdata`, `boot` read back as 1; `userdata` and `super` 0); Lumen's installer
+wrote `boot` through it five times, read back identical; Wi-Fi online, no late frame. Not covered yet: the
+whole-disk node (`mmcblk0`) stays writable, since on newer kernels a read-only disk makes every partition
+read-only (the eMMC boot areas are read-only by the kernel's own default); a card's or USB disk's partitions
+are locked too on a phone whose bootloader names no storage controller. `nvram_daemon` is **not started
+yet**: the whole-disk node comes first, and no rule read from what the vendor ships picks it without also
+picking the modem's starter (both may write the same partitions and files by the policy).
+Found on the way: std waits on `/dev/random` before it reads `/dev/urandom` while the kernel's pool fills;
+init now makes that node first too (the crash store held an init panic "failed to generate random data:
+NotFound" at 1.35 s of unknown date; six starts after the change showed none new). Dev builds mount the
+kernel's crash store at `/sys/fs/pstore`.

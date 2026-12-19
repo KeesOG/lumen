@@ -801,3 +801,9 @@ demand. The maker's loggers and crash collectors are never started. No Android p
 (device safety). Daemons that save state there (calibration, battery learning) see a writable copy kept on
 Lumen's encrypted data, made from the real partition; the real one is never at risk.
 
+**D115 · 2026-12-19 · Installed: every partition but Lumen's own is read-only in the kernel.** From the moment
+its node exists, each partition of the phone's storage is held read-only (BLKROSET), but Lumen's data and the
+partition the logical partitions are mapped from. Lumen's own writers (the installer through the bridge, the
+boot-command clear, the partition table) lift the hold for their one write. It stops the ordinary writes of a
+vendor daemon running as root (the calibration daemon is made to write `nvram` and `proinfo`); it does not
+stop an attacker who is root, who can lift it. Only then is the calibration daemon started.

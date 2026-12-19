@@ -179,6 +179,7 @@ pub fn serve(service: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
             let _ = p.write_all(&[b]);
         }
     };
+    let held = lsys::block_writable(&node);
     let r = fs::OpenOptions::new().read(true).write(true).open(&node).map_err(|e| format!("{node}: {e}")).and_then(
         |mut f| {
             let n = receive(&mut f, &values, chunks, &mut said)?;
@@ -186,6 +187,7 @@ pub fn serve(service: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
             Ok(n)
         },
     );
+    drop(held);
     match r {
         Ok(n) => {
             crate::log(&format!("set-up: programs image written and proven ({n} bytes); handing over to init"));

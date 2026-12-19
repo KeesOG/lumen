@@ -457,6 +457,8 @@ fn write_in_place(path: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
         }
     }
     let r = (|| -> io::Result<u64> {
+        // init holds every partition but Lumen's data read-only in the kernel: lifted for this write only.
+        let _held = lsys::block_writable(path)?;
         let mut f = fs::OpenOptions::new().write(true).open(path)?;
         let mut n = 0u64;
         for fr in &rx {

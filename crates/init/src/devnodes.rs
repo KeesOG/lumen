@@ -43,6 +43,17 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
     if node && kind == lsys::S_IFBLK && crate::try_mode() && get("DEVPATH").is_some_and(|p| hardware(&p)) {
         lock(&path);
     }
+    // Installed: every partition of the phone's storage but the ones Lumen keeps its own data on is held
+    // read-only from the moment its node exists (D115). The vendor's daemons run as root and some are made to
+    // write the maker's calibration partitions; Lumen's own writers lift the hold for their one write.
+    if node
+        && kind == lsys::S_IFBLK
+        && !crate::try_mode()
+        && get("DEVPATH").is_some_and(|p| hardware(&p))
+        && get("PARTNAME").is_some_and(|p| !keeps_writable(&p, &props::Boot::read()))
+    {
+        lock(&path);
+    }
     if node {
         changed();
     }
@@ -87,6 +98,20 @@ fn on_boot_device(path: &str, boot: &[String]) -> bool {
 /// in memory (zram, loop, device-mapper: `/devices/virtual/…`).
 fn hardware(path: &str) -> bool {
     !path.starts_with("/devices/virtual/")
+}
+
+/// Lumen's own data.
+const DATA_PARTITION: &str = "userdata";
+/// Where a phone with dynamic partitions keeps their table, when the bootloader names no other.
+const SUPER: &str = "super";
+
+/// Whether partition `name` stays writable when installed: Lumen's data, and the partition the logical
+/// partitions are mapped from (the kernel refuses a writable mapping over a read-only device, and Lumen's
+/// programs are written through one).
+fn keeps_writable(name: &str, boot: &props::Boot) -> bool {
+    let slot = boot.slot_suffix.as_deref().unwrap_or_default();
+    let is = |base: &str| name == base || (!slot.is_empty() && name.strip_prefix(base) == Some(slot));
+    is(DATA_PARTITION) || is(boot.super_partition.as_deref().unwrap_or(SUPER))
 }
 
 /// The storage devices try mode holds read-only: (locked and confirmed by the kernel, those that failed).
@@ -300,6 +325,30 @@ impl Hotplug {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lumens_data_and_the_logical_partitions_home_stay_writable() {
+        let plain = props::Boot::default();
+        for (name, keeps) in [
+            ("userdata", true),
+            ("super", true),
+            ("nvram", false),
+            ("proinfo", false),
+            ("userdata2", false),
+            ("super_b", false),
+            ("boot", false),
+            ("", false),
+        ] {
+            assert_eq!(keeps_writable(name, &plain), keeps, "{name}");
+        }
+        let slotted = props::Boot {
+            slot_suffix: Some("_b".into()),
+            super_partition: Some("system".into()),
+            ..Default::default()
+        };
+        assert!(keeps_writable("system_b", &slotted) && keeps_writable("userdata", &slotted));
+        assert!(!keeps_writable("system_a", &slotted) && !keeps_writable("super", &slotted));
+    }
 
     #[test]
     fn ignores_non_kernel_and_unknown() {

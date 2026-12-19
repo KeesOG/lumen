@@ -319,6 +319,7 @@ pub fn setup_node(bytes: u64) -> io::Result<(String, Vec<String>)> {
     if added.writes.is_empty() {
         lines.push(format!("partition {PROGRAMS} is in the table: {} sectors at {}", added.sectors, added.start));
     } else {
+        let _held = lsys::block_writable(&super_path)?;
         let mut f = fs::OpenOptions::new().write(true).open(&super_path)?;
         for (at, copy) in &added.writes {
             f.seek(io::SeekFrom::Start(*at))?;
