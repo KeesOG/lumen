@@ -38,9 +38,13 @@ enum Disk {
     LateUsb,
     /// As `Virtio`, with a second disk on the other USB controller whose partitions carry the same names.
     WithCard,
+    /// The virtio disk, started the way the installer's `try` starts a phone.
+    Try,
 }
 /// How long the virtual phone gets (the CPU is emulated: a start takes about half a minute).
 const LIMIT: Duration = Duration::from_secs(240);
+/// How long the try run lasts before Lumen restarts by itself.
+const TRY_SECS: u64 = 12;
 
 fn put(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -117,7 +121,12 @@ fn disk(dir: &Path) -> R<PathBuf> {
     let _ = fs::remove_file(&path);
     sh(Command::new("truncate").arg("-s").arg("160M").arg(&path))?;
     let parts = ["misc", "system_a", "vendor_a", "vendor_b"];
-    let table: String = parts.iter().map(|p| format!("name={p}, size=32M\n")).collect();
+    // `userdata` stands for another system's data: bytes Lumen does not know, which a try must leave as they are.
+    let table: String = parts
+        .iter()
+        .map(|p| format!("name={p}, size=32M\n"))
+        .chain(["name=userdata, size=16M\n".to_string()])
+        .collect();
     let mut sfdisk = Command::new("sfdisk")
         .arg("-q")
         .arg(&path)
@@ -154,6 +163,17 @@ fn disk(dir: &Path) -> R<PathBuf> {
             .arg(&path)
             .arg("30M"))?;
     }
+    let line = dump.lines().find(|l| l.contains("name=\"userdata\"")).ok_or("sfdisk -d: userdata")?;
+    let start: u64 = line
+        .split("start=")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.trim().parse().ok())
+        .ok_or("sfdisk -d: start of userdata")?;
+    use std::io::{Seek, SeekFrom};
+    let mut f = fs::OpenOptions::new().write(true).open(&path).map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::Start(start * 512)).map_err(|e| e.to_string())?;
+    f.write_all(&b"another system's data ".repeat(190_000)).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -249,6 +269,13 @@ pub fn run(device: &str) -> R<()> {
     initrd.extend_from_slice(&trailer);
     fs::write(dir.join("kernel"), &kernel).map_err(|e| e.to_string())?;
     fs::write(dir.join("initrd"), &initrd).map_err(|e| e.to_string())?;
+    // The same phone started once by the installer's `try`: the signed archive plus the installer's settings.
+    let tried =
+        bootimg::gki::with_ramdisk(&init_boot, &packing.pack(&bootimg::phone::try_archive(&archive, TRY_SECS)))?;
+    let mut initrd = vendor_boot[vendor.ramdisk.clone()].to_vec();
+    initrd.extend_from_slice(&tried[bootimg::gki::Boot::parse(&tried)?.ramdisk]);
+    initrd.extend_from_slice(&bootconfig_trailer(initrd.len(), &config));
+    fs::write(dir.join("initrd-try"), &initrd).map_err(|e| e.to_string())?;
     let disk = disk(&dir)?;
     println!(
         "virt: kernel {} MiB (from boot v4), vendor ramdisk {} KiB + Lumen's {} KiB as {packing:?} (init_boot v4), \
@@ -264,10 +291,25 @@ pub fn run(device: &str) -> R<()> {
         ("virtio disk", Disk::Virtio),
         ("USB disk, plugged in late", Disk::LateUsb),
         ("a card with the same partition names", Disk::WithCard),
+        ("try mode: started once from memory on a phone with another system's data", Disk::Try),
     ];
     for (name, kind) in runs {
         let start = Instant::now();
-        let proof = phone(&dir, &qemu, &local, &disk, kind)?;
+        let before = crate::sha256_file(&disk)?;
+        let mut proof = phone(&dir, &qemu, &local, &disk, kind)?;
+        // The whole disk, byte for byte: a try may not change one of them.
+        if kind == Disk::Try {
+            let after = crate::sha256_file(&disk)?;
+            if after != before {
+                return Err(format!(
+                    "virt: the try changed the phone's storage (sha256 {before} before, {after} after)"
+                ));
+            }
+            proof.push(format!(
+                "the disk is byte for byte as before the try (sha256 {})",
+                before.get(..16).unwrap_or("")
+            ));
+        }
         println!("virt: {name}");
         for p in &proof {
             println!("virt:   {p}");
@@ -336,7 +378,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         .arg("-kernel")
         .arg(dir.join("kernel"))
         .arg("-initrd")
-        .arg(dir.join("initrd"))
+        .arg(dir.join(if kind == Disk::Try { "initrd-try" } else { "initrd" }))
         .args(["-append", "console=ttyAMA0 earlycon ignore_loglevel bootconfig panic=-1"])
         .arg("-drive")
         .arg(format!("if=none,file={},format=raw,id=d0", disk.display()));
@@ -378,7 +420,8 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     let ended = loop {
         match rx.recv_timeout(LIMIT.saturating_sub(start.elapsed())) {
             Ok(line) => {
-                let end = line.contains("lumen-init: storage: done")
+                let end = (line.contains("lumen-init: storage: done") && kind != Disk::Try)
+                    || line.contains("lumen-init: time limit reached")
                     || line.contains("lumen-init: storage: no storage")
                     || line.contains("Kernel panic");
                 if late && line.contains("lumen-init: kernel modules: /lib/modules") {
@@ -429,6 +472,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         Disk::Virtio => "virt.log",
         Disk::LateUsb => "virt-usb.log",
         Disk::WithCard => "virt-card.log",
+        Disk::Try => "virt-try.log",
     };
     fs::write(logs.join(file), log.join("\n") + "\n").map_err(|e| e.to_string())?;
 
@@ -471,6 +515,26 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     }
     if ours.iter().any(|l| l.contains("failed (first")) {
         return Err(format!("virt: modules failed to load: {:?}", proof.get(1)));
+    }
+    if kind == Disk::Try {
+        // The report after the storage step (the disk's driver is a module: the first report comes before it).
+        // The disk and its five partitions, each read back from the kernel as read-only.
+        let locked = ours.iter().rev().find(|l| l.contains("storage devices held read-only by the kernel"));
+        let count = locked.and_then(|l| l.split("try mode: ").nth(1)?.split(' ').next()?.parse::<u32>().ok());
+        if count != Some(6) {
+            return Err(format!(
+                "virt: try mode held {count:?} storage devices read-only, not the disk and its 5 partitions"
+            ));
+        }
+        proof.push(line("the storage held read-only", &["try mode: 6 storage devices held read-only by the kernel"])?);
+        proof.push(line("data in memory, the data partition not opened", &["data: try mode: /data in memory"])?);
+        proof.push(line("the try ending by itself", &["time limit reached"])?);
+        if ours.iter().any(|l| l.contains("NOT locked")) {
+            return Err("virt: try mode could not lock a storage device".into());
+        }
+        if ours.iter().any(|l| l.contains("pin: ")) {
+            return Err("virt: try mode asked for a PIN (it went to the data partition)".into());
+        }
     }
     if kind == Disk::WithCard {
         // The card was there first (its node is logged) and has the names; the phone's own disk (virtio: block

@@ -79,19 +79,44 @@ Rules the tools keep on every phone:
 
 ## 6. The installer for everyone (D102)
 
-A dedicated program, `lumen-install`, is the way onto any phone. Its first step is built: `check`, which only
-reads. Try it on any phone with a bootloader in fastboot mode; it cannot change anything:
+A dedicated program, `lumen-install`, is the way onto any phone. Two steps are built. `check` only reads; try
+it on any phone with a bootloader in fastboot mode, it cannot change anything:
 
 ```
 cargo run -p installer -- check
 ```
+
+`try` asks the bootloader to start Lumen once from the phone's memory, in **try mode**: Lumen holds every storage
+device of the phone read-only in the kernel, never opens the data partition, keeps its own data in memory, and
+restarts into the phone's own system when the time is up.
+
+```
+cargo xtask image                       # writes Lumen's ramdisk, its signature and your key under .private/
+cargo run -p installer -- try --boot <the phone's boot.img> \
+    --ramdisk .private/boot/lumen-ramdisk.cpio --key .private/keys/image.pub --limit 300
+```
+
+What is proven and what is not:
+
+- Try mode itself: on the virtual phone the whole disk, with a stand-in for another system's data on it, is
+  byte for byte the same after the try. On the reference phone 41 storage devices were held read-only, the home
+  screen came up, the phone restarted itself at the limit, and its data opened with the PIN afterwards.
+- Starting from memory: **not proven on any real phone.** The reference phone's bootloader takes the request
+  and then starts the installed system (the installer knows this model and refuses there). Some bootloaders do
+  this without saying so, which is why the installer tells you what to look for and never claims it worked.
+- If the try settings were ever dropped on the way, Lumen could not start at all: they sit in front of Lumen's
+  own files in the ramdisk, so a ramdisk cut short has no program to start.
+- The lock is the kernel's read-only flag: mounts and writes are refused. A maker's own program that sends raw
+  commands to the storage chip or the secure chip is not stopped by it. Lumen starts the maker's driver
+  helpers in try mode as always, with their data partitions read-only.
+- No release exists yet, so no project key is built in: `try` takes the key of your own build.
 
 The steps:
 
 | Step | What happens | Written to the phone |
 |---|---|---|
 | `lumen-install check` (built) | Finds the phone in fastboot mode, reads its model, lock state, slot and partition sizes, and says what is known about that model | Nothing |
-| `lumen-install try` (not built) | Starts Lumen once from memory, with a time limit that returns to your old system | Nothing |
+| `lumen-install try` (built; from memory not proven on a real phone) | Asks the bootloader to start Lumen once from memory in try mode, with a time limit that returns to your old system | Nothing |
 | `lumen-install install` (not built) | Only on models marked proven: keeps the original boot image, writes Lumen's, tells you first that user data is erased | `boot` or `init_boot` |
 | `lumen-install restore` (not built) | Puts the original boot image back | `boot` or `init_boot` |
 
@@ -108,7 +133,8 @@ What is still missing before it can serve other phones:
 | Screen on newer kernels (KMS) | Start-up screens (splash, PIN) built and shown on the virtual phone; the shell's GPU path on KMS is not built |
 | A real phone of each chip family | Only MediaTek so far |
 | Hardware key holders other than MediaTek's | Not built; such phones get the software-only PIN guard |
-| The installer itself | `check` built and run on the reference phone; `try`, `install`, `restore` not built (the reference phone installs through `xtask`) |
+| The installer itself | `check` and `try` built; `check` run on the reference phone, whose bootloader does not start images from memory; `install`, `restore` not built (the reference phone installs through `xtask`) |
+| One ramdisk for every phone | Not yet: the ramdisk still carries the reference phone's partition check values and its restart-flag partition |
 | Signed updates on the phone | Not built |
 
 Samsung phones are a special case: they have no fastboot mode, unlocking the bootloader erases the phone and

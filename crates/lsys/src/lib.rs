@@ -214,6 +214,20 @@ pub fn block_read_only(path: &str) -> io::Result<()> {
     if unsafe { ioctl(f.as_raw_fd(), BLKROSET, &raw const on) } < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
+/// Whether the kernel holds block device `path` read-only (BLKROGET).
+pub fn block_is_read_only(path: &str) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    const BLKROGET: u64 = 0x125e;
+    let f = std::fs::File::open(path)?;
+    let mut on: i32 = 0;
+    // SAFETY: valid descriptor; BLKROGET writes one int.
+    if unsafe { ioctl(f.as_raw_fd(), BLKROGET, &raw mut on) } < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(on != 0)
+    }
+}
+
 /// umount2(2) without flags: the filesystem is written out and released now, or an error (EBUSY while in use).
 pub fn unmount_now(target: &str) -> io::Result<()> {
     let t = cstr(target);

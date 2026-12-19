@@ -472,6 +472,7 @@ pub enum Checked {
 /// Checks `pin` against the key on the partition with the boot guard and D61's count (the last allowed wrong PIN
 /// erases the key: an [`Erased`] error); with `new`, keeps the key under it (D69). /data stays as it is.
 pub fn check_pin(pin: &[u8], new: Option<&[u8]>) -> io::Result<Checked> {
+    not_in_try_mode()?;
     let chip = pinkey::Hacc::open();
     let mut part = File::options().read(true).write(true).open(PART)?;
     let size = part.seek(SeekFrom::End(0))?;
@@ -515,8 +516,22 @@ pub enum Ask {
     NewPin,
 }
 
+/// The gate in front of every path to the data partition: in try mode (D102) it holds another system's data and
+/// is not opened, not even to read its header (a partition without Lumen's header is otherwise formatted).
+fn not_in_try_mode() -> io::Result<()> {
+    if crate::try_mode() { Err(other("try mode: the data partition is not touched".into())) } else { Ok(()) }
+}
+
+/// Try mode's /data: memory, a quarter of it at most, gone at the restart.
+pub fn memory_data() -> io::Result<String> {
+    fs::create_dir_all(MOUNT)?;
+    lsys::mount_fs("tmpfs", MOUNT, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOATIME, "mode=0771,size=25%")?;
+    Ok(format!("try mode: {MOUNT} in memory (nothing is kept); the phone's data partition is not opened"))
+}
+
 /// Reads the header and what this phone has, and says what to ask.
 pub fn ask() -> io::Result<Ask> {
+    not_in_try_mode()?;
     let chip = pinkey::Hacc::open().is_ok();
     let mut part = File::open(PART)?;
     let size = part.seek(SeekFrom::End(0))?;
@@ -548,6 +563,7 @@ pub fn guess_seconds() -> (f64, bool) {
 /// kind PermissionDenied, before anything is mapped. `new_pin` (D69): once `pin` opened the key, the same key is
 /// wrapped again under it (no data lost); if that fails the old PIN stays and the line says so.
 pub fn mount_data(pin: Option<&[u8]>, new_pin: Option<&[u8]>) -> io::Result<String> {
+    not_in_try_mode()?;
     let t0 = lsys::now_ns();
     // The Keymaster guard comes with the TEE client (A2 step 3); the chip guard where the SoC's key engine answers.
     let chip = pinkey::Hacc::open().ok();

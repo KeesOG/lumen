@@ -18,7 +18,8 @@ cargo xtask <cmd>
   image [--limit S] [--base P]  native Lumen image: stock kernel/DTB of partition P (default: the profile's
                         boot.base) + our ramdisk → .private/boot/lumen-<P>.img
                         (--limit: reboot to the normal boot after S seconds, default 600; 0 = none)
-                        (--with C: dev crate C at /lumen/C; --conf k=v: extra boot.conf line; both repeat)
+                        (--with C: dev crate C at /lumen/C; --conf k=v: extra boot.conf line; both repeat;
+                        --try S: as the installer's `try` starts it: try mode, ending after S seconds)
                         (--release: D42, no bridge and no /tmp/lumen; refused if any part still has them)
   kmod <name>           build kmod/<name> into a module for the phone's own kernel, its ABI read from the
                         vendor's modules + config in .private/kabi/<device>/ (D58)
@@ -67,6 +68,15 @@ fn main() -> ExitCode {
             }
             while let Some(c) = take_opt(&mut args, "--conf") {
                 extra.conf.push(c);
+            }
+            if let Some(s) = take_opt(&mut args, "--try") {
+                match s.parse() {
+                    Ok(secs) => extra.try_secs = Some(secs),
+                    Err(_) => {
+                        eprintln!("--try {s}: a number of seconds");
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
             image(&device, &limit, base.as_deref(), &extra).map(|_| ())
         }
@@ -366,6 +376,8 @@ struct Extra {
     /// D42: built without the `dev` feature: no open bridge (lumd only for approved computers in developer mode,
     /// D62); refused if a part is still the open bridge or names /tmp/lumen.
     release: bool,
+    /// The image as the installer's `try` starts it (D102): try mode, ending after this many seconds.
+    try_secs: Option<u64>,
 }
 
 /// What a release image must not contain (D42): the open bridge (its dev build logs this line) and the
@@ -628,42 +640,29 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // The ramdisk alone, for the corpus tool: it builds every corpus phone's image with it.
     fs::write(dir.join("lumen-ramdisk.cpio"), &archive).map_err(|e| e.to_string())?;
-    let (out, ramdisk_len) = match bootimg::gki::boot_version(&raw.stdout) {
-        // Header v3/v4 (`boot`, or `init_boot` on phones that have one): packed as the phone's own ramdisks are,
-        // since the bootloader hands the kernel the vendor's ramdisk with this one right after it.
-        Some(3 | 4) => {
-            let stock = bootimg::gki::Boot::parse(&raw.stdout)?;
-            let vendor = Command::new("zstd").args(["-dc", "-q"]).arg(backup.join("vendor_boot.img.zst")).output();
-            let vendor = vendor.ok().filter(|o| o.status.success()).map(|o| o.stdout);
-            let vendor_ramdisk = match &vendor {
-                Some(v) => v.get(bootimg::gki::VendorBoot::parse(v)?.ramdisk),
-                None => None,
-            };
-            let packing =
-                bootimg::gki::Packing::for_phone(raw.stdout.get(stock.ramdisk).unwrap_or_default(), vendor_ramdisk);
-            let packed = packing.pack(&archive);
-            (bootimg::gki::with_ramdisk(&raw.stdout, &packed)?, packed.len())
-        }
-        // v0-v2: an uncompressed newc archive when it fits (every kernel unpacks it, no RD_* config needed), else
-        // packed as the phone's own ramdisk is.
-        _ => {
-            let mut img = bootimg::BootImage::parse(&raw.stdout)?;
-            // A phone whose bootloader tells the kernel to skip the ramdisk (two slots, launched before Android
-            // 10; its profile says so, from the phone's own command line): the word is renamed in the kernel.
-            if prof.get("boot.skip_initramfs").map(String::as_str) == Some("true") {
-                match bootimg::kernel::without_skip_initramfs(&img.kernel)? {
-                    Some(k) => img.kernel = k,
-                    None => println!("image: boot.skip_initramfs is set, but this kernel does not know the word"),
-                }
-            }
-            let (out, _) = img.with_ramdisk(&archive, partition_size);
-            let len = bootimg::BootImage::parse(&out)?.ramdisk.len();
-            (out, len)
-        }
+    // D102: the ramdisk is what a release ships; the installer takes it only with this signature.
+    let ramdisk_sig = secret.sign_for(imgsig::RAMDISK_CONTEXT, &archive, random()?)?;
+    fs::write(dir.join("lumen-ramdisk.cpio.sig"), ramdisk_sig).map_err(|e| e.to_string())?;
+    let vendor = Command::new("zstd").args(["-dc", "-q"]).arg(backup.join("vendor_boot.img.zst")).output();
+    let vendor = vendor.ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let stock = bootimg::phone::Stock {
+        image: &raw.stdout,
+        vendor_ramdisk: vendor.as_deref().map(bootimg::phone::vendor_ramdisk).transpose()?,
+        room: Some(partition_size),
+        // From the phone's own command line, kept in its profile.
+        skips_ramdisk: prof.get("boot.skip_initramfs").map(String::as_str) == Some("true"),
     };
-    if out.len() > partition_size {
-        return Err(format!("image {} bytes > {base} partition {partition_size} bytes", out.len()));
+    // `--try`: the ramdisk as the installer's `try` sends it, to prove try mode on a phone whose bootloader does
+    // not start images from memory (the image goes to its test partition instead).
+    let archive = match extra.try_secs {
+        Some(secs) => bootimg::phone::try_archive(&archive, secs),
+        None => archive,
+    };
+    let built = bootimg::phone::image(&stock, &archive).map_err(|e| format!("{base}: {e}"))?;
+    if built.kernel == bootimg::phone::Kernel::NoWord {
+        println!("image: boot.skip_initramfs is set, but this kernel does not know the word");
     }
+    let (out, ramdisk_len) = (built.bytes, built.ramdisk_len);
     let path = dir.join(format!("lumen-{base}.img"));
     fs::write(&path, &out).map_err(|e| e.to_string())?;
     let sig = secret.sign(&out, random()?)?;

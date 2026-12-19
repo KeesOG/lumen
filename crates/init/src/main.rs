@@ -135,7 +135,9 @@ fn main() {
     step("mount /dev/pts", lsys::mount_fs("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0620"));
 
     let conf = config();
-    if let Some(p) = conf.get("bcb") {
+    if try_mode() {
+        log(&format!("try mode: {}", devnodes::locked_report()));
+    } else if let Some(p) = conf.get("bcb") {
         clear_bcb(p);
     }
     // D42: xtask writes which build the image is; a dev init in an image built as release would bring the bridge.
@@ -146,7 +148,8 @@ fn main() {
     }
     let limit = conf.get("limit").and_then(|s| s.parse::<u64>().ok());
     if let Some(secs) = limit {
-        log(&format!("test image: reboot to the normal boot after {secs} s"));
+        let what = if try_mode() { "try mode" } else { "test image" };
+        log(&format!("{what}: reboot to the normal boot after {secs} s"));
     }
     // D72: turned on by a charger, the phone shows the charge and starts only what charging needs.
     let early = if props::Boot::read().by_charger {
@@ -511,6 +514,19 @@ fn storage_and_modules() -> bool {
 /// The PIN (D59, D60) and /data; the splash back when it still runs. Developer mode is turned on later, in
 /// Settings (D87, [`keyguard`]).
 fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
+    if try_mode() {
+        // Storage that came with a driver module is locked by now too.
+        log(&format!("try mode: {}", devnodes::locked_report()));
+        // Nothing of the phone's is opened: the data lives in memory and is gone at the restart.
+        match userdata::memory_data() {
+            Ok(l) => {
+                keyguard::unlock();
+                log(&format!("data: {l}"));
+            }
+            Err(e) => log(&format!("data: {e}")),
+        }
+        return splash;
+    }
     // D59, D60: where the key is (or will be) under the PIN, init asks for it on its own screen first.
     let mut note = None;
     let data = loop {
@@ -592,13 +608,46 @@ fn own_modules() -> (Vec<String>, usize) {
     (lines, loaded)
 }
 
-fn config() -> HashMap<String, String> {
-    let text = fs::read_to_string("/lumen/boot.conf").unwrap_or_default();
+fn conf_lines(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect()
+}
+
+/// The image's settings, then the installer's for this start (`/lumen/install.conf`, D102). The installer's file
+/// is not part of the signed ramdisk, so it may only make a start more careful: `try` and `limit`, nothing else.
+fn config() -> HashMap<String, String> {
+    let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
+    settings(&read("/lumen/boot.conf"), &read(INSTALL_CONF))
+}
+
+const INSTALL_CONF: &str = "/lumen/install.conf";
+/// The longest a try may run when the installer's number is missing or not a number.
+const TRY_LIMIT: u64 = 300;
+
+fn settings(image: &str, installer: &str) -> HashMap<String, String> {
+    let mut conf: HashMap<String, String> = conf_lines(image).collect();
+    let extra: HashMap<String, String> = conf_lines(installer).collect();
+    if extra.get("try").map(String::as_str) == Some("1") {
+        // A try always ends by itself: the shorter of the image's and the installer's limit.
+        let secs = |v: Option<&String>| v.and_then(|s| s.parse::<u64>().ok()).filter(|s| *s > 0);
+        let limit = [secs(extra.get("limit")), secs(conf.get("limit"))].into_iter().flatten().min();
+        conf.insert("limit".into(), limit.unwrap_or(TRY_LIMIT).to_string());
+        conf.insert("try".into(), "1".into());
+    } else {
+        conf.remove("try"); // only the installer's file turns it on
+    }
+    conf
+}
+
+/// Try mode (D102): the installer started Lumen once from memory on a phone that holds another system and its
+/// owner's data. Nothing on the phone's storage may change: every storage device is held read-only in the kernel
+/// ([`devnodes`]), the data partition is not opened ([`userdata`]), /data lives in memory, and the time limit
+/// restarts the phone into the system it had.
+pub fn try_mode() -> bool {
+    static TRY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRY.get_or_init(|| config().contains_key("try"))
 }
 
 /// The bootloader control block (Android's `misc`; whatever the vendor fstab mounts at /misc) holds
@@ -621,5 +670,29 @@ fn clear_bcb(part: &str) {
         Ok(true) => log(&format!("bcb {part}: boot-recovery cleared")),
         Ok(false) => log(&format!("bcb {part}: no boot command")),
         Err(e) => log(&format!("bcb {path}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::settings;
+
+    #[test]
+    fn the_installers_file_can_only_make_a_start_more_careful() {
+        let image = "build=release\nbcb=/dev/block/by-name/misc\n";
+        // No installer file: the image's settings, and `try` cannot come from the image.
+        assert!(!settings("try=1\n", "").contains_key("try"));
+        let c = settings(image, "try=1\nlimit=120\nbridge=/lumen/lumd --usb\nbuild=dev\n");
+        assert_eq!(c.get("try").map(String::as_str), Some("1"));
+        assert_eq!(c.get("limit").map(String::as_str), Some("120"));
+        // Nothing else is taken from it: no bridge, no other build.
+        assert_eq!((c.get("bridge"), c.get("build").map(String::as_str)), (None, Some("release")));
+        // A try always ends: a missing, zero or garbled limit becomes the default, and the shorter one wins.
+        for bad in ["try=1\n", "try=1\nlimit=0\n", "try=1\nlimit=soon\n"] {
+            assert_eq!(settings(image, bad).get("limit").map(String::as_str), Some("300"), "{bad}");
+        }
+        assert_eq!(settings("limit=60\n", "try=1\nlimit=900\n").get("limit").map(String::as_str), Some("60"));
+        // Without `try=1` the file changes nothing.
+        assert_eq!(settings(image, "limit=5\ntry=yes\n").get("limit"), None);
     }
 }

@@ -176,8 +176,10 @@ cargo run -p installer -- check                           # read-only: what Lume
 **Putting Lumen on a phone** works for the reference phone only. Please do not try another model yet: a phone
 can be left unable to start. [docs/INSTALL.md](docs/INSTALL.md) explains the install as it works today, the safety
 rules it keeps (a full backup first, a test slot before the real one, every write read back) and what an
-installer for other phones still needs. The installer, `lumen-install`, has its first step: `check` reads a
-phone's bootloader and changes nothing.
+installer for other phones still needs. The installer, `lumen-install`, has two steps: `check` reads a phone's
+bootloader and changes nothing, and `try` asks the bootloader to start Lumen once from memory in a mode that
+holds the phone's storage read-only (proven on the virtual phone and the reference phone's test slot; starting
+from memory is not proven on a real phone yet).
 
 ## Write an app
 
@@ -219,7 +221,7 @@ cargo xtask app calculator     # build, package and sign the app file
 | 3 | Apps: sandbox, signed app files, SDK | Core done; typing and widgets next |
 | 4 | Phone basics: Wi-Fi, lock screen, battery, then sound, calls, SMS | In progress |
 | 5 | Second security audit: fixes, firmware check, virtual phone | In progress |
-| 6 | Many phones: the shell on newer kernels' display path, one real phone per chip family, an installer | Started: start-up screens draw on newer kernels (virtual phone), installer `check` |
+| 6 | Many phones: the shell on newer kernels' display path, one real phone per chip family, an installer | Started: start-up screens draw on newer kernels (virtual phone), installer `check` and `try` |
 | 7 | Developer launch: SDK guide, app template, app store | Planned |
 | 8 | For phone makers: mainline-kernel phones, signed over-the-air updates | Planned |
 

@@ -16,6 +16,10 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub support: Support,
+    /// Whether this model's bootloader starts an image from memory (`try`), where a phone of the model was seen
+    /// doing it or not doing it. A bootloader's own answer cannot be trusted for this: some accept and then start
+    /// the installed system.
+    pub boots_from_memory: Option<bool>,
 }
 
 /// The value of `key = "value"` under `[section]` in a profile.
@@ -46,7 +50,13 @@ pub fn find_in(profiles: &[(&str, &str)], product: &str) -> Option<Model> {
             Some("proven") => Support::Proven,
             _ => Support::FirmwareChecked,
         };
-        Some(Model { id: id.to_string(), name: value(profile, "device", "name").unwrap_or(id).to_string(), support })
+        let boots_from_memory = match value(profile, "install", "boot_from_memory") {
+            Some("yes") => Some(true),
+            Some("no") => Some(false),
+            _ => None,
+        };
+        let name = value(profile, "device", "name").unwrap_or(id).to_string();
+        Some(Model { id: id.to_string(), name, support, boots_from_memory })
     })
 }
 
@@ -71,6 +81,13 @@ mod tests {
         let one = find_in(&profiles, "p1_eea").unwrap();
         assert_eq!((one.id.as_str(), one.name.as_str(), one.support), ("one", "Phone One", Support::Proven));
         assert_eq!(find_in(&profiles, "p2").unwrap().support, Support::FirmwareChecked);
+        // Starting from memory is known only where a phone of the model was seen doing it, or not.
+        assert_eq!(one.boots_from_memory, None);
+        let seen = |v: &str| {
+            let p = format!("[install]\nfastboot_product = \"p\"\nboot_from_memory = \"{v}\"\n");
+            find_in(&[("x", p.as_str())], "p").unwrap().boots_from_memory
+        };
+        assert_eq!((seen("yes"), seen("no"), seen("maybe")), (Some(true), Some(false), None));
         assert_eq!(find_in(&profiles, "p3"), None);
         assert_eq!(find_in(&profiles, ""), None);
     }

@@ -10,6 +10,7 @@ pub mod gzip;
 pub mod kernel;
 mod lz;
 pub mod lz4;
+pub mod phone;
 
 const MAGIC: &[u8; 8] = b"ANDROID!";
 

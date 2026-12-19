@@ -174,7 +174,16 @@ boot the lock screen takes the digits and hands them once to init, which checks 
 
 **Verified system (D29, D41, D47, D48).** The maker's partitions are mapped through the kernel's block checker
 with the values read from the phone at install. System images are signed, and the installer refuses an unsigned
-one. *State: built for the reference phone. Agreed and not built: Lumen's own boot key with a relocked
+one.
+
+**Try mode (D102).** Started once from memory by the installer, Lumen is a guest on a phone that holds another
+system and its owner's data. The installer puts a settings file in front of the signed ramdisk; init takes from
+it only what makes a start more careful. In try mode every storage device is made read-only in the kernel the
+moment its node exists, the data partition is never opened (a partition without Lumen's header would otherwise
+be formatted at the first PIN), /data is memory, the restart flag is left alone, and a time limit restarts the
+phone. It stops the mistake of erasing someone's phone by trying Lumen; it does not stop a maker's program that
+talks to the storage chip directly. *State: built; proven on the virtual phone and the reference phone's test
+slot. No notice on screen yet (task I8).* *State: built for the reference phone. Agreed and not built: Lumen's own boot key with a relocked
 bootloader where the phone accepts one (D93), confining the maker's code with its own security policy (D92), a
 signed updater on the phone (D94).*
 

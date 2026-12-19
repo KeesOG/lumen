@@ -16,6 +16,8 @@
 
 /// The purpose every image signature is bound to.
 pub const CONTEXT: &[u8] = b"lumen-image-v1";
+/// The context for Lumen's ramdisk as a release file (D102): a signature over a whole image never passes for it.
+pub const RAMDISK_CONTEXT: &[u8] = b"lumen-ramdisk-v1";
 const ED: &str = "ed25519";
 const ML: &str = "ml-dsa-87";
 

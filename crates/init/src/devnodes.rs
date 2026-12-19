@@ -34,6 +34,10 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
         fs::create_dir_all(parent)?;
     }
     let node = lsys::make_node(&path, kind, perm, ma, mi).is_ok();
+    // Try mode: the phone's storage is held read-only from the moment its node exists, before anyone can open it.
+    if node && kind == lsys::S_IFBLK && crate::try_mode() && get("DEVPATH").is_some_and(|p| hardware(&p)) {
+        lock(&path);
+    }
     if node {
         changed();
     }
@@ -72,6 +76,33 @@ fn boot_devices() -> &'static [String] {
 /// `boot`'s controllers. A bootloader that names none (older phones) leaves every disk in.
 fn on_boot_device(path: &str, boot: &[String]) -> bool {
     boot.is_empty() || boot.iter().any(|b| path.contains(&format!("/{b}/")))
+}
+
+/// Whether the device at sysfs `path` is hardware (a disk, a partition, a card) and not one the kernel makes up
+/// in memory (zram, loop, device-mapper: `/devices/virtual/…`).
+fn hardware(path: &str) -> bool {
+    !path.starts_with("/devices/virtual/")
+}
+
+/// The storage devices try mode holds read-only: (locked and confirmed by the kernel, those that failed).
+static LOCKED: std::sync::Mutex<(usize, Vec<String>)> = std::sync::Mutex::new((0, Vec::new()));
+
+/// Makes the block device read-only in the kernel and reads the state back.
+fn lock(path: &str) {
+    let done = lsys::block_read_only(path).and_then(|()| lsys::block_is_read_only(path));
+    let mut l = LOCKED.lock().unwrap_or_else(|p| p.into_inner());
+    match done {
+        Ok(true) => l.0 += 1,
+        Ok(false) => l.1.push(format!("{path}: the kernel did not keep it")),
+        Err(e) => l.1.push(format!("{path}: {e}")),
+    }
+}
+
+/// What try mode locked so far, for the log.
+pub fn locked_report() -> String {
+    let l = LOCKED.lock().unwrap_or_else(|p| p.into_inner());
+    let failed = if l.1.is_empty() { String::new() } else { format!("; NOT locked: {}", l.1.join(", ")) };
+    format!("{} storage devices held read-only by the kernel{failed}", l.0)
 }
 
 /// Counts the nodes and by-name links made, so a thread can sleep until the next one.
@@ -280,6 +311,15 @@ mod tests {
         }
         assert!(apply(b"remove@/x\0ACTION=remove\0DEVNAME=../lumen/lumd").is_err());
         assert!(apply(b"add@/x\0ACTION=add\0MAJOR=179\0MINOR=0\0DEVNAME=../x").is_err());
+    }
+
+    #[test]
+    fn memory_devices_are_not_storage() {
+        assert!(hardware("/devices/platform/soc/1d84000.ufshc/host0/target0:0:0/0:0:0:0/block/sda/sda7"));
+        assert!(hardware("/devices/pci0000:00/0000:00:05.0/virtio1/block/vda"));
+        for made_up in ["/devices/virtual/block/zram0", "/devices/virtual/block/dm-3", "/devices/virtual/block/loop0"] {
+            assert!(!hardware(made_up), "{made_up}");
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ dir = "/data/nativetest64/vendor/lumen"
 [install]
 fastboot_product = "k62v1_64_bsp"   # what the bootloader calls itself (read with `lumen-install check`)
 support = "proven"                  # Lumen runs on it as the installed system
+boot_from_memory = "no"             # seen 2026-12-19: after fastboot's `boot` the installed system starts, not the image sent
 method = "boot-image"   # D4: boot partition first; fastboot (Vol Up + Power) + stock backup are the way back
 stock_backup = "../Pulsar/.private/backup/stock-2026-11-13"
 

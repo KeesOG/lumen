@@ -125,24 +125,17 @@ fn unpacked(ramdisk: &[u8]) -> Result<Vec<u8>, String> {
 /// `cargo xtask image` builds it, checked the way the phone's bootloader would find it: it fits the partition
 /// (the corpus file is the whole partition), the kernel and header are the phone's own, the ramdisk reads back.
 fn lumen_image(img: &[u8], vendor_ramdisk: Option<&[u8]>) -> (State, String) {
-    use bootimg::gki::{Boot, Packing, with_ramdisk};
+    use bootimg::gki::Boot;
     let Some(archive) = lumen_ramdisk() else {
         return (State::Gap, "no Lumen ramdisk to build with: run `cargo xtask image` first".into());
     };
     let built = (|| -> Result<String, String> {
         let old = Boot::parse(img)?;
-        let stock = img.get(old.ramdisk.clone()).unwrap_or_default();
-        let packing = Packing::for_phone(stock, vendor_ramdisk);
-        let out = with_ramdisk(img, &packing.pack(&archive))?;
+        // The corpus file is the whole partition.
+        let stock = bootimg::phone::Stock { image: img, vendor_ramdisk, room: Some(img.len()), skips_ramdisk: false };
+        let built = bootimg::phone::image(&stock, &archive).map_err(|e| e.to_string())?;
+        let (out, packing) = (built.bytes, built.packing);
         let new = Boot::parse(&out)?;
-        if out.len() > img.len() {
-            return Err(format!(
-                "Lumen's ramdisk ({} as {packing:?}) makes the image {} bytes: more than the partition's {}",
-                size(archive.len() as u64),
-                out.len(),
-                img.len()
-            ));
-        }
         let same = out.get(new.kernel.clone()) == img.get(old.kernel.clone())
             && out.get(new.signature.clone()) == img.get(old.signature.clone())
             && (new.cmdline == old.cmdline && new.os_version == old.os_version);
@@ -298,59 +291,72 @@ fn boot_image(r: &mut Report, dir: &Path) -> Vec<String> {
                 // MiB), else `boot_size` of phone.txt (set by hand from the maker's partition table).
                 let stated = r.about.get("boot_size").and_then(|v| v.parse::<usize>().ok());
                 let room = stated.or_else(|| img.len().is_multiple_of(1 << 20).then_some(img.len()));
-                // A phone whose bootloader says `skip_initramfs`: the kernel in Lumen's image has the word renamed.
-                let mut kernel_note = String::new();
-                let mut b = b;
-                if r.about.contains_key("skips_ramdisk") {
-                    match bootimg::kernel::without_skip_initramfs(&b.kernel) {
-                        Ok(Some(k)) => {
-                            kernel_note = format!(
-                                "; the bootloader's `skip_initramfs` renamed in the kernel (two slots, \
-                                 system-as-root: {}K packed as it was, {}K before)",
-                                k.len() >> 10,
-                                b.kernel.len() >> 10
-                            );
-                            b.kernel = k;
+                let stock = bootimg::phone::Stock {
+                    image: &img,
+                    vendor_ramdisk: None,
+                    room,
+                    // The bootloader says `skip_initramfs`: the kernel in Lumen's image has the word renamed.
+                    skips_ramdisk: r.about.contains_key("skips_ramdisk"),
+                };
+                use bootimg::phone::{Error, Kernel};
+                match lumen_ramdisk().map(|archive| (bootimg::phone::image(&stock, &archive), archive)) {
+                    None => text += "; no Lumen ramdisk to build with (run `cargo xtask image`)",
+                    Some((Ok(built), archive)) => {
+                        match built.kernel {
+                            Kernel::Kept => {}
+                            Kernel::Renamed { before, after } => {
+                                text += &format!(
+                                    "; the bootloader's `skip_initramfs` renamed in the kernel (two slots, \
+                                     system-as-root: {}K packed as it was, {}K before)",
+                                    after >> 10,
+                                    before >> 10
+                                );
+                            }
+                            Kernel::NoWord => text += "; two slots and system-as-root, the kernel has no skip word",
                         }
-                        Ok(None) => kernel_note = "; two slots and system-as-root, the kernel has no skip word".into(),
-                        Err(e) => {
-                            state = State::Gap;
-                            kernel_note = format!(
-                                "; two slots and system-as-root: the bootloader tells the kernel to skip the \
-                                 ramdisk, and {e} (AUDIT U9)"
-                            );
-                        }
-                    }
-                }
-                text += &kernel_note;
-                match (lumen_ramdisk(), room) {
-                    (Some(archive), Some(room)) => {
-                        let (out, packing) = b.with_ramdisk(&archive, room);
-                        let back = bootimg::BootImage::parse(&out);
+                        let back = bootimg::BootImage::parse(&built.bytes);
                         let ramdisk_ok = back.as_ref().is_ok_and(|k| unpacked(&k.ramdisk).is_ok_and(|a| a == archive));
-                        let rest_ok = back.as_ref().is_ok_and(|k| k.kernel == b.kernel && k.dtb == b.dtb);
+                        let kernel_ok = |k: &bootimg::BootImage| match built.kernel {
+                            Kernel::Renamed { after, .. } => k.kernel.len() == after && k.kernel != b.kernel,
+                            _ => k.kernel == b.kernel,
+                        };
+                        let rest_ok = back.as_ref().is_ok_and(|k| kernel_ok(k) && k.dtb == b.dtb);
                         let made = format!(
-                            "Lumen's ramdisk ({} as {packing:?}: {}K)",
+                            "Lumen's ramdisk ({} as {:?}: {}K)",
                             size(archive.len() as u64),
-                            back.as_ref().map_or(0, |k| k.ramdisk.len() >> 10)
+                            built.packing,
+                            built.ramdisk_len >> 10
                         );
-                        if out.len() > room {
-                            state = State::Gap;
-                            text += &format!(
-                                "; with {made} the image is {}K: more than the partition's {}K (AUDIT U10)",
-                                out.len() >> 10,
-                                room >> 10
-                            );
-                        } else if ramdisk_ok && rest_ok {
-                            text +=
-                                &format!("; built with {made}: {}K of {}K, reads back", out.len() >> 10, room >> 10);
-                        } else {
-                            state = State::Gap;
-                            text += "; the image built with Lumen's ramdisk does not read back";
+                        match room {
+                            _ if !(ramdisk_ok && rest_ok) => {
+                                state = State::Gap;
+                                text += "; the image built with Lumen's ramdisk does not read back";
+                            }
+                            Some(room) => {
+                                text += &format!(
+                                    "; built with {made}: {}K of {}K, reads back",
+                                    built.bytes.len() >> 10,
+                                    room >> 10
+                                )
+                            }
+                            None => text += "; the partition's size is not in the corpus: fit not checked",
                         }
                     }
-                    (None, _) => text += "; no Lumen ramdisk to build with (run `cargo xtask image`)",
-                    (_, None) => text += "; the partition's size is not in the corpus: fit not checked",
+                    Some((Err(Error::Kernel(e)), _)) => {
+                        state = State::Gap;
+                        text += &format!(
+                            "; two slots and system-as-root: the bootloader tells the kernel to skip the ramdisk, \
+                             and {e} (AUDIT U9)"
+                        );
+                    }
+                    Some((Err(e @ Error::TooLarge { .. }), _)) => {
+                        state = State::Gap;
+                        text += &format!("; {e} (AUDIT U10)");
+                    }
+                    Some((Err(e), _)) => {
+                        state = State::Gap;
+                        text += &format!("; {e}");
+                    }
                 }
                 r.put("boot", state, text)
             }
