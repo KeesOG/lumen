@@ -751,15 +751,30 @@ impl Supervisor {
     /// policy: the one allowed to write what the kernel shows of that driver, by its own label.
     fn start_policy_halves(&mut self, poller: &Poller) {
         let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return };
+        // The maker's table of temperature limits is loaded by Lumen itself where the phone has one (D116):
+        // then the maker's one-shot loader for it is not run.
+        let table =
+            power::thermal_table::load(std::path::Path::new(power::thermal_table::TABLE), std::path::Path::new("/"));
+        if let Some(t) = &table {
+            let failed =
+                if t.failed.is_empty() { String::new() } else { format!("; not taken: {}", t.failed.join(", ")) };
+            log(&format!(
+                "thermal: the maker's table loaded by Lumen: {} settings written, {} lines refused{failed}",
+                t.written, t.refused
+            ));
+        }
+        let own_table = table.is_some_and(|t| t.written > 0);
         let mut names = vec![];
         for (what, class) in KERNEL_CLASSES {
             let types = class_labels(rules, std::path::Path::new(class));
             let types: Vec<&str> = types.iter().map(String::as_str).collect();
-            let found = scripts.services.iter().filter(|s| rules.driver_half_of(s, &types)).filter(|s| {
-                s.argv.first().is_some_and(|a| {
-                    crate::vendorboot::vendors_program(a) && vendorrc::elf::is_program(std::path::Path::new(a))
-                })
-            });
+            let replaced = |s: &vendorrc::Service| own_table && what == "thermal" && s.oneshot;
+            let found =
+                scripts.services.iter().filter(|s| rules.driver_half_of(s, &types) && !replaced(s)).filter(|s| {
+                    s.argv.first().is_some_and(|a| {
+                        crate::vendorboot::vendors_program(a) && vendorrc::elf::is_program(std::path::Path::new(a))
+                    })
+                });
             for s in found {
                 if !names.contains(&s.name) {
                     log(&format!("{what}: the vendor's half of the driver, by its own policy: {}", s.name));

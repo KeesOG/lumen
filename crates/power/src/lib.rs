@@ -12,6 +12,7 @@
 pub mod backlight;
 pub mod ctl;
 pub mod suspend;
+pub mod thermal_table;
 
 use std::fs;
 use std::io;

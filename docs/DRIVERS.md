@@ -160,7 +160,7 @@ checked against sources.
 |---|---|---|---|
 | `fuelgauged` | always | the kernel's gauge driver waits for it (charge %) | no: the gauge's algorithm is in it, closed |
 | `fuelgauged_nvram` | 35 s a start | keeps what the gauge learned across restarts | perhaps: the kernel's gauge interface is in the open kernel tree |
-| `thermal_manager` | 0.4 s a start | loads the maker's temperature limits into the kernel | likely: it writes a settings file to open kernel interfaces |
+| ~~`thermal_manager`~~ | **no longer run** (2026-12-19) | loads the maker's temperature limits into the kernel | **done**: `power::thermal_table`, see below |
 | `wmt_loader` | 0.5 s a start | loads the Wi-Fi/Bluetooth chip's driver | likely: one ioctl sequence, kernel side open |
 | `wmt_launcher` | always | feeds the chip its firmware and patches | perhaps: kernel side open |
 | `wlan_assistant` | always | hands Wi-Fi calibration to the driver | perhaps |
@@ -181,4 +181,19 @@ the keymaster service run as their own users with no capability and an empty bou
 before); composer and allocator hold one (`sys_nice`), the Wi-Fi service three. Wi-Fi online, no late frame.
 Not covered: a service its script starts as root (`wpa_supplicant` starts as root and lowers itself; its
 bounding set is still full), and the root one-shots (`thermal_manager`): those are the first to replace.
+
+**`thermal_manager` replaced by Lumen's own loader (D116), reference phone, 2026-12-19.** The maker's table
+(`/vendor/etc/.tp/thermal.conf`) is plain text behind a fixed letter shift (each character moved up by its
+place in the line, counted in tens): pairs of a kernel file and the words to write to it. `power::thermal_table`
+decodes it and writes each pair, only to a file that exists directly in `/proc/driver/thermal`,
+`/proc/mtkcooler` or `/proc/mtktz`, only plain text, nothing ever created (tests: the phone's real lines, a
+table that names `/etc/passwd`, `..`, a sub-directory, control bytes, junk). The maker's program ran as root
+with every capability and loaded a closed library; it is not started when Lumen loaded the table.
+Proof: all 48 files the table names were read back after the maker's program (twice) and after Lumen's loader.
+Between the two maker runs only live temperatures differ; after Lumen's loader the same, plus one value the
+kernel works out itself from an input of 0 (`M cpu` 1309 instead of 1207; the kernel log shows the same input
+line, `tscpu_write_atm_setting input 0 2000 10 15 1 685 0 280 0`). 35 settings written; the 3 files the
+kernel does not have are the same 3 the maker's program could not write. Wi-Fi online, no late frame.
+Other MediaTek phones: untested; a phone without the table or the directories is left as it was (its thermal
+daemon, if the policy names one, is started as before).
 
