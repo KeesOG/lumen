@@ -409,7 +409,9 @@ pub fn set_nonblocking(fd: &impl std::os::fd::AsRawFd) -> io::Result<()> {
 /// none when it has no such attribute or one that cannot be read.
 pub fn file_capabilities(path: &str) -> u64 {
     const SYS_GETXATTR: i64 = if cfg!(target_arch = "aarch64") { 8 } else { 191 };
-    let (p, name) = (cstr(path), cstr("security.capability"));
+    // The path is a vendor script's word: one with a NUL in it names no file.
+    let Ok(p) = std::ffi::CString::new(path) else { return 0 };
+    let name = cstr("security.capability");
     let mut buf = [0u8; 64];
     // SAFETY: valid C strings and a live buffer of the length given.
     let n = unsafe { syscall(SYS_GETXATTR, p.as_ptr(), name.as_ptr(), buf.as_mut_ptr(), buf.len()) };
@@ -1041,6 +1043,7 @@ mod cred_tests {
             assert_eq!(crate::permitted_of(&broken), None, "{broken:?}");
         }
         assert_eq!(crate::file_capabilities("/nonexistent-lumen-test"), 0);
+        assert_eq!(crate::file_capabilities("/a\0b"), 0, "no panic on a NUL");
     }
 
     #[test]
