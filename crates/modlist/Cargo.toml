@@ -1,0 +1,10 @@
+[package]
+name = "modlist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The order in which a phone's kernel modules are loaded, from the lists the vendor ships beside them (modules.load, modules.dep)."
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "pinproto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "How the shell asks lumen-init to check or change the PIN and to turn developer mode on (D84, D87)."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true

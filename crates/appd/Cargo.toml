@@ -1,0 +1,23 @@
+[package]
+name = "appd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Installs and starts apps (D50 (2), D54): `.lum` files checked, kept under /data/apps, mounted through dm-verity, started into their sandbox; their D40 socket handed to the shell."
+
+[dependencies]
+apex = { path = "../apex" }
+appproto = { path = "../appproto" }
+dm = { path = "../dm" }
+ext4fmt = { path = "../ext4fmt" }
+imgsig = { path = "../imgsig" }
+lsys = { path = "../lsys" }
+lumfile = { path = "../lumfile" }
+crypto = { path = "../crypto" }
+
+[dev-dependencies]
+broken = { path = "../broken" }
+
+[lints]
+workspace = true

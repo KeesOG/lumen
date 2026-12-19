@@ -1,0 +1,15 @@
+[package]
+name = "appproto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The app protocol (D40, D49): frames, checked readers, fd passing and the peer's credentials over a Unix socket; the messages are generated from schema/app.schema."
+
+[dependencies]
+
+[dev-dependencies]
+broken = { path = "../broken" }
+
+[lints]
+workspace = true

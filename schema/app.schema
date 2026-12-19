@@ -1,0 +1,131 @@
+# The app protocol (D40, D49): what an app and the system say over the app's socket.
+# `cargo xtask gen` writes crates/appproto/src/msgs.rs and sdk/include/lumen/app.h from this file; `check` fails
+# when they are out of date.
+#
+# message <id> <Name> <from: app|system> { <field number> <name>: <type> ... }
+# Types: u8 u16 u32 u64 i32 f32 bool string bytes fd list<u32> list<f32>.
+# Versions: numbers are never reused; a reader skips a field or message it does not know, and a field that is not
+# sent reads as zero / empty. The UI is a retained tree plus edits (D49 (3)): nodes are made once, then edited;
+# a Commit shows everything sent before it at once.
+
+protocol app 1
+
+# ---- from the app ----
+message 1 Hello app {
+    1 protocol: u32     # the protocol version the app was built for
+    2 name: string      # for logs
+}
+# A new node under `parent` (0: the app's root) at child position `index` (past the end: last).
+message 2 Node app {
+    1 id: u32           # chosen by the app, not 0, unique while the node lives
+    2 parent: u32
+    3 index: u32
+}
+# The node and everything under it go.
+message 3 Remove app {
+    1 id: u32
+}
+# How a node stacks its children and how big it is (units). Sizes: kind 0 auto, 1 fixed (value), 2 grow (weight).
+message 4 Layout app {
+    1 id: u32
+    2 axis: u8          # 0 column, 1 row, 2 stack
+    3 cross: u8         # 0 start, 1 center, 2 end, 3 stretch
+    4 main: u8          # 0 start, 1 center, 2 end, 3 between
+    5 width_kind: u8
+    6 width: f32
+    7 height_kind: u8
+    8 height: f32
+    9 padding: list<f32>    # left, top, right, bottom
+    10 spacing: f32
+    11 scroll: bool
+}
+# A rounded card behind the node's children.
+message 5 Fill app {
+    1 id: u32
+    2 color: u32        # 0xRRGGBBAA
+    3 radius: f32
+    4 elevation: f32
+}
+message 6 Label app {
+    1 id: u32
+    2 text: string
+    3 size: f32
+    4 color: u32         # 0xRRGGBBAA
+    5 align: u8          # 0 start, 1 center, 2 end
+    6 weight: u8         # 0 regular, 1 semibold
+}
+# A tap on the node sends Tapped with `tag` (0: taps go to the node under it).
+message 7 Tap app {
+    1 id: u32
+    2 tag: u32
+}
+message 8 Look app {
+    1 id: u32
+    2 opacity: f32
+    3 scale: f32
+}
+message 9 Commit app {
+    1 frame: u32
+}
+# Asks for something outside the app (D40, D64). Kind 1: a file the user picks (the pick is the grant, read-only).
+# Answered by Granted or Denied with the same `ask`.
+message 10 Ask app {
+    1 ask: u32          # chosen by the app
+    2 kind: u8
+    3 why: string       # shown to the user above the picker
+}
+# The node shows pixels the app draws itself (D65): the system makes two buffers of `width` x `height` pixels and
+# sends them in Buffers; the node's box becomes that size. 0 x 0: the node stops showing them.
+message 11 Surface app {
+    1 id: u32
+    2 width: u32         # pixels, at most 4096 each way and 8 388 608 in all
+    3 height: u32
+}
+# Buffer 0 or 1 of the node holds a finished frame: shown from the next screen frame on. The buffer is the system's
+# until Released.
+message 12 Present app {
+    1 id: u32
+    2 buffer: u8
+}
+
+# ---- from the system ----
+message 64 Welcome system {
+    1 protocol: u32
+    2 width: f32         # the app's room, units
+    3 height: f32
+    4 unit: f32          # pixels per unit on this screen
+}
+message 65 Tapped system {
+    1 tag: u32
+}
+# The app's window was closed: the app ends.
+message 66 Close system {
+}
+# What an Ask was given: the picked file, open for reading, and its name (for showing only).
+message 67 Granted system {
+    1 ask: u32
+    2 file: fd
+    3 name: string
+}
+# The user said no (or there was nothing to give).
+message 68 Denied system {
+    1 ask: u32
+}
+# A Surface's buffers (D65, D66): memory the GPU reads as it is (dma-buf) where the system can, else sealed shared
+# memory; neither can shrink or grow. Each holds `height` rows `pitch` bytes apart, RGBA8 premultiplied, rows top
+# first. Both are the app's to draw into.
+message 69 Buffers system {
+    1 id: u32
+    2 width: u32
+    3 height: u32
+    4 first: fd
+    5 second: fd
+    6 pitch: u32         # bytes from one row to the next, at least width * 4 (0: width * 4)
+}
+# The system is done with a presented buffer (shown and replaced, or passed over by a newer one): the app may draw
+# into it again once `fence` (when sent) signals: poll it for reading. Also the app's cue to draw its next frame.
+message 70 Released system {
+    1 id: u32
+    2 buffer: u8
+    3 fence: fd
+}

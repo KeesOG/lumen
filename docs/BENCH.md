@@ -1,0 +1,209 @@
+# Benchmarks (date · commit · device · numbers). Newest last.
+
+## G1.1 fbdev + GLES readback (2026-12-12, after 533e097, s25clone GE8320 + mtkfb; host Intel UHD 630 Mesa 26.3)
+`g1demo` home scene, 720×1560, 18 instanced cards + gradient pass (2 draw calls). p50 ms, warm-up excluded.
+| Device | readback mode | draw | readback | copy→fb | present | frame | fps |
+|---|---|---|---|---|---|---|---|
+| s25clone | sync glReadPixels | 0.30 | 20.95 | 2.61 | 9.20 | 33.06 | 30.2 |
+| s25clone | PBO async (map uncached) | 0.29 | 40.93 | 2.38 | 5.98 | 49.60 | 20.2 |
+| host | PBO, memory display | 0.03 | 0.80 | 0.57 | 0 | 1.78 | 290 |
+Cause (D18): the GPU renders in its tiled layout; the driver detiles 4.5 MB on readback (~215 MB/s); a mapped PBO
+is uncached, so reading it costs another ~20 ms. Present waits for the flip (vsync). mtkfb offers no
+FBIOGET_DMABUF (EINVAL), so the GPU can't render into scanout memory through fbdev: fbdev + GPU is capped near
+30 fps here. Fix at the root = zero copy (G1.2): GPU renders into dma-bufs (EGL_EXT_image_dma_buf_import and
+EGL_ANDROID_image_native_buffer present) that the composer HAL / KMS scans out.
+
+## M2 native boot (s25clone, 2026-12-13, recovery image, kernel 4.9 stock)
+| step | time |
+|---|---|
+| kernel → /init (lumen-init) | 1.35 s |
+| init: mounts + /dev (266 nodes) + bcb + bridge started | 34 ms |
+| USB gadget ready | 1.38 s |
+| splash on screen (CPU, fbdev) | 1.64 s |
+| bridge push / pull | 12.1 MB/s (8 MB, 16 KiB frames) |
+| init storage: LP parse + 3 dm maps + 3 ro mounts | 23-24 ms (done at 1.39-1.40 s) |
+| init vendor env: 555 properties + APEX binds + ld.config | 6 ms |
+
+## G1 on native Lumen (2026-12-13, s25clone, recovery image; same g1demo as G1.1, p50 ms)
+| Device | readback mode | draw | readback | copy→fb | present | frame | fps |
+|---|---|---|---|---|---|---|---|
+| s25clone native Lumen | sync glReadPixels | 0.30 | 33.10 | 2.62 | 14.27 | 50.36 | 20.0 |
+Proof: docs/screenshots/g1-native.png. Slower than under Android (30.2 fps): readback 33 vs 21 ms, present 14 vs
+9 ms. Cause not measured yet; the CPU sat at 900 MHz of 2001 MHz (governor `interactive`, nothing boosts it: under
+Android the power HAL did). Not chased: G1.2 (zero copy) removes readback entirely, and a CPU/GPU frequency policy
+is Lumen's own job (to plan). Firmware requests for absent `rgx.fw.22.87*` variants aborted in < 1 ms.
+
+## G1.2 A: dma-buf render target on fbdev (2026-12-13, s25clone, Lumen on boot, 300 frames, p50 ms)
+"wait" = glFinish (serial) or waiting for the previous frame's fence (pipelined); for readback it is glReadPixels.
+| Scene | target | draw | wait | copy→fb | present | frame (p95) | fps |
+|---|---|---|---|---|---|---|---|
+| demo | readback | 0.30 | 33.16 | 2.63 | 14.29 | 50.36 (50.62) | 19.8 |
+| demo | dma-buf, serial (glFinish) | 0.29 | 23.09 | 2.72 | 7.40 | 33.57 (33.82) | 29.7 |
+| demo | dma-buf ×2, pipelined (fences) | 0.35 | 8.69 | 2.87 | 8.04 | 16.80 (33.86) | 48.5 |
+| clear | readback | - | 16.81 | 2.61 | 13.96 | 33.57 (33.80) | 31.3 |
+| clear | dma-buf ×2, pipelined | - | 0.79 | 3.71 | 12.11 | 16.79 (16.98) | 59.5 |
+Legacy ION ion_mm_heap (id 10), pitch 2944 = fb pitch (one memcpy). CPU 900 MHz, GPU at its one listed OPP
+(376 MHz, "real" 188 MHz; pinning it: 48.4 fps, no change). The demo scene is GPU fill-bound; the path holds 60.
+
+## G1.2 B4: composer HAL, zero copy (2026-12-13, s25clone, Lumen on boot, p50 ms)
+GPU renders into 3 vendor-allocator buffers (EGL native buffer), the vendor composer@2.1 scans them out as one
+DEVICE layer; GPU done-fence handed to the composer, the caller paced by the previous present fence.
+"present" = waiting for the previous frame on the glass + the command batch.
+| Scene | frames | draw | present | copy | frame (p95) | fps | validate skipped | client-composed |
+|---|---|---|---|---|---|---|---|---|
+| demo | 300 | 0.41 | 16.39 | 0 | 16.83 (33.92) | 48.4 | 299/300 | 0 |
+| clear | 600 | - | 16.58 | 0 | 16.79 (17.14) | 59.6 | 599/600 | 0 |
+No CPU copy and no fbdev flip any more (G1.2 A spent 2.9 ms copy + 8–12 ms flip). Demo still GPU fill-bound
+(G2 renderer work); the display path holds vsync. Frame: docs/screenshots/g1-2-composer.png (last presented buffer).
+
+## G2 groundwork: where the demo's GPU time goes (2026-12-13, s25clone, GPU 188 MHz, composer path, 300 frames)
+| Scene | what is drawn each frame | frame p50 (p95) | fps |
+|---|---|---|---|
+| demo | background shader (2 `exp` glows / pixel) + 18 SDF cards with shadows | 16.81 (34.02) | 48.5 |
+| bg | background shader only | 16.81 (17.05) | 59.6 |
+| cards | clear + the 18 cards | 16.80 (17.09) | 59.6 |
+| cached | background drawn once into a texture, copied each frame + the 18 cards | 16.79 (17.13) | 59.4 |
+Each half fits a frame alone, both together do not: the budget at 188 MHz is about two rich full-screen passes.
+A texture copy instead of re-shading the background brings the same picture to vsync (1 late frame in 300:
+little headroom left). Screenshot: docs/screenshots/g2-cached-bg.png. `g1demo --scene bg|cards|cached`.
+| g2 (renderer, D30) | backdrop + 18 cards from cached layers, cards moved by placement | 16.80 (17.10), max 17.38 | 59.2 |
+| g2 minimal | same, D23 Minimal | 16.80 (17.13), max 17.32 | 59.3 |
+600 frames each, 19 layer paints in total. No frame over 17.4 ms: no dropped frame.
+
+## G2.2: partial redraw (2026-12-13, s25clone, composer path, 600 frames, `--finish`: draw = GPU time)
+| Scene | redraw | draw (GPU) p50 (p95) | screen drawn | fps |
+|---|---|---|---|---|
+| g2, one card floating | whole frame | 8.13 (8.27) | 100 % | 59.1 |
+| g2, one card floating | buffer age + damage | 3.83 (4.33) | 25.1 % | 59.2 |
+
+## G2.3: shadow layers (2026-12-13, s25clone, composer path, 600 frames)
+| Scene | draw (GPU, `--finish`) p50 (p95) | frame max | paints | fps |
+|---|---|---|---|---|
+| g2, all tiles float + lift, whole frames | 10.67 (10.92) | 18.36 | 37 | 58.9 |
+| g2, one card moving, partial | 4.87 (5.35) | — | 37 | 58.9 |
+
+## G2.4: occlusion (2026-12-13, s25clone, composer path, 600 frames, `--finish`, GPU at OPP 0)
+| Scene | compose | quads | draw (GPU) p50 |
+|---|---|---|---|
+| g2 home | uncut | 37 | 10.70 |
+| g2 home | cut around covers, a draw per piece (dropped) | 255 | 12.36 |
+| g2 home | cut around covers, batched (dropped) | 245 | 11.40 |
+| g2 home + opaque app window | hidden layers left out (kept) | 1 | 4.99 |
+
+## G2.5: text (2026-12-13, s25clone, composer path, 600 frames)
+| Scene | draw (GPU, `--finish`) p50 (p95) | frame max | fps |
+|---|---|---|---|
+| g2 + clock, date, 16 tile labels (18 text layers), all moving | 11.49 (11.69) | 17.44 | 58.6 |
+| same, one card moving, partial | 5.39 (5.77) | 17.75 | 58.6 |
+CPU: 118 glyphs (Inter, 22–120 px) laid out + rasterized in 2.53 ms (PC 0.59 ms). First frame with all 55 layer
+paints: 166 ms on the phone (9 ms PC), open in tasks/G2.md.
+
+## G2.6: shared layer pages (2026-12-13, s25clone, composer path, 600 frames)
+| Case | before | after |
+|---|---|---|
+| frame repainting 16 tiles (CPU + GPU, `--repaint --finish`), max | 33.50 ms (drop) | 15.50 ms |
+| first frame, 55 layer paints (CPU) | 141–174 ms | 34 ms |
+| home screen compose (GPU, `--finish`) p50 | 11.49 ms | 10.91 ms |
+| one card moving, partial (GPU) p50 | 5.39 ms | 5.36 ms |
+`--repaint` over 600 frames: 59.3 fps, worst frame 18.7 ms.
+
+## G3.2: opening a full-screen window (2026-12-13, s25clone, GPU 188 MHz, composer path)
+`shell --script --finish` (GPU time per frame); `g1demo --scene g2 [--repaint] [--finish] --frames 600`.
+
+| | before | after |
+|---|---|---|
+| GPU, frame that opens the window | 44.1 ms | 11.8 ms (paint only; composed from the next frame) |
+| GPU, frames while the window fades in | 14.3 ms | 12.6 ms |
+| late frames (> 20 ms) per scripted run (open, close, fling) | 3 (max 34–46 ms) | 0 in 3 of 4 runs (1: clock repaint mid-fade, 33 ms) |
+| same, cards drawn directly (D33, withdrawn by D34): fade frames | | 16.8–24 ms |
+| G2 home compose (GPU) p50 | 10.91 ms | 10.19 ms |
+| G2 16-tile repaint frame (CPU + GPU) max | 15.50 ms | 14.34 ms |
+| G2 home fps (600 frames) | 59.2 | 59.4 |
+
+## G3.3: scrolling a 500-message list (2026-12-13, s25clone, GPU 188 MHz, composer path)
+`shell --script [--finish]`: open Mail, two flicks up its lazy list, close, fling a tile. 3 runs without `--finish`.
+
+| | first try | after |
+|---|---|---|
+| damage per scroll frame | whole screen (viewport 62% > the 60% rule; empty rows snapped to 1 px strips) | the viewport (640x1268) |
+| GPU per scroll frame (`--finish`) | 13.5 ms | 7.7–10 ms |
+| lazy rebuild (CPU, new rows: view + layout + diff) | 5.7–6.4 ms | ~1 ms (text measured once, kept) |
+| `Ui::frame` while gliding (CPU) | 0.25 ms | 0.25 ms |
+| late frames while scrolling | every frame (33 ms) | 0 |
+| late frames while the window fades in (now with ~27 row layers) | | 9 of ~20 (33 ms; GPU 16 ms); G3.4: 0 |
+
+## G3.4: group layers for fading subtrees (D35) (2026-12-13, s25clone, GPU 188 MHz, composer path)
+`shell --script [--finish]`: the G3.3 script. 3 runs without `--finish`, 3 with (GPU per frame); none late.
+
+| | G3.3 | groups (D35) |
+|---|---|---|
+| window open, members painted (first frame, paced on its own fence) | | 27.8 ms (36 painted) |
+| next frame: group painted from them at opacity 0 | | 13.0 ms (1 painted, 17 composed) |
+| fade-in frames | 16 ms, 91 composed | 10.8 ms, 56 composed (home + group) |
+| 3 frames after it (each buffer repaired) | | 8.8 ms, 12 composed (whole group covers the home); split into members: 13.4–14.7 ms, 47 composed |
+| close: group painted (nothing changes on screen) / fade-out | | 13.7 ms (0 composed) / 10.8 ms, 56 composed |
+| late frames, whole script | 9 (open) | 0 (max 17.4 ms) |
+
+## G3.6–G3.7: press feedback, painting ahead (D36) (2026-12-13, s25clone, GPU 188 MHz, composer path)
+Whole shell script (`cargo xtask run shell -- --script --seconds 13`: tap Mail, two list flings, tap to close, fling a
+tile), frames while moving:
+
+| build | late frames (> 20 ms) | max |
+|---|---|---|
+| G3.4 (no press) | 0 | 17.4 ms |
+| G3.6 press, first cut (whole window sinks; leaving group repainted each frame) | 12 | 33.8 ms |
+| + leaving groups fade a snapshot, only controls sink | 1 (the open frame: 36 layers painted) | 33.6 ms |
+| G3.7 paint ahead within 0.6 screen a frame (D36), 5 runs | 0 | 17.3–17.4 ms |
+
+## A5 step 1: an app's own surface, CPU drawn (D65) (2026-12-14, s25clone, GE8320, composer path)
+`cargo xtask run shell -- --play Bounce --watch --seconds 10`: open Bounce (own 638×829 surface), three taps, close.
+
+| what | result |
+|---|---|
+| upload of one 638×829 frame (glTexSubImage2D) | 2.8 ms CPU in the call + 1.7 ms GPU = 4.5 ms |
+| frames presented by the app in ~8 s | 475 (one per screen frame) |
+| late frames (> 20 ms), 3 runs | 0 (max 17.2 ms) |
+| before the toolkit fixes (settled spring off its target; leaving group hid nothing) | 1–11 late, max 33.9 ms |
+
+## A5 step 1b: zero-copy CPU surface (D66) (2026-12-14, s25clone, GE8320, legacy ION heap 10)
+Same build and scene as above, `--finish` (glFinish after each frame), per screen frame while Bounce runs.
+
+| path | CPU in `frame()` | GPU (glFinish) | total |
+|---|---|---|---|
+| copy (sealed memfd + glTexSubImage2D, D65) | 4.9 ms | 4.5 ms | 9.4 ms |
+| zero-copy (dma-buf imported as a texture, D66) | 0.35 ms | 4.9 ms | 5.2 ms |
+
+3 runs `--play Bounce --watch --seconds 10`: 475/475/464 frames presented, 0 late frames (max 17.2 ms).
+
+## L1: live home sky (D74) (2026-12-16, s25clone, GE8320 at 188 MHz, composer path)
+`shell --seconds 12 --awake --finish` on the home screen while the sky moves; one step = the sky repainted and the
+screen recomposed (59 layers).
+
+| sky paint | GPU per step (glFinish) | frames |
+|---|---|---|
+| full resolution, every frame | 32.7 ms | 20 fps: every frame late |
+| 4 px per texel (a sixteenth), 20 steps a second | 9.0 ms | 0 late, 20 steps a second, idle between |
+
+Whole shell script (`--script --seconds 13`), the sky stepping only after the UI was still for two frames
+(otherwise a step on top of a window opening cost 5 late frames a run): 8 runs alternating with the sky off: sky on
+0 late in 8, sky off 1 late in 8. Over all 40 runs with this rule a single late frame shows now and then with or
+without the sky (sky on 3/24, off 1/16), never within 450 ms of a sky step: not the sky's. Open (watch).
+Still home, untouched: 510 frames in 40 s (the sky's 20 s after start plus its ease-out), then none.
+
+## D43 / audit P1: scene bookkeeping per frame (2026-12-16, `scenebench`, no GPU; s25clone MT6765 + host i7)
+`History::clip` (= `Scene::record` + `damage`) per frame, p50 / p99 µs. Scene: background, clipped list rows,
+groups of 10 (10%), one moving card. `1 card` = one layer moves; `scroll` = every row moves 3 px.
+Run: `cargo run --release -p scenebench` (host), `cargo xtask run scenebench` (phone).
+
+| layers | frame | phone before | phone after | host before | host after |
+|---|---|---|---|---|---|
+| 100 | 1 card | 216 / 286 | 48 / 100 | 19 / 50 | 5 / 14 |
+| 100 | scroll | 79 / 115 | 62 / 104 | 18 / 48 | 6 / 22 |
+| 1000 | 1 card | 8184 / 8363 | 347 / 636 | 1258 / 1385 | 54 / 116 |
+| 1000 | scroll | 6405 / 6594 | 419 / 813 | 1255 / 1442 | 58 / 125 |
+| 5000 | 1 card | 233244 / 234452 | 4322 / 6283 | 33028 / 34140 | 258 / 444 |
+| 5000 | scroll | 236320 / 237837 | 5982 / 7598 | 41005 / 42756 | 284 / 468 |
+
+Before: every lookup scanned the layers (O(n²) a frame): half the frame budget at 1000 layers on the phone. After:
+id → position index, group members listed once per scene change, `damage` indexed by id: linear.
+

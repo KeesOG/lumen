@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["xtask", "crates/*"]
+# Kernel modules: no_std objects for the phone's own kernel, built by `cargo xtask kmod` (not host crates).
+exclude = ["kmod/hacc"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+# The LZ4 packer runs over the whole ramdisk when an image is built (a dev tool run in the dev profile).
+[profile.dev.package.bootimg]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"

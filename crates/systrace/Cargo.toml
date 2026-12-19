@@ -1,0 +1,10 @@
+[package]
+name = "systrace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dev-only: runs a program under ptrace and logs each syscall number the first time any of its threads makes it, to measure a daemon's seccomp allow-list (D45). Never in shipped images."
+
+[lints]
+workspace = true

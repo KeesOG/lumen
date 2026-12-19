@@ -1,0 +1,18 @@
+[package]
+name = "render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's renderer (D30): a retained scene of layers, each painted once into a cached texture and composed per frame; GLES 3.0 backend."
+
+[dependencies]
+gles = { path = "../gles" }
+text = { path = "../text" }
+
+[dev-dependencies]
+screen = { path = "../screen" }
+text = { path = "../text" }
+
+[lints]
+workspace = true

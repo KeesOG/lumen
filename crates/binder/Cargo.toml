@@ -1,0 +1,16 @@
+[package]
+name = "binder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's binder: the kernel driver's protocol, parcels, HIDL and AIDL encodings. Written for Lumen (D3, D14)."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+broken = { path = "../broken" }

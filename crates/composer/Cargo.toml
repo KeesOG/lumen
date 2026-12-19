@@ -1,0 +1,18 @@
+[package]
+name = "composer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "G1.2 B4: the display through the vendor's composer HAL and buffers from its allocator HAL, over Lumen's own binder."
+
+[dependencies]
+binder = { path = "../binder" }
+lsys = { path = "../lsys" }
+vendorrc = { path = "../vendorrc" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+broken = { path = "../broken" }

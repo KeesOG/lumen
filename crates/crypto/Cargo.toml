@@ -1,0 +1,19 @@
+[package]
+name = "crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's only door to cryptography (D16/D19): formally verified libcrux, pinned to exact versions. Nothing here is self-written."
+
+[dependencies]
+# Pinned exactly (D19): an update is a reviewed change, never a silent `cargo update`.
+libcrux-sha2 = "=0.0.11"
+libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["std", "mldsa87"] }
+libcrux-ed25519 = "=0.0.12"
+# S13: the PIN wrap's standard parts (HKDF-SHA-256, RFC 5869; ChaCha20-Poly1305, RFC 8439), HACL*, verified.
+libcrux-hkdf = "=0.0.11"
+libcrux-chacha20poly1305 = "=0.0.12"
+
+[lints]
+workspace = true

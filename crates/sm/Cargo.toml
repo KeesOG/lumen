@@ -1,0 +1,16 @@
+[package]
+name = "sm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's AIDL service manager: the context manager of /dev/binder (stable AIDL HALs) and /dev/vndbinder. Written for Lumen (D3)."
+
+[dependencies]
+lsys = { path = "../lsys" }
+binder = { path = "../binder" }
+vendorrc = { path = "../vendorrc" }
+vintf = { path = "../vintf" }
+
+[lints]
+workspace = true

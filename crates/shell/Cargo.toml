@@ -1,0 +1,34 @@
+[package]
+name = "shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's shell (M1): the home screen on the UI toolkit (D32), driven by touch (D27), drawn by the G2 renderer (D30)."
+
+[features]
+# AUDIT S29: the options that script the shell, start it on a PC, show one screen, start a program as an app or
+# fake the battery and Wi-Fi are for development. A release shell is started by init with no options and takes none.
+dev = []
+
+[dependencies]
+appd = { path = "../appd" }
+appproto = { path = "../appproto" }
+battery = { path = "../battery" }
+dmabuf = { path = "../dmabuf" }
+gles = { path = "../gles" }
+input = { path = "../input" }
+lsys = { path = "../lsys" }
+pngw = { path = "../pngw" }
+power = { path = "../power" }
+render = { path = "../render" }
+screen = { path = "../screen" }
+shotproto = { path = "../shotproto" }
+text = { path = "../text" }
+wifiproto = { path = "../wifiproto" }
+pinproto = { path = "../pinproto" }
+lumicon = { path = "../lumicon" }
+ui = { path = "../ui" }
+
+[lints]
+workspace = true

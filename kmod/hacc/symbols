@@ -1,0 +1,4 @@
+# Kernel exports lumen_hacc calls that no vendor module uses, so no CRC can be read for them. The loader takes
+# them unversioned ("no symbol version", kernel/module.c); their prototypes are checked against the vendor source.
+osal_hacc_lock   # int (void): drivers/misc/mediatek/masp/asfv2/core/sec_osal.c, the vendor's HACC semaphore
+osal_hacc_unlock # void (void): same file

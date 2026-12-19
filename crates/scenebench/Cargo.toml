@@ -1,0 +1,13 @@
+[package]
+name = "scenebench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dev benchmark (D43): the renderer's per-frame bookkeeping (record + damage) at 100 / 1000 / 5000 layers."
+
+[dependencies]
+render = { path = "../render" }
+
+[lints]
+workspace = true

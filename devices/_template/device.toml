@@ -1,0 +1,21 @@
+# Device profile template: copy to devices/<id>/, fill in, add HARDWARE.md with probed facts.
+[device]
+id = "<id>"
+name = "<marketing name (board)>"
+soc = "<soc>"
+
+[build]
+# Leave empty: one baseline build for all phones (D15). Only a non-arm64 device sets target here.
+
+[dev]
+# Where `xtask run` puts binaries. To dlopen vendor EGL later it must sit in a vendor-class linker namespace
+# (Pulsar lesson D12: /data/nativetest64/vendor/<name>); plain binaries can run anywhere on /data.
+dir = "/data/nativetest64/vendor/lumen"
+
+[install]
+method = "boot-image"   # D4: boot partition first; fastboot (Vol Up + Power) + stock backup are the way back
+stock_backup = ""
+
+[boot]
+base = "recovery"       # stock partition image the Lumen image starts from
+bcb = "misc"            # partition the vendor fstab mounts at /misc

@@ -1,0 +1,22 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+avb = { path = "../crates/avb" }
+imgsig = { path = "../crates/imgsig" }
+bootimg = { path = "../crates/bootimg" }
+crypto = { path = "../crates/crypto" }
+lp = { path = "../crates/lp" }
+ext4fmt = { path = "../crates/ext4fmt" }
+lumfile = { path = "../crates/lumfile" }
+lumicon = { path = "../crates/lumicon" }
+display = { path = "../crates/display" }
+glow = { path = "../crates/glow" }
+miniz_oxide = "0.9.1"
+
+[lints]
+workspace = true

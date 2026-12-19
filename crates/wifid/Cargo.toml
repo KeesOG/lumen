@@ -1,0 +1,15 @@
+[package]
+name = "wifid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's Wi-Fi service (W1, D76): chip power, network join, addresses. Written for Lumen."
+
+[dependencies]
+lsys = { path = "../lsys" }
+wifihal = { path = "../wifihal" }
+wifiproto = { path = "../wifiproto" }
+
+[lints]
+workspace = true

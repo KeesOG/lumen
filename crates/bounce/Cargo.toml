@@ -1,0 +1,13 @@
+[package]
+name = "bounce"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "A sample app (M3, D65): draws its own pixels with the CPU, balls falling and bouncing; a tap adds one."
+
+[dependencies]
+lumenapp = { path = "../lumenapp" }
+
+[lints]
+workspace = true

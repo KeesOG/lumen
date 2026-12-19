@@ -1,0 +1,13 @@
+[package]
+name = "wifiproto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "What Lumen's Wi-Fi service tells others (W1, D76): its status file for the shell, its control requests for `lum wifi`."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true

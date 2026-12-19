@@ -1,0 +1,15 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's UI toolkit (D32): declarative view trees diffed into renderer layers, stack layout, implicit springs, gestures. No crates (D14)."
+
+[dependencies]
+render = { path = "../render" }
+text = { path = "../text" }
+input = { path = "../input" }
+
+[lints]
+workspace = true

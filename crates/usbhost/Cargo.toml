@@ -1,0 +1,13 @@
+[package]
+name = "usbhost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "PC side: finds USB devices by interface class in sysfs and talks bulk to them through usbfs (Linux). Used by lum and lumen-install."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true

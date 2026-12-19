@@ -1,0 +1,363 @@
+# Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
+
+Read: every doc, all 89 decisions, the workspace and build, and the code that decides safety and reach (init,
+lsys sandbox, appd launch, crypto/pinkey/imgsig, userdata, storage, bootimg, the display/screen split, wifid's
+network readers, the shell's app limits). `cargo xtask check`: ok (411 tests). Not re-read: what the 12-13 audit
+covered line by line. The lens for this audit: **AI will find and exploit bugs at scale; Lumen is meant to
+be the defence**, with new, working technology.
+
+## Verdict
+The base is sound and unusually disciplined: memory-safe code with 4 pinned outside crates in what ships (libcrux ×3, argon2), readers
+that cannot panic on input, an app sandbox tighter than Android's (about 40 system calls, no `ioctl`, no sockets,
+nothing reachable by name), a daemon per uid with a measured system-call list, hybrid post-quantum signatures on
+images and apps, and decisions that are written down and kept. Keep all of that.
+
+The weak point is the distance between the two big promises and what is proven. "Every phone" and "secure" are
+both true today on one 2018 MediaTek phone with an unlocked bootloader and no TEE. The paths most phones need are
+decided but not built, and nothing but the reference phone tests the generic code. The first bug below sat in
+shared code for a week because no second kind of phone ever ran it.
+
+## Fixed in this audit
+| # | Where | What was wrong | Fix |
+|---|-------|----------------|-----|
+| F25 | `pinkey`, `init/userdata.rs`, `pinscreen` (S12) | With no chip-key engine the disk key was stored as it is. | D56 built: `PinGuard` (header guard 3) wraps the key under the PIN alone, Argon2id 3 passes over 1/16 of RAM (wiped after); the boot asks every phone to choose a PIN; a phone whose chip key appears later moves the key under it at the next right PIN; the PIN screen says "to guess from a copy" with a stated attacker speed. Host tests; on the reference phone (test image, 2026-12-19) the chip-key path still opens /data at try 1. **The PIN-only path itself has run on no phone** (the reference phone has the chip key): generic path untested on a phone without `lumen_hacc`. |
+| F26 | `pinproto`, `init/keyguard.rs`, `services.rs`, `shell` (FL1) | The lock lived in the shell's memory: a shell that ended came back open. | init holds the lock: locked from power-on until the boot PIN, on `lock` (screen off) and whenever the shell ends; opened only by a right `check`. While locked init answers only `check`, `state`, `lock`. The shell asks before its first frame; no answer reads as locked. Host tests; reference phone (test image, 2026-12-19): after the boot PIN the shell logs `pin open`; the shell ended by a signal starts again with `pin locked: the lock screen first` and shows the lock screen; the right PIN on its pad opens the home screen. |
+| F27 | `init/harden.rs` (S16) | No kernel hardening switch was set. | Set first thing at boot, each with the attacker it stops; a switch the kernel lacks is named in the log, a refused one is an error line. Reference phone: `harden: 15 kernel switches set, not in this kernel: net/core/bpf_jit_harden kernel/unprivileged_userns_clone kernel/kexec_load_disabled kernel/yama/ptrace_scope` (kptr 2, dmesg 1, perf 3, user namespaces 0, mmap_rnd_bits 24); vendor HALs, Wi-Fi and the shell came up as before. Open: `modules_disabled=1` needs init to know every module is loaded (vendor Wi-Fi drivers load late). |
+| F28 | `lsys/sandbox.rs`, `init/services.rs`, `appd/launch.rs` (S17 (1), (3)) | `clone` ran with any flags; apps had no limits. | The filter gives `clone` its own block: any namespace flag traps, and all but appd (which starts apps) may only make threads; tests run the emitted program as the kernel would. Apps start with no core dump, 256 threads, 1024 descriptors (hard) and `oom_score_adj` 900. Reference phone (test image, 2026-12-19): every service up, no seccomp line; Calculator runs with `Seccomp: 2`, uid 8107, limits 0/256/1024, score 900. Open: (2) `pivot_root` is refused by the kernel while the system's root is the ramdisk's rootfs (the app's root stays a chroot inside its own mount namespace until the root moves, U3); memory budgets come with the life cycle (D96); (4) W^X argument checks. |
+| F29 | `ext4fmt/image.rs` `check`, `appd/image.rs` (S27, D95) | The kernel mounted an ext4 image a stranger made. | Before every mount appd proves, through the verity map, that the image is exactly what `ext4fmt` writes: the tree is read strictly, then every block the kernel interprets (superblock, descriptors, bitmaps, every inode, every directory block) is made again by the writer and compared, at the writer's own placement. Tests: writer images pass (also 3000 entries, 130 MiB file); every single-byte change of every interpreted block is refused; other shapes (journal filesystem, noise, cut, longer) are refused without a panic. Reference phone (test image, 2026-12-19): the 7 installed apps pass and mount, apps start. Not read: file contents and unused blocks. Open: a hostile `.lum` has not been installed on a phone (host tests only). |
+| F30 | `appproto/conn.rs` `send_now`, `shell/main.rs` (FL2 (a)) | A blocking send to an app could hold the shell for good. | Everything the shell tells an app is sent without waiting; an app whose queue is full or gone is closed at the next frame. Test: a peer that never reads gives `WouldBlock`, never a wait. Reference phone: apps start, are welcomed and stop as before. Open: (b) message budget per frame and (c) appd answers as events come with the shell's loop (FL3, D97); the deaf-app path has not run on a phone. |
+| F31 | `crypto`, `pinkey`, `init/userdata.rs` (S13) | The PIN wrap was a construction of our own, the wrapped key unauthenticated. | `pinkey` blob version 2 from standard, verified parts: HKDF-SHA-256 (libcrux-hkdf, pinned) for the chain steps and the wrapping key, ChaCha20-Poly1305 (libcrux, pinned) sealing the key with the blob's header and salt as associated data. Version 1 is still read and renewed at the next right PIN; every new wrap (renewal, PIN change, first format) is proven to open before a header is written. Tests: RFC 5869 and RFC 8439 vectors; any changed bit of a blob refuses; a real version 1 blob opens and is renewed. Reference phone (2026-12-19): `key wrap renewed (pinkey v2)`, next boots open in 1.79 s (as before), build installed on `boot`. Open (a decision, UX against RFC shape): with the chip key the Argon2id stretch is still 1 pass over 1/16 of RAM (the chip chain is the cost there); without it 3 passes. |
+| F32 | `shell` `dev` feature, `xtask` (S29) | Test options were live in the shell that ships. | A shell built without `dev` refuses every option (init starts it with none); dev images build it with `dev`. Checked on the PC: the plain build refuses `--host`, the dev build runs it. The code behind the options is still compiled in; it leaves with the dev harness of D97. |
+| F33 | 16 parser crates (S22) | "Total on input" was held by reading the code. | `indexing_slicing`, `unwrap_used`, `expect_used` and `arithmetic_side_effects` are compile errors (tests exempt) in appproto, lumproto, lumfile, avb, vintf, imgsig, wifiproto, shotproto, pinproto, pinkey, lumicon, lp, apex, binder, vendorrc, ext4fmt; about 440 places rewritten to `get`/checked/saturating forms. `cargo xtask check` holds it; the ext4 writer's images for the 7 apps are byte-identical before and after. Not under it: props' writer and dm (they build our own buffers; props' reader is total), and the daemons that call these crates. |
+| F34 | `shell/appdlink.rs`, `shell/budget.rs`, `shell/main.rs` (FL2 (b)(c)) | An app that sends without pause starved frames and grew the shell's memory; the shell waited for appd inside its frame loop (start, stop, file list, pick, the app list before the first frame). | (b) The thread reading an app's socket spends one unit per message, 32 per frame, given back once per frame: more waits in the app's own socket. (c) One worker owns the line to appd; questions never wait, answers are events, in order; an app that started after its window closed is stopped; one ask per app at a time. Tests: the budget holds against a reader that never stops; a silent appd holds nobody up, a gone appd is an error. Reference phone: the app list arrives as an event, Calculator starts through appd in 17 ms, takes taps, stops, twice, no process left. Not run on a phone: a flooding app, a slow appd (no hostile test app yet). Open: FL3 (the shell still has a thread per source). |
+| F35 | `shell/main.rs` `Sources`, `shell/appdlink.rs`, `lsys/question.rs`, `input` `fd()`, `init/services.rs` (FL3) | The shell had a thread per source and guessed with two counters whether an input event was on its way before suspend. | One wait (epoll) for everything: the phone's input devices, kernel power events, the Wi-Fi status, the screenshot socket, the running app's socket (read as far as the frame's budget goes, then not watched until the next frame), appd's socket (answers put together as they come) and the questions to init and the Wi-Fi service (sent at once, the reply read as it comes, "no answer" after the protocol's time). The shell holds CAP_BLOCK_SUSPEND, so the kernel keeps the phone awake from an input event until the shell has handled it (EPOLLWAKEUP); the counters are gone. One thread stays: the suspend handshake, because reading `wakeup_count` cannot be polled (plus the writer of a screenshot, and dev/PC glue). Tests: questions, the appd link (slow, gone, wrong answers), the budget. Reference phone (test image): touch, app start, taps and stop, `lum shot`, power key off and on, the lock screen opened by a PIN question; the kernel shows the stay-awake flag on all 7 input devices. Cable out, normal boot, shell as its service: `PM: suspend entry`, `Suspended for 8.593 seconds`, woken by the power key, screen on 0.4 s after resume; the shell's `eventpoll` wakeup sources fire and let go (total time 0). Installed on `boot`. (From the test image on `recovery` the phone never sleeps: the MediaTek USB driver keeps `USB suspend lock` in that boot mode even with the cable out, so sleep is tested from `boot` only.) Not run: a Wi-Fi scan from the screen. |
+| F36 | `crates/corpus` (new, dev tool), `vendorrc` `Scripts::load_in`, `Names::under`, `ueventd::Rules::load_in`, `fstab::find_in` (U1 step 1) | "All phones" had no proof beyond one phone. | `cargo run -p corpus`: each phone folder of the corpus (outside the repo, `.private/corpus`) is read by the phone's own readers under a root (the phone's path calls the same code with `/`): boot image, `super`, vbmeta, fstab, names, scripts, ueventd rules, VINTF, SELinux files, vendor APEX; each line is ok, GAP (with the audit item) or absent. | One phone so far, the reference phone's stock firmware: all readers ok. Not done: other makers' firmware (none in the corpus yet), the linker config and init's script commands (they live in the init binary), the virtual phone. |
+| F37 | `bootimg/gki.rs` (new; U3 step 1) | Boot image header v3/v4, `init_boot` and `vendor_boot` (every phone from 2021 on) could not be read at all. | Total readers under the strict lints: kernel, ramdisk, signature; vendor ramdisks by name and kind, DTB, bootconfig; the corpus report uses them and takes the hardware name from bootconfig. | Tests: sections found in made-up v3/v4 images, every cut and every size field at its largest refused without a panic. Not run on a real phone's image (none in the corpus yet). Not done: building or booting such an image, kernel modules, KMS in init (rest of U3, U4). |
+| F38 | `vendorrc/ids.rs`, `init/storage.rs` `super_node`/`partition_node`/`mount_name`, `props/boot.rs`, `lp` `slot_suffixed` (found by the corpus) | Pixel 1: `oem_2901` and `net_bt_stack` were unknown names (a service and two device rules lost). Pixel 3: the partition table is on `system_<slot>`, not on a partition named `super`, and its block devices are named without the slot: nothing would have been mounted. Pixel 6: Android 16's new ids missing. | `oem_<id>` names (vendor ranges only), `net_bt_stack`, `cros_ec`, `mmd`, `virtualmachine`; init takes the table's partition from the bootloader (`super_partition` + slot), adds the slot to block devices the table marks so, lets the bootloader's slot word decide a name's slot, and refuses names that are not plain partition names. | Tests for each; corpus: Pixel 1, 3, 6 scripts and rules resolve except the item below. Host only: none of these phones is here to boot. |
+| F39 | `crates/modlist` (new; U3 step 2), `vendorrc/script.rs` `logical_lines` (found by the corpus) | Nothing worked out which kernel modules a GKI phone loads at boot, or in what order. Pixel 9: a quoted script value over several lines (`write … "166666⏎333333⏎…"`) was cut at the first line and the rest read as commands. | `modlist::plan`: Android's first-stage rules over the vendor's `modules.load/dep/softdep/blocklist/options`; loops and endless chains end. The script reader keeps a quoted value whole, line breaks included. | Tests incl. broken lists. Corpus: Pixel 3 15 modules, Pixel 6 312, every file found. Not done: the modules in the `vendor_boot` ramdisk (not unpacked yet), loading them in init, any run on a phone. |
+| F40 | `crates/corpus/fetch.sh`, `unpack.sh`, `init/vendorboot.rs` fstab names (U1 step 2) | The corpus had one maker. | 14 phones now: the reference phone; Pixel 1, 3, 6, 9 from Google's factory images (whole partitions and boot images); Samsung A52 (Qualcomm) and A21s (Exynos), Poco F1, Fairphone 5, Nothing Phone (2), OnePlus 8T, Sony Xperia 1 V, Realme and Motorola on Unisoc from the public dump archive (config files and boot images only, no `super` or vbmeta). init tries the bootloader's `fstab_suffix` before the hardware names (Samsung, Fairphone: `fstab.default`). | `cargo run -p corpus`: on all 14, fstab, names, scripts, ueventd rules, VINTF, SELinux files and module lists read; 15 gaps left: the boot image format on 5 phones (U3), no `super` on Pixel 1 (U2), a compiled-in group on 3 (U8). Hardware names and fstab suffix of archive phones are set by hand in `phone.txt` where the boot image does not carry them (what their bootloaders pass is assumed). This is reading, not booting: no phone but the reference one has run Lumen. |
+| F41 | `bootimg/gki.rs` `with_ramdisk`/`Packing`, `lz4.rs`, `lz.rs`, `gzip.rs` `pack`, `cpio.rs` `entries`, `xtask image` (U3 step 3) | No v3/v4 image could be built; the ramdisk was always a plain archive. | The phone's own `boot` or `init_boot` with Lumen's ramdisk in place of the generic one, packed as the phone's ramdisks are (own LZ4 and gzip packers, total LZ4 and archive readers). v0-v2: plain when it fits the partition, else packed as the phone's own. | Tests incl. broken input; the system `lz4` and `gzip` read what is packed. Corpus: built and read back for all 14 phones. Virtual phone: with plain or gzip behind an LZ4 vendor ramdisk the kernel says `Decoding failed` and panics; as LZ4 it starts. |
+| F42 | `init/kmods.rs` (new), `modlist` `first_stage_folders` + command-line parameters, `init/storage.rs` wait, `devnodes::wait_for_any` (U3 step 4) | Init loaded no vendor module and looked for `super` once, at once. | Ramdisk modules before storage by Android's first-stage rules, the `*_dlkm` lists after; storage waits for the partition's uevent (10 s bound), then takes the whole disk from sysfs. | Virtual phone (`cargo xtask virt`, Google's 6.6 kernel): 147 modules loaded, 0 failed; a USB disk plugged in after the modules: `appeared after 1047 ms`, then mounted. Reference phone: storage as before (37 ms), services and shell start. Not run: a real GKI phone; `exec … modprobe` lines in vendor scripts are still not understood. |
+| F43 | `init/storage.rs` `PLAIN`/`mount_at` (U2) | A phone without `super` got nothing mounted. | Plain `system`, `vendor`, `odm`, `product`, `system_ext` of the booted slot by name, verity pins the same way. | Virtual phone: `system_a` and `vendor_a` mounted, `vendor_b` left alone, slot from bootconfig. No real phone of that layout run. |
+| F44 | `vendorrc/ids.rs` `private` (U8, D100) | A name the phone states no id for lost its rule or group. | A private id from 4000-4999, from the name alone, never one a file gives another name; logged by init. `system_ext` and `product` passwd/group files are read too. | Tests; corpus: `aoad` (Pixel 6, 9), `bridge_rw` (A21s) resolved. |
+| F45 | `bootimg/kernel.rs` (new; U9 found by this work), `lz4` frames + xxHash32 | Phones with two slots from before Android 10: the bootloader's `skip_initramfs` makes the kernel leave the ramdisk unread. | The word is renamed in the kernel copy of Lumen's image (raw and LZ4-packed kernels; packed again as it was, device trees kept). `xtask image`: profile key `boot.skip_initramfs`. | Tests; Pixel 1 kernel: the original's checksum verified, 4 bytes differ after, the system `lz4` reads it. Not booted. gzip-packed kernels: not handled (open, U9). |
+| F46 | `xtask` `build_as` strip (U10 found by this work) | The shell went into the ramdisk with 8.6 MiB of debug data; the image did not fit Pixel 1 and Galaxy A21s. | Debug data stripped from every phone program: ramdisk 15.2 → 7.4 MiB. | Corpus: fits all 14 (A21s through gzip: 35258K of 36864K). Reference phone: stripped shell starts. |
+| F47 | `props/boot.rs` `boot_devices`, `init/devnodes.rs` `on_boot_device` | Any disk's partition got a by-name link: a card or USB disk with a partition named `vendor` or `userdata` could stand in for the phone's own (attacker: someone with the phone in hand and a prepared card). | Links only for partitions on the controllers the bootloader names (`androidboot.boot_devices`); a bootloader that names none leaves it as before. | Tests; virtual phone, third run: a USB disk with the same partition names is seen first, `vendor_a` is mounted from the phone's own disk. Reference phone (test image, 2026-12-19): 37 by-name links as before, all partitions mounted, /dev in 33.6 ms (a first version walked each device's path and cost 9 ms more; the link is now read in one step). Seen and not explained: storage took 47-49 ms in these two runs against 37 ms earlier the same day. Open: phones whose bootloader names nothing (before Android 10) still take any disk. |
+| F48 | `crates/fastboot` (new), `crates/installer` (`lumen-install check`), `crates/usbhost` (D102 step 1) | No installer; Lumen had no way to talk to a bootloader. | Lumen's own fastboot client (the bootloader's replies are foreign bytes: bounded, never a panic) and the installer's read-only step: model, lock state, slot, sizes of `boot`/`init_boot`/`recovery`, what Lumen knows of the model. | Tests incl. a misbehaving bootloader (wrong sizes, endless lines, payload asked twice). Reference phone in fastboot mode: `k62v1_64_bsp`, unlocked, one slot, boot and recovery 32 MiB, known as proven; restarted by `lumen-install reboot`. Found there: MediaTek's bootloader writes sizes in hex without `0x`. Not built: `try`, `install`, `restore`; no other phone's bootloader has been asked; Linux only. |
+| F24 | `init/storage.rs` | Phones with two slots (most phones since 2019) name logical partitions `vendor_a`/`vendor_b`; both slots were mounted, at `/vendor_a` and `/vendor_b`, so `/vendor` never existed and no vendor script, linker path or HAL would be found. `metadata_slot_count - 1` was unchecked. | `mount_name`: the booted slot's partitions mount at the plain name, the other slot's are left alone; slotted or not is read from `super` (both twins present). Host test; **not proven on a two-slot phone** (none here). |
+
+## Open findings: reach (every phone, every maker)
+- **U1 → D91 · the proof gap.** One test phone cannot prove a whole-project rule. Build a **vendor corpus**:
+  the public firmware of about ten phones (Pixel/Tensor, Qualcomm, Exynos, Unisoc, MediaTek; Android 8 to 16;
+  one-slot and two-slot; HIDL, AIDL, APEX), unpacked once, never in the repo. Host tests run every vendor-edge
+  reader over it (`lp`, `avb`, fstab, rc scripts, ueventd rules, VINTF, sepolicy, APEX, linker config) and print
+  what each phone would get: partitions mounted, services known, names owned, lines skipped. Second: boot the
+  image in an arm64 virtual phone (Cuttlefish or QEMU `virt`) in `check`, which proves the GKI + KMS path with
+  no hardware. A step is "done for all phones" only when the corpus passes, not when the reference phone does.
+- **U2 · Phones without `super`**: done in init (F43), proven on the virtual phone only. Open: the fstab in the
+  device tree is not read (partitions are found by Treble's names), no real phone of that layout has run.
+- **U3 · GKI phones (Android 12+)**: images, module loading and the storage wait are done (F41, F42) and proven on
+  the virtual phone with Google's kernel; no real GKI phone has run. Open: `exec … modprobe` and Pixel's
+  `insmod.sh` lists in vendor scripts (Lumen loads the `*_dlkm` load lists instead; per-model lists are not read);
+  parallel loading. Phones whose bootloader names no `boot_devices` still link any disk's partitions (F47): read
+  the controller from the fstab in the device tree there.
+- **U4 · No fbdev on modern kernels.** init's splash and the boot PIN screen (D59) draw on fbdev only; GKI kernels
+  ship DRM/KMS without fbdev emulation. The KMS backend (D17, planned for M7) is needed in init now: a dumb
+  buffer on the kernel-standard interface, before any vendor service. `composer` and `kms` should then sit behind
+  the one `Display` trait (today `screen` holds its own enum of paths beside the trait).
+- **U5 · Hardware key holders.** Only MediaTek's HACC has a backend. KeyMint/Keymaster, Gatekeeper and Weaver
+  (D51 (3), D57) are what nearly every other phone has. See S12 for what happens without one.
+- **U6 · Docs said more than the code.** Done 2026-12-19: DESIGN.md §2 says which blocks are traits (display, input,
+  key guard) and that no mainline backend exists; ROADMAP.md rewritten to say what is.
+- **U7 · Not checked here, worth a look with the corpus:** vendors with 32-bit HALs on a 64-bit kernel, 16 KiB
+  page kernels (Android 15+), erofs/f2fs vendor partitions with compression the kernel lacks.
+- **U8 · Names a phone compiles into its system**: done (F44, D100).
+- **S12 CRITICAL → F25 (step 1 built; step 2 = TEE guards, U5) · The disk key is stored in the clear on every phone without HACC.** `userdata::NoGuard::wrap`
+  returns the key itself; it is the guard whenever `/dev/lumen-hacc` is absent. D56 decided that such phones wrap
+  the key under an Argon2id stretch of the PIN and ask for the PIN before /data opens: not built. On any Qualcomm,
+  Exynos, Tensor or Unisoc phone today the encryption protects nothing. Step 1 (inside D56, small): a PIN guard
+  with the Argon2id stretch and no chip rounds, the floor on every phone. Step 2: the TEE guards (U5).
+- **S13 → F31 · The PIN wrap is a construction of our own** (`pinkey`): labels hashed with bare SHA-256, the key XORed
+  with a pad, a 16-byte check value, no authentication of the wrapped key. Each call is to verified code, but the
+  protocol is self-designed, which D16/D19 mean to avoid. Use standard parts from libcrux: HKDF-SHA-256 for the
+  labels, an AEAD (ChaCha20-Poly1305 or AES-256-GCM) for the wrap, blob version 2, old blobs rewrapped at the next
+  right PIN. Also: Argon2id runs with t=1 (RFC 9106's second profile is t=3, 64 MiB); its memory is not wiped.
+- **S14 → D93 · Nothing checks what boots.** On an unlocked bootloader anyone with the phone for a minute can
+  write a `boot` that records the PIN (D48 says so). The generic answer exists: phones that accept a user key
+  (`avb_custom_key`: Pixels, Fairphone, others) can be relocked on Lumen's own key, and KeyMint keys can be bound
+  to the verified-boot state so a changed boot cannot open the disk. Build AVB signing in xtask and that binding
+  as the generic path; say plainly on the dashboard which phones can never have it (seccfg stays never-write).
+- **S15 → D92 (way (a)) · Vendor code runs unconfined.** Lumen runs no SELinux, so a vendor HAL (old, closed, the first
+  thing an AI-driven attacker will fuzz) is held only by its uid and capabilities, on a vendor kernel that gets no
+  patches. Two ways: (a) load the vendor's own SELinux policy into the kernel (a kernel feature, not an Android
+  program; the policy is already parsed for D82) with Lumen's domains added, which confines every HAL exactly as
+  its maker tested it; (b) Lumen's own mount/network namespaces and seccomp per HAL from measured profiles, which
+  will break on phones nobody measured. (a) is the universal one.
+- **S16 → F27 · Kernel hardening switches are never set.** init writes no sysctl but `printk_devkmsg`. Set at boot
+  where the kernel has them: `kptr_restrict=2`, `dmesg_restrict=1`, `perf_event_paranoid=3`,
+  `unprivileged_bpf_disabled=1`, `unprivileged_userns_clone=0`/`user.max_user_namespaces=0`, `yama.ptrace_scope`,
+  `protected_symlinks/hardlinks/fifos/regular`, `mmap_rnd_bits` at its maximum, `kexec_load_disabled`,
+  `modules_disabled=1` once boot settled. Small, universal.
+- **S17 → F28 for (1) and (3) · App sandbox gaps.** (1) `clone` is allowed with any flags: filter to thread flags so an app cannot make
+  a user namespace (kernel attack surface). (2) `chroot`, not `pivot_root` + unmounting the old root. (3) No
+  limits on memory, processes or CPU: one app can exhaust the phone; there is no cgroup, rlimit or
+  memory-pressure policy at all (who dies first when RAM runs out: `oom_score_adj` per role, then a pressure
+  watcher). (4) The filter is a linear list; fine, but argument checks (mmap/mprotect W^X where an app needs no
+  JIT) need a small BPF assembler in `lsys`.
+- **S18 · D19 is half built.** No advisory check in `xtask check` (D19 (3)), no constant-time check (D19 (4)),
+  no key list with rotation and revocation (D19 (5)); the toolchain is `stable` (unpinned), so builds are not
+  reproducible; there is no CI. A signed image should be rebuildable bit for bit by anyone: that is what makes an
+  open OS checkable.
+- **S19 → D94 (before M5) · Updates come last (M7).** When bugs are found by machines in hours, the defence is the time to
+  a fix on every phone. A signed, rollback-safe system update (the image is one ramdisk: small and atomic) should
+  move ahead of M5, and the dashboard should show the vendor patch level Lumen cannot fix.
+- **S20 · Build-time defences not used:** pointer authentication and BTI (no-ops on older CPUs, so still one
+  image), stack protector or shadow call stack for the `unsafe`-heavy crates, memory tagging (MTE) by HWCAP for
+  the processes that host vendor libraries. Each needs a measurement against the 60 fps floor first.
+- **S21 · Testing against a machine attacker.** The seeded mutator is good; add coverage-guided fuzzers for every
+  foreign reader and Miri over `lsys`/`binder`/`appproto` (351 `unsafe` sites, 109 in `lsys`) as dev-only tools,
+  and run them continuously, not only in `check`.
+- **S22 → F33 · Make "total on input" mechanical.** The rule is checked by reading. Deny `clippy::indexing_slicing`,
+  `unwrap_used`, `expect_used`, `arithmetic_side_effects` in the crates that read foreign bytes (tests exempt), so
+  the compiler holds the rule.
+- **S23 · The shell is a large trusted process:** it hosts the vendor GPU library, reads every app's tree and
+  pixels, and since D87 sees the PIN as it is typed. Later: PIN entry in a small process of its own; the
+  compositor apart from system UI.
+- **S24 · Network.** DNS is plain; no TLS exists; the D16 key exchange (X25519 + ML-KEM-768) is used nowhere yet.
+  Before any app gets a network handle: TLS 1.3 with the hybrid group from verified code, encrypted DNS, per-app
+  allow lists (D23), MAC randomisation.
+- **S25 · Write the threat model** (docs/SECURITY.md, one page): the attackers (network, a hostile app, USB,
+  a thief, a minute alone with the phone, the supply chain, a machine that finds bugs at scale) and what holds
+  against each on each class of phone. Every security step then names the row it closes.
+- **S26 · Rule and code disagree:** init clears the boot command in `misc`/`para`, which is not on the may-write
+  list in CLAUDE.md. Add it (first 32 bytes only) or stop writing it.
+
+- **S27 HIGH → D95 (way (a)) → F29 · Installing an app hands the kernel a filesystem made by a stranger.** A `.lum`'s image is
+  ext4 that appd mounts with the kernel's driver. The signature only proves which developer made it, and anyone
+  may be a developer (D54): a deliberately broken ext4 image reaches the kernel's ext4 code (a deep source of
+  bugs, unpatched on vendor kernels) at install, outside every sandbox. dm-verity does not help: it proves the
+  bytes are the signed ones. Ways: (a) appd accepts only the exact, plain shape our `ext4fmt` writes, proven by
+  our own strict reader before any mount (no journal, no extent trees, no xattrs, no hashed directories; every
+  block accounted for); (b) no kernel filesystem at all: our own flat format served by appd as file descriptors.
+  (a) keeps D54 and zero-copy mapping.
+- **S28 · The bridge is authenticated, not protected.** After the signed challenge nothing binds or encrypts the
+  session (D62 says later): something between the computer and the phone (a hub, a charger) can take over an
+  approved session. Build the X25519 + ML-KEM-768 session D62 names before the bridge leaves USB.
+- **S29 → F32 · Test paths ship in the trusted shell:** `--script`, `--app`, `--demo`, `--play` and their scripted input
+  are compiled into the release shell. Put them behind the `dev` feature, as D42 did for the bridge.
+- **S30 · Small:** appd's downgrade check reads the version of the mounted app, so an app that failed to mount
+  can be downgraded: keep the version in the app list. `lumen_hacc` has one kernel's struct layouts in code (right
+  for a per-kernel module, and never loaded with force); it needs a build per kernel line, or it stays this
+  phone's only.
+
+- **S31 · Small, from the last reads.** The fscrypt layer (D52's second choice) uses version 1 policies
+  (key by descriptor in a session keyring); kernels from 5.4 have version 2 (HKDF, keys checked and removable by
+  the kernel): use it where the kernel has it. `lumicon` (icons, an app's bytes) and `diskcrypt` (the layer
+  self-test and its ext4 reads) were read line by line: every number checked, nothing found. The rasterizer under
+  the icons clamps and has a test for it, but indexes its buffer directly: it is the kind of code S22's lints
+  are for, since a panic there ends the shell (FL1).
+
+## Open findings: how the OS flows (third pass, 2026-12-19)
+How work moves through the system: boot, a frame, a touch, an app's life, a failure, a build. What is good: the
+boot sequence is one readable, timed sequence; services are supervised from one table; the app protocol is
+generated from one schema with versioned fields; every on-disk format carries a version; app images are checked
+page by page. What is missing or fragile:
+
+- **FL1 HIGH → F26 · The lock lives only in the shell's memory.** `Home` starts with `lock: None`; the lock is set when
+  the screen goes off. init restarts a shell that ended, and the new shell starts unlocked: anything that ends
+  the shell (a bug an app can reach, memory running out) opens the phone. The locked state belongs to init,
+  which already holds the PIN truth: the shell asks at start and shows the lock unless init says "open"; only a
+  right PIN check changes it.
+- **FL2 HIGH → F30 (a), F34 (b)(c) · One app can freeze the whole screen.** The shell's one thread (a) sends to an app with a blocking
+  `sendmsg`: an app that stops reading while the user taps blocks the shell for good, lock screen included;
+  (b) drains every waiting app message before it draws, from an unbounded queue: an app that sends without pause
+  starves frames and grows the shell's memory; (c) asks appd and waits for the answer (start an app, list files)
+  inside the frame loop. Needed: sends that never block (a small queue per app; an app that does not read is
+  closed), a message budget per frame with back-pressure (stop reading its socket), appd answers as events.
+- **FL3 → F35 · Two ways of waiting for things.** init runs one event loop (D39). The shell has a thread per source
+  (input, app reader, battery events, Wi-Fi status, suspend, screenshots, one per Wi-Fi/PIN question) feeding a
+  channel, with timeouts and a pair of counters to guess whether input is "on its way" before suspend. Move the
+  shell onto `lsys`'s loop: input devices, app sockets and timers as descriptors. One model, no races to reason
+  about, and FL2 falls out of it.
+- **FL4 · A frame has no clock.** The loop draws when something changed and is paced only by `present` blocking;
+  animation time is "when the loop started", not when the frame will be on the glass; the touch resampler (D27
+  (1)) is written and tested but used nowhere; refresh rates other than the panel's default are not read or
+  chosen. Build the pipeline once: vsync from the display (composer callback, KMS event) → predicted show time →
+  touches resampled to it → toolkit → render → present, with every frame's times kept (today a slow frame is a
+  printed line). This is what 90/120 Hz phones and "a dropped frame is a bug" need.
+- **FL5 → D96 · Apps have no life cycle.** One app at a time; closing its window kills it; nothing runs or is
+  remembered in the background; there is no switcher, no "you are hidden, save now", no notification, no way
+  for one app to hand something to another, no rule for who is ended first when memory runs out. D89 widens the
+  SDK next: the states (shown, hidden, frozen, ended), what an app is told and when, and the memory order
+  should be designed before more SDK is built on the current shape.
+- **FL6 → D97 · The shell is five programs in one.** Compositor, home, lock, Settings, Wi-Fi screens, keyboard,
+  file picker and the dev/test harness (scripts, fake battery and Wi-Fi, shots; about 40% of `main.rs`) share a
+  process and a 1 650-line file. Split into a `compositor` library (scene, frame loop, app windows and surfaces),
+  system screens as modules on it, and the dev harness as a dev-only program (S29). S23's separate PIN entry
+  becomes possible after that.
+- **FL7 · No way out of a failure.** A shell that ends 5 times in a minute is "STOPPED … not started again this
+  boot": a dark phone. An init panic restarts, forever if it repeats. Nothing survives a restart to say why
+  (pstore is only in `probe`). Needed: init's own fallback screen (restart, safe start without apps, erase),
+  a count of failed boots, and the last boot's kernel log read from pstore into a file at boot.
+- **FL8 · No log pipeline.** Everything goes to the kernel's ring buffer: no levels, no per-service file, lost at
+  restart, shared with the kernel's own lines. D23's dashboard needs an event log anyway. One pipeline: services
+  write lines to init's sink (exists for vendor code), init keeps a bounded ring on /data, `lum logs` and the
+  dashboard read it.
+- **FL9 · Time.** UTC only; no time zone, no setting the clock from the network, nothing keeps the RTC right.
+  Signature dates, TLS later and alarms all need it.
+- **FL10 · PID 1 can be made to wait.** A property request is read inline with a 250 ms timeout per connection
+  on the main loop; a vendor process that connects and says nothing, repeatedly, holds up reaping, supervision
+  and power-off. Make each connection a descriptor on the loop.
+- **FL11 · The build pipeline stops at the PC.** `check` builds and tests for the host only. Not in any gate:
+  building what ships for the phone's two targets, building a release image, comparing screenshots (the 62 in
+  docs/screenshots are looked at by hand; ROADMAP's "host screenshot tests" compare nothing), a boot-and-run
+  test on the phone, a benchmark that fails on a regression. Proposed gates: `check` (host) → `check --device`
+  (cross-build every shipped crate in both shapes, release image dry build) → `smoke` (test slot: boot, `lum
+  info`, scripted shell run, 0 late frames, shot compared) → release (reproducible build, sign). Also: xtask
+  `run`/`shell` and `device.toml` still carry adb and Pulsar-takeover paths (dead; against D22 and D63).
+- **FL12 · Memory is nobody's.** The shell allocates an app's surfaces (up to 4 × 2 × 32 MiB) on the app's word;
+  nothing is counted against the app (S17 (3)). Bound surfaces by the screen and charge them to the app.
+- **FL13 · The kernel boundary is written many times.** `lsys` is meant to be it, but `appd::launch`,
+  `appproto::conn`, `shell`, `init` each declare their own libc functions and constants (`MS_RDONLY` in five
+  places): 351 `unsafe` sites where one audited layer would do. Move them into `lsys`; other crates then need
+  `#![forbid(unsafe_code)]`.
+- **FL14 · Small stores are each their own.** The app list, saved networks, approved computers each write
+  "temp file, sync, rename, sync the folder" by hand. One `lsys` helper.
+
+## What this audit did not read (say so, do not assume)
+Read line by line over the three passes: init `main`, `storage`, `keyguard`, `devmode`, `services`, `propsvc`,
+`vendorboot` (first half), the header and PIN parts of `userdata`; `lsys` `sandbox`, `event`, `become_user`;
+`appd` `launch`, `main` (install), `image`; `appproto` `conn`, `wire`; `shell` `main`, `surface`, `remote`
+(head); `crypto`, `pinkey`, `imgsig`, `lumfile::read`; `lumproto::auth`, `lumd::gate`; `kmod/hacc`; `display`,
+`screen` (present), `ui::frame`; `lumicon`, `diskcrypt`, `text::raster::line`; xtask `check`/`run`. Searched, not read: `wifid`, `home`, `system`, `vendorrc`.
+Not opened by this audit: `binder`, `composer`, `sm`, `hwsm`, `lumd::session` (those five were read line by line
+on 12-13), `gles`, `render::gl`, the rest of `ui`, `text`, `ext4fmt`, `input`, `power`,
+`pinscreen`, `charger`, `splash`, `lum`, `sim`, the apps. The drawing code (`render::gl`, `ui`, `text`) holds only
+our own data; `ext4fmt` gets its read when D95's strict reader is written against it.
+
+## Order proposed
+S12 step 1 → FL1 → FL2 (with FL3) → S27 (D95) → S16, S17 (1)(3), S22, S29 → U1 corpus → U3 + U4 (GKI: modules, v4 images, KMS in init) → U2 → S13 →
+S15, S14 (after the decisions) → S19 updater → U5 TEE guards when a phone is here. FL4, FL7, FL8, FL11 fit between; FL5 and FL6 after the decisions. Apps (D89) continue beside
+it, but no new phone basic counts as done before the corpus exists.
+
+# Audit 2026-12-13 (whole system: safer, faster, better)
+
+Scope read line by line: `lumd`, `lumproto`, `binder` (parcel, driver, fmq, handle/AIDL readers), `sm`, `hwsm`,
+`lsys`, `props`, `init`, `lp`, `dm`, `render` core. Second pass, the byte-reading parts only (every index, length
+and allocation checked): `vendorrc::elf`, `apex` zip reader, `vintf::xml`, `bootimg`, `text::font` outlines: no
+reachable panic or out-of-bounds found in release builds (notes under N3). Not read line by line: `composer`
+(gralloc, aimapper, composer3), `binder::inproc`, `gles`, `render::gl`, `ui`, `input`, `vendorrc::script`/`ueventd`,
+`shell`, `sim`, `lum`, `xtask` (see N1).
+
+One fact shapes everything below: release builds use `panic = "abort"`. A panic reachable from another
+process's bytes ends the whole daemon; in `lumen-init` it is a kernel panic. "Cannot panic on input" is
+therefore a safety property, not style.
+
+## Fixed in this audit (`cargo xtask check` ok; all proven on the phone 2026-12-13, see below)
+| # | Where | What was wrong | Fix |
+|---|-------|----------------|-----|
+| F1 | `binder/fmq.rs` | Ring counters are shared with the other process. A counter pair that is not a ring's (`w - r > size`) made `read`/`write` copy past the mapping: out-of-bounds read and write driven by a HAL. | Counters checked (`used`), such queues move nothing; grantor offset must be 8-aligned (atomics), extent bounded. Tests added. |
+| F2 | `binder/hidl.rs` `Handle::parse` | Counts from the sender went into `Vec::with_capacity` (negative → abort); fd numbers were duplicated before checking that the kernel installed them, so a handle without a matching fd array named *our own* fds (which we could then hand on). | Counts checked against the buffer; fds duplicated only when the parcel carries this buffer's fd array for exactly those fds (count, parent, offset); negative fds refused. |
+| F3 | `binder/parcel.rs` `Reader::take` | `pos + n` could wrap for a peer-chosen length → slice panic → abort. `object()` indexed without a check. | `checked_add`; header read through `get`. |
+| F4 | `binder/driver.rs` `serve_one` | Single `fd` objects the handler did not read stayed open for ever (the kernel only takes back fd arrays): any caller could fill a service manager's fd table. | `Reader::close_unread_fds` after every served call (as libbinder's Parcel does). Unchecked `target - 1` and `body[..16]` made total. |
+| F5 | `init/main.rs` reaper | With no child at that moment PID 1 parked for ever: later children were never reaped, and a vendor service that ended could never be started again (`RUNNING` kept it). | Spawners wake the reaper (`child_started`). |
+| F6 | `init/main.rs` | `bridge=` (empty) indexed `argv[0]` → PID 1 abort → kernel panic. | Empty value = no bridge. |
+| F7 | `init/main.rs` (was S4) | A panic on any init thread ended PID 1: kernel panic, no line saying why. | Panic hook: logs the panic to the kernel log, then restarts the phone. |
+| F8 | `init/storage.rs` (was S6) | A logical partition is mounted at `/<its name>`; `super` is unverified, so one named `dev`, `proc`, `lumen` went over ours. | A mount point must be an empty directory. dm-verity with pinned values: I6 (D41, D47) ✅. |
+| F9 | workspace (was S9) | 7 `unsafe` blocks had no reason written down. | Comments written; `clippy::undocumented_unsafe_blocks = "deny"` in the workspace lints. |
+| F10 | `vendorrc/elf.rs`, `bootimg` (was N3) | File-chosen numbers added unchecked (wrap in release, panic in debug). | `checked_add`. |
+| F11 | `binder/src/broken.rs` (part of N2) | No reader was tested with broken bytes. | Seeded mutation tests: flat AIDL/HIDL readers and native handles return on any bytes (130 000 inputs per run of `check`). |
+| F12 | `lsys::become_user` (was S5) | A service with a `capabilities` line kept the full bounding set (a root one kept everything), so root's exec rule or a file capability could give back more than the line allows. | As AOSP: the bounding set is cut to the line's capabilities (end of the kernel's list read from its EINVAL), for root services too; non-root without a line also loses inheritable ones. `PR_SET_NO_NEW_PRIVS` deliberately not set for vendor services (AOSP doesn't; vendor fs_config may grant file capabilities): it comes with seccomp in D38 for our daemons. |
+| F13 | `init/storage.rs` (was S10) | Logical partitions were mounted without `MS_NOSUID`. | Stock images scanned (every file's mode and xattrs): no setuid/setgid file anywhere; file capabilities only on system's `run-as` and `simpleperf_app_runner`. `MS_NOSUID` also turns file capabilities off, and AOSP's fs_config lets a vendor give its binaries file capabilities, so: `nosuid` on every partition except the vendor side (`vendor*`, `odm*`). Test added. |
+| F14 | `lumd/session.rs` (was S8) | One unbounded channel per stream: a fast host `push` to a slow disk grew memory without limit; streams were not capped. | Bounded queue per stream (64 frames, 1 MiB): a full one blocks the reader, so the host waits (back-pressure). Services that take no input drop their queue at once (their frames are refused, never queued). At most 32 open streams; ended streams are pruned. Tests added. Left as it is: the connection is one ordered pipe, so while one stream is full the others wait; a child that never reads its stdin can hold the bridge until it ends. Per-stream credits in `lumproto` would fix that; not worth it for a dev-only bridge (D42). |
+| F15 | `shell/main.rs` (was P2) | The script slept 400 ms "for the input thread to see the new device": a wait for a state (D18). | The script waits for the input stack's `Added` event for its own touchscreen (bounded only to turn a missing device into an error). The other sleeps are script pacing (tap hold, 120 Hz sample interval, pauses between gestures): fine. |
+| F16 | `init/devnodes.rs` hotplug (N1) | Uevents were read with a plain `read`: any process with CAP_NET_ADMIN (vendor HALs get it from their `capabilities` line) can send on the uevent group, and PID 1 obeyed: `DEVNAME=../x` made a node of any device with any mode anywhere, `remove` deleted any file, `DEVPATH=/../x` wrote firmware outside /sys. | `lsys::uevent_recv`: only messages from netlink port 0 (the kernel; as AOSP's ueventd). Names checked even then: no empty/`.`/`..` component in DEVNAME, no `/` in PARTNAME, no `..` in DEVPATH, no absolute firmware name. Forged messages logged at 1, 2, 4 … (no log flood). A bad entry no longer stops the whole /dev scan. Tests added. |
+| F17 | `vendorrc::ueventd::apply`, `apply_ownership` (N1) | chown/chmod by path follow a symlink in the last component; `apply` also runs on hotplug, when daemons owning directories under /dev run: a swapped-in symlink made PID 1 chown its target. | `lsys::set_owner_mode`: `O_PATH|O_NOFOLLOW` open, type checked on the handle (device nodes only for ueventd rules), change made through `/proc/self/fd/N` (as AOSP's `lchown`/`fchmodat(AT_SYMLINK_NOFOLLOW)`). Found on the phone: std's `OpenOptions::custom_flags` masks with `!O_ACCMODE`, and musl's O_ACCMODE contains O_PATH, so in init (musl) the devices were really opened and one driver blocked boot for 2 minutes; `open(2)` is called directly, and a FIFO test (a real open blocks) runs on host and as musl on the phone. |
+| F18 | `vendorrc::script` (N1) | `ownership` (`c[0]`), `apply_ownership` (`l[0]`, `l[len-1]`), `Service::command` (`argv[0]`) indexed vendor-derived lines unchecked. | Slice patterns; any other shape is an error line, never a panic. Test added. |
+| F19 | `input` decode/evdev (N1) | A uinput device's creator (group uhid) picks its ranges: `ABS_MT_SLOT.max + 1` sized an allocation (and overflowed at i32::MAX); `max - min + 1` overflowed i32. | Slots bounded (64) before anything is sized by them; axis maths in i64. Test added. |
+| F20 | `binder::inproc` `HandleRef::parts` (N1) | Native handle counts (`i32`) became slice lengths unchecked: a negative one is a read over all memory. | Counts outside libcutils' 0..=1024 give an empty handle. |
+| F21 | `init/logsink.rs`, `composer::commands::replies` (N1) | Peer bytes read with guarded `[i]` (safe, but against the rule). | Slice patterns. |
+| F22 | `lp` + `init/storage.rs` (N2, found by the new test) | `super`'s geometry sizes (two u32s) were multiplied unchecked: `parse` overflowed on `slot_count + slot`, and `needed_bytes` (up to 2^65) sized PID 1's read buffer before any check: a wrong `super` was a kernel panic (allocation abort). | Checked slot offsets; a geometry whose slots don't fit in an address is refused; `read_head` refuses a size larger than the block device before allocating. Tests: broken geometry/header/tables with correct checksums, and the overflowing sizes. |
+| F23 | N2 | Readers of foreign bytes without broken-input tests. | Dev-only crate `broken` (seeded mutator, never shipped) used by every reader: `lp`, `apex` (zip, manifest), `lumproto` (stream and USB packet readers, now pattern-based), init's log sink, `vendorrc` rc and ueventd text, composer replies, binder (F11). The FMQ descriptor reader is index-free. 20 000 inputs per reader per `check`. |
+
+**F22–F23 on the phone (2026-12-13, test image):** storage maps product, system and vendor through the bounded
+read (31.5 ms), permissions unchanged, the bridge works over USB through the new packet reader.
+
+**F16–F21 on the phone (2026-12-13, test image):** permissions as before (82 nodes, 273 of 905 vendor lines,
+57 ms), node modes as the rules say, the script's uinput touchscreen hotplugged through the kernel-only path,
+`shell --script` 0 frames over 20 ms, HALs up.
+
+**F1–F15 on the phone (2026-12-13, test image in `recovery`):** init up in 35 ms, storage, service managers and
+vendor drivers as before, allocator + composer started on demand; `shell --script` twice: 0 frames over 20 ms,
+taps landed. `/proc/mounts`: system, product, APEXes `nosuid`, vendor not. Allocator and composer (uid 1000,
+`capabilities SYS_NICE`): CapPrm = CapEff = CapBnd = CapAmb = `0x800000` (bounding set was full before).
+
+
+## Open findings (ordered by value; each is a small step unless marked DECISION)
+Numbers keep their first names; S4, S6, S9, N3, S5, S10, S8 and P2 were fixed (F7–F10, F12–F15); N1 gave F16–F21, N2 F22–F23.
+
+**Safety**
+- S1 ✅ **D37 + D46, task I4 (init answers who owns a name; proven on the phone)** Service managers have no access control (`sm`, `hwsm`: "Not done"). Any process on a binder
+  device can register or replace any name (service hijack). Without SELinux the natural rule, read from what the
+  vendor ships: a name may be registered only by the service whose init script declares it (`interface` line or
+  its binary's registrations, already parsed by `vendorrc`), running as that script's uid (`Caller.euid` is
+  already passed to every handler).
+- S2 ✅ **D38/D45, done 2026-12-13 (tasks/I3.md)** Every Lumen daemon runs as root with all capabilities (`sm`, `hwsm`, `lumd`, `shell`). Give each
+  its own uid, the few capabilities it needs and a seccomp filter. This is the D10 sandbox built once in `lsys`
+  and used on our own daemons first, before apps (M3) depend on it.
+- S3 ✅ **D39, done 2026-12-13 (tasks/I2.md)** Nobody restarts a daemon that ended. `hal::run_manager` logs "output ended" and returns; with
+  `panic = abort` one bad input ends hwbinder for the whole boot. Init needs a small service table: restart with
+  the reason logged (a crash loop stops after N and is reported, no silent retry, D18).
+- S7 ✅ **D42, task I5 (dev feature; `xtask image --release` refuses dev parts)** `lumd` (dev bridge, no auth by D22): make it impossible to ship by accident: a compile-time `dev` feature
+  that release images are built without, checked by `xtask image`. Same for `/tmp/lumen/` in
+  `vendor::PROGRAM_DIRS` (a world-writable directory gets the vendor linker namespace).
+- S11 ✅ **D82, done 2026-12-18 (`vendorrc::sepolicy`, `vendorrc::pathre`, `init/src/propsvc.rs`)** Property
+  service permissions. Was: init checked the caller by uid only. Now a vendor process is answered as Android's
+  SELinux would, from the policy the partitions ship (platform CIL + mapping for the vendor's version + vendor/odm
+  CIL, file and property contexts), without running SELinux: domain recorded at start (`seclabel` or init's
+  `typetransition` for the program's `file_contexts` type), forked processes followed through `/proc`, the
+  policy's `property_service set` rules through attributes, value kinds checked; enforced, refusals logged. Phone:
+  881 set rules, 1436 file labels, 1496 contexts read in 147 ms on a thread of its own during the PIN wait; all 8
+  vendor sets of a boot allowed with their domains (wmt_loader, mtk_wmt_launcher, wlan_assistant, mtk_hal_wifi);
+  tests for the refusals and broken policy text, patterns and `/proc` stat.
+
+**Speed**
+- P1 ✅ **D43, done 2026-12-16 (BENCH.md "D43 / audit P1"): 1000 layers 8.2 → 0.35 ms a frame on the phone,
+  5000 233 → 4.3 ms; linear now.** Was: `render::Scene` looks layers up by scanning (`get`/`place`); `grouped`, `members`, `record`, `version_of`
+  and `damage` call those per layer, so a frame costs O(n²) in the layer count, plus several `Vec`s and a
+  `HashMap` allocated every frame. Fine at today's ~100 layers (0 late frames measured), a wall later. Step 1:
+  a host benchmark of `record` + `damage` at 100 / 1000 / 5000 layers in BENCH.md. Step 2 if it shows:
+  id → position index (ids are sequential), members list per group, reuse the frame's vectors.
+- P3 `lumd` shot: `downscale` and PNG encode run on the full frame in one thread; only matters for agents.
+
+**Not audited yet**
+- N1 Read 2026-12-13: `vendorrc::script`/`ueventd`, `init` devnodes/logsink/firmware, `input`, `binder::inproc`,
+  `composer` (fence and handle fds: every one owned once, closed on every path; nothing found) → F16–F21. Left:
+  `gles`, `render::gl`, `ui`: our own data only, so a question of speed (per-frame allocations, P1-type scans),
+  which D43's benchmark answers.
+## Better ways to build the core
+Answers (2026-12-13): 1+2 → D39, 3+4 → D40 (built at M3), 5 → D41 (before M3), 6 → the rule in CLAUDE.md,
+7 → D43. Order of work (small items done 2026-12-13):
+D39 (init) → D38 (daemon users; needs D39's table) → D37 (name owners; needs the uid from D38's table) → D42 →
+D41; D43's benchmark any time. Each gets a task file in docs/tasks/ when started.
+1. **One event loop instead of a thread per thing.** `lsys` gets an epoll reactor (fds, timers, pidfd/signalfd
+   for children). Init, `lumd` and the service managers become single-threaded state machines: less memory, no
+   lock order to get wrong, deterministic tests, and F5-type bugs cannot exist (children are just another fd).
+2. **Supervision as a first-class part of init** (S3 + S2 together): a declared table of services (binary, uid,
+   capabilities, seccomp profile, restart rule, what it must be ready before). Vendor HALs already run this way
+   from their scripts; our own daemons should use the same mechanism, not ad-hoc `thread::spawn` + `Command`.
+3. **Lumen's own IPC for apps (M3) should not be binder.** Binder stays the language we speak to vendor code.
+   For app ↔ system: Unix sockets with fd passing + sealed memfd rings (`F_SEAL_SHRINK|GROW` makes the F1 class
+   of bug impossible: the peer cannot change the size under us), one schema file that generates both sides,
+   every message length-checked by generated code. Peer identity from `SO_PEERCRED`.
+4. **Capabilities as file descriptors.** An app gets nothing by name: no global service lookup. What it may use
+   arrives as an fd from the system (a socket to the compositor, a directory fd for its storage). This makes
+   D23's "Ultra secure" mode a property of the design (nothing to deny, because nothing was reachable) and the
+   security dashboard exact (every grant is one fd handed over, logged in one place).
+5. **Verified boot first, then everything trusts the layer below** (D19): vbmeta → dm-verity tables for the
+   logical partitions → signed Lumen ramdisk. Today nothing between the bootloader and our code is checked.
+6. **"Total on input" as a rule in CLAUDE.md**: code that reads bytes from another process, a file of another
+   partition or the wire returns `Result` and contains no index, `unwrap`, unchecked arithmetic or allocation
+   sized by those bytes. N2's fuzz tests enforce it.
+7. **Frame pipeline scaling** (P1) and, when measured, moving layer painting off the compose thread (paint ahead,
+   D36, already has the shape: a worker paints, the compose thread only composites).

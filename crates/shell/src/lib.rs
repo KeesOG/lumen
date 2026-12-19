@@ -1,0 +1,111 @@
+//! Lumen's shell (M1) as a library: the home screen app and its setup, shared by the shell on the phone and the
+//! simulator window on the PC (D12: the same code in both).
+
+pub mod appdlink;
+pub mod budget;
+pub mod home;
+pub mod keyboard;
+/// Starting an app in its sandbox: appd's (D50 (2)); the shell uses it itself only for `--app` dev runs and the PC.
+pub use appd::launch;
+pub mod remote;
+pub mod sky;
+pub mod sleep;
+pub mod surface;
+pub mod system;
+
+use home::Home;
+use render::{FontRef, Mode, Paint};
+use ui::Ui;
+
+const INTER: &[u8] = include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../data/fonts/inter/Inter-SemiBold.ttf");
+
+/// Units per inch: one unit is 1/160 inch, the density phone UIs are usually laid out in.
+pub const UNITS_PER_INCH: f32 = 160.0;
+
+/// The home screen on a `w` x `h` pixel screen at `unit` pixels per unit, with its backdrop behind every view.
+pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String> {
+    let regular = FontRef::new(text::Font::new(INTER.to_vec())?);
+    let semibold = FontRef::new(text::Font::new(INTER_SEMIBOLD.to_vec())?);
+    let (time, date) = clock();
+    let home = Home {
+        regular,
+        semibold,
+        clock: time,
+        date,
+        open: None,
+        drag: None,
+        taps: 0,
+        drags: 0,
+        tiles: home::tiles(&[], &[], &[], true),
+        remote: None,
+        outbox: vec![],
+        picker: None,
+        picked: None,
+        power_menu: false,
+        power_choice: None,
+        battery: None,
+        wifi: None,
+        wifi_sheet: None,
+        join: None,
+        wifi_ask: None,
+        unit,
+        wifi_icons: Default::default(),
+        app_icons: Default::default(),
+        warning: None,
+        warned: None,
+        lock: None,
+        settings: None,
+        pin_ask: None,
+        pin_state: None,
+    };
+    let mut ui = Ui::new(home, [w, h], unit, look);
+    // The live sky sits behind every view (the toolkit leaves layers it does not own at the back); D74.
+    ui.scene.add([0.0, 0.0], [w, h], Paint::Sky(Box::new(sky::sky(0.0, 0.0))));
+    Ok(ui)
+}
+
+/// Puts the wall clock on the home screen when its minute changed since `shown` (which it updates): whether it did.
+pub fn tick_clock(ui: &mut Ui<Home>, shown: &mut String) -> bool {
+    let (time, date) = clock();
+    if time == *shown {
+        return false;
+    }
+    *shown = time.clone();
+    ui.with(|h| (h.clock, h.date) = (time, date));
+    true
+}
+
+/// Wall-clock time as "HH:MM" and "Weekday, D Month" (UTC until time zones exist).
+pub fn clock() -> (String, String) {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Days since 1970-01-01 to a civil date (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    const WEEK: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    (
+        format!("{:02}:{:02}", rem / 3600, rem / 60 % 60),
+        format!("{}, {} {}", WEEK[days.rem_euclid(7) as usize], day, MONTHS[month as usize - 1]),
+    )
+}

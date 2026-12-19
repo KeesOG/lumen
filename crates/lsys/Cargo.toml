@@ -1,0 +1,17 @@
+[package]
+name = "lsys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "children"
+harness = false
+
+[[test]]
+name = "sandbox"
+harness = false

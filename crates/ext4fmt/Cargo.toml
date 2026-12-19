@@ -1,0 +1,12 @@
+[package]
+name = "ext4fmt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Our own ext4 formatter (D51 (1)): 4 KiB blocks, extents, flex_bg, a journal, metadata checksums, fscrypt-ready."
+
+[dependencies]
+
+[lints]
+workspace = true

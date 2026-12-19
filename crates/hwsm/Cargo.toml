@@ -1,0 +1,15 @@
+[package]
+name = "hwsm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's hwbinder service manager: the context manager of /dev/hwbinder that vendor HALs register with. Written for Lumen (D3)."
+
+[dependencies]
+lsys = { path = "../lsys" }
+binder = { path = "../binder" }
+vintf = { path = "../vintf" }
+
+[lints]
+workspace = true

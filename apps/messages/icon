@@ -1,0 +1,10 @@
+lumen-icon 1
+# Messages: a speech bubble.
+back 5bb8ff 1f6fe8
+fill ffffff
+rect 8 10 32 24 12
+path M 13 29 L 21 32 L 11 40 Q 13 35 13 29 Z
+fill 2f86f2
+circle 16.5 22 2.4
+circle 24 22 2.4
+circle 31.5 22 2.4

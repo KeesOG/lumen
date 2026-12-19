@@ -1,0 +1,13 @@
+lumen-icon 1
+# Reader: an open book.
+back ff8a65 e0483a
+fill ffffff
+path M 24 15 Q 17 11 9 12 L 9 34 Q 17 33 24 37 Z
+path M 24 15 Q 31 11 39 12 L 39 34 Q 31 33 24 37 Z
+fill e9573f66
+line 13 18 20 19.5 1.6
+line 13 23 20 24.5 1.6
+line 13 28 20 29.5 1.6
+line 28 19.5 35 18 1.6
+line 28 24.5 35 23 1.6
+line 28 29.5 35 28 1.6

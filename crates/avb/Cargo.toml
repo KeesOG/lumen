@@ -1,0 +1,16 @@
+[package]
+name = "avb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Reads Android verified-boot metadata (vbmeta: hashtree and chain descriptors) and Lumen's pinned dm-verity parameters (D41, D47). No signature check: the values are pinned at install."
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+broken = { path = "../broken" }
+crypto = { path = "../crypto" }

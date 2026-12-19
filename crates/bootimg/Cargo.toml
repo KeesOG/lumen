@@ -1,0 +1,10 @@
+[package]
+name = "bootimg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Android boot images (v0-v2), cpio newc archives and gzip: read the phone's own image, swap the ramdisk."
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "broken"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dev-only: seeded broken input for the tests of readers of foreign bytes (docs/AUDIT.md N2). Never in shipped code."
+
+[lints]
+workspace = true

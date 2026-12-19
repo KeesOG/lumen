@@ -1,0 +1,18 @@
+[package]
+name = "installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "lumen-install (D102): puts Lumen on a phone through the phone's own bootloader. Step 1: `check`, which only reads."
+
+[[bin]]
+name = "lumen-install"
+path = "src/main.rs"
+
+[dependencies]
+fastboot = { path = "../fastboot" }
+usbhost = { path = "../usbhost" }
+
+[lints]
+workspace = true

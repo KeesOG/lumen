@@ -1,0 +1,13 @@
+[package]
+name = "calculator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Calculator: an installed app (A3) on the app SDK (D49)."
+
+[dependencies]
+lumenapp = { path = "../lumenapp" }
+
+[lints]
+workspace = true

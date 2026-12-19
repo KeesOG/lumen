@@ -1,0 +1,31 @@
+# Reference device. Facts: HARDWARE.md (probed, don't re-probe). Format: flat TOML subset read by xtask.
+[device]
+id = "s25clone"
+name = "Fake 'S25 Ultra' (alps k62v1_64_bsp, MediaTek MT6762V)"
+soc = "mt6762"
+
+[build]
+# Nothing here (D15): every phone gets the same baseline build (xtask defaults: aarch64-linux-android, API 26,
+# target-cpu=generic). CPU extras (crc, aes, sha2 on this Cortex-A53) are picked at runtime from HWCAP.
+
+[dev]
+# Where `xtask run` puts binaries. To dlopen vendor EGL later it must sit in a vendor-class linker namespace
+# (Pulsar lesson D12: /data/nativetest64/vendor/<name>); plain binaries can run anywhere on /data.
+dir = "/data/nativetest64/vendor/lumen"
+
+[install]
+fastboot_product = "k62v1_64_bsp"   # what the bootloader calls itself (read with `lumen-install check`)
+support = "proven"                  # Lumen runs on it as the installed system
+method = "boot-image"   # D4: boot partition first; fastboot (Vol Up + Power) + stock backup are the way back
+stock_backup = "../Pulsar/.private/backup/stock-2026-11-13"
+
+[takeover]
+# Unused since Lumen is on boot (2026-12-13); kept for a phone that still boots Pulsar. While this phone still boots Pulsar (until Lumen boots itself, M2), `xtask run` borrows the screen from Pulsar's
+# hub: Pulsar's init does not restart the hub while /data/pulsar/hold exists. `restore` always runs (shell trap).
+take = "touch /data/pulsar/hold; for p in $(pidof qhub); do kill $p; done; i=0; while pidof qhub >/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done"
+restore = "rm -f /data/pulsar/hold"
+
+[boot]
+# Test images (D20) replace the `recovery` partition; `adb reboot recovery` boots them, any reboot returns to `boot`.
+base = "recovery"       # stock image (in stock_backup) whose kernel, DTB, DTBO and header values are reused
+bcb = "para"            # the vendor fstab's /misc partition (the bootloader control block); read from the phone

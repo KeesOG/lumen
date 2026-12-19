@@ -1,0 +1,15 @@
+[package]
+name = "pinkey"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crypto = { path = "../crypto" }
+lsys = { path = "../lsys" }
+# D51 (4): the one pinned Argon2id (RFC 9106) implementation, used only on the PIN and its salt. Pinned exactly
+# (D19); no default features (no password-hash strings, no getrandom, no threads).
+argon2 = { version = "=0.6.0", default-features = false }
+
+[lints]
+workspace = true

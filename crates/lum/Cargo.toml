@@ -1,0 +1,17 @@
+[package]
+name = "lum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen developer tool (D22): talk to a Lumen phone over USB or TCP. `cargo install --path crates/lum`."
+
+[dependencies]
+lsys = { path = "../lsys" }
+lumproto = { path = "../lumproto" }
+usbhost = { path = "../usbhost" }
+input = { path = "../input" }
+serde_json = "1"
+
+[lints]
+workspace = true

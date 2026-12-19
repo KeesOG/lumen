@@ -1,0 +1,14 @@
+lumen-icon 1
+# Bounce: a ball high over its shadow, its bounce trail behind it.
+back 3ecfcf 1688a8
+fill 0b4f6655
+rect 17 36 18 4.5 2.25
+fill ffffff40
+circle 9 31 2.4
+circle 12.5 23 2.8
+fill ffd23f
+circle 26 20 10
+fill ff9f1c
+path M 16.3 22.5 Q 26 27 35.7 22.5 Q 34 30 26 30 Q 18 30 16.3 22.5 Z
+fill ffffffcc
+circle 22.5 16 2.6

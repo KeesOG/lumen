@@ -1,0 +1,16 @@
+[package]
+name = "lumproto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen bridge protocol frames (docs/LUMBRIDGE.md), shared by lum and lumd."
+
+[dependencies]
+crypto = { path = "../crypto" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+broken = { path = "../broken" }

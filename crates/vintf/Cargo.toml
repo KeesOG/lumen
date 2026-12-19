@@ -1,0 +1,10 @@
+[package]
+name = "vintf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The device's VINTF manifests: which HALs it declares, how they are reached. Written for Lumen (D3)."
+
+[lints]
+workspace = true

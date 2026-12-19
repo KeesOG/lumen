@@ -1,0 +1,18 @@
+[package]
+name = "lumfile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "`.lum` app files (D13, D50, D54): a read-only ext4 image, its dm-verity hash tree and a signed footer; writer (dev) and checked reader (appd)."
+
+[dependencies]
+crypto = { path = "../crypto" }
+imgsig = { path = "../imgsig" }
+
+[dev-dependencies]
+broken = { path = "../broken" }
+ext4fmt = { path = "../ext4fmt" }
+
+[lints]
+workspace = true

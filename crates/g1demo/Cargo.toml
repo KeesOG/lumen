@@ -1,0 +1,19 @@
+[package]
+name = "g1demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+lsys = { path = "../lsys" }
+gles = { path = "../gles" }
+display = { path = "../display" }
+pngw = { path = "../pngw" }
+power = { path = "../power" }
+render = { path = "../render" }
+screen = { path = "../screen" }
+text = { path = "../text" }
+
+[lints]
+workspace = true

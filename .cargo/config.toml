@@ -1,0 +1,5 @@
+[alias]
+xtask = "run -q --package xtask --"
+
+# The linker comes from xtask ($ANDROID_NDK_HOME or ~/Android/Sdk/ndk/<newest>): no user paths here.
+# Per-CPU tuning lives in devices/<id>/device.toml and is passed by xtask, never hard-coded for all devices.

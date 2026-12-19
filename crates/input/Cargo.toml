@@ -1,0 +1,13 @@
+[package]
+name = "input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Input stack (D27): evdev decoding (multitouch protocol A and B, keys), backends evdev and host, uinput virtual devices, frame-time resampling."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true

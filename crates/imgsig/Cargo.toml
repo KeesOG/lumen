@@ -1,0 +1,16 @@
+[package]
+name = "imgsig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Signed Lumen images (D48): key, public key and signature files; ML-DSA-87 + Ed25519, both required (D16), each line naming its algorithm (D19)."
+
+[dependencies]
+crypto = { path = "../crypto" }
+
+[dev-dependencies]
+broken = { path = "../broken" }
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "power"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Clock policy (D28): CPU floor and GPU clock state, backends picked from what the kernel exposes."
+
+[lints]
+workspace = true

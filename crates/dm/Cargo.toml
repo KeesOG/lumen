@@ -1,0 +1,13 @@
+[package]
+name = "dm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Device-mapper client (dm_ioctl on /dev/mapper/control): read-only linear maps for logical partitions."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true

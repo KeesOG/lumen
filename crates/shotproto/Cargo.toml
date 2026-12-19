@@ -1,0 +1,12 @@
+[package]
+name = "shotproto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "How the bridge asks the shell for the frame it shows (lum shot): its socket and reply."
+
+[dependencies]
+
+[lints]
+workspace = true

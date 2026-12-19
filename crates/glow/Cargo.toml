@@ -1,0 +1,16 @@
+[package]
+name = "glow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's light (D75): the night sky and the light drawn on the CPU, for init's screens and the boot logo."
+
+[dependencies]
+display = { path = "../display" }
+
+[dev-dependencies]
+pngw = { path = "../pngw" }
+
+[lints]
+workspace = true

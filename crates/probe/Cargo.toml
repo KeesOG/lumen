@@ -1,0 +1,24 @@
+[package]
+name = "probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Device probe: proves the build/push/run loop and reports display, input, CPU and memory."
+
+[lints]
+workspace = true
+
+[dependencies]
+power = { path = "../power" }
+lsys = { path = "../lsys" }
+apex = { path = "../apex" }
+dmabuf = { path = "../dmabuf" }
+binder = { path = "../binder" }
+vintf = { path = "../vintf" }
+vendorrc = { path = "../vendorrc" }
+props = { path = "../props" }
+avb = { path = "../avb" }
+dm = { path = "../dm" }
+crypto = { path = "../crypto" }
+pinkey = { path = "../pinkey" }

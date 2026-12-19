@@ -1,0 +1,13 @@
+[package]
+name = "hello"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The first sample app (M3 thin slice, D49 (1)): a counter, as a sandboxed process the system draws."
+
+[dependencies]
+lumenapp = { path = "../lumenapp" }
+
+[lints]
+workspace = true

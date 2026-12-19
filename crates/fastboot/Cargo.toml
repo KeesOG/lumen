@@ -1,0 +1,10 @@
+[package]
+name = "fastboot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's own client for the fastboot protocol, the bootloader protocol every unlockable phone speaks (D102). The phone's replies are foreign bytes."
+
+[lints]
+workspace = true

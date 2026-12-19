@@ -1,0 +1,73 @@
+# appd's protocol (D50 (2), D54): what a client says to `appd` over /dev/lumen/appd (SOCK_SEQPACKET) and what it
+# answers. `cargo xtask gen` writes crates/appproto/src/appd.rs from this file (same format and rules as
+# app.schema). Clients: the shell (List, Start, Stop) and root tools over the bridge (Install, Uninstall); appd
+# knows which from the socket's peer credentials (D40). Every request gets one answer, Refused when it fails; List
+# answers one App per installed app, then Listed.
+
+protocol appd 1 client appd
+
+# ---- from a client ----
+message 1 List client {
+}
+# Start the installed app `id` in its sandbox; its D40 socket comes back in Started.
+message 2 Start client {
+    1 id: string
+}
+# End an app this client started (appd collects it).
+message 3 Stop client {
+    1 pid: i32
+}
+# Install the `.lum` read from `file` (a descriptor the client opened, read from its start).
+message 4 Install client {
+    1 file: fd
+}
+message 5 Uninstall client {
+    1 id: string
+}
+# The user's files a picker may offer (D64): one UserFile each, then Listed.
+message 6 Files client {
+}
+# The user picked file `name` for app `pid` (one this client started): appd opens it read-only, logs the grant
+# (/data/apps/grants) and answers Grant with it, for the client to hand to the app.
+message 7 Pick client {
+    1 pid: i32
+    2 name: string
+}
+
+# ---- from appd ----
+message 64 App appd {
+    1 id: string
+    2 name: string      # from the app's manifest
+    3 version: u64
+    4 uid: u32
+    5 icon: bytes       # the app's `icon` file (D86, lumicon), empty when it has none: foreign bytes to the reader
+}
+message 65 Listed appd {
+    1 count: u32
+}
+message 66 Started appd {
+    1 id: string
+    2 pid: i32
+    3 conn: fd          # the system's end of the app's socket (D40): the client draws the app
+}
+message 67 Installed appd {
+    1 id: string
+    2 name: string
+    3 version: u64
+    4 uid: u32
+    5 key: string       # the developer key's short id (imgsig), pinned to `id` at its first install (D54 (2))
+    6 updated: bool     # an earlier version was replaced
+}
+message 68 Done appd {
+}
+message 69 Refused appd {
+    1 why: string
+}
+message 70 UserFile appd {
+    1 name: string
+    2 size: u64
+}
+message 71 Grant appd {
+    1 file: fd
+    2 name: string
+}

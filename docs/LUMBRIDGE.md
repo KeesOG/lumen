@@ -1,0 +1,64 @@
+# Lumen bridge protocol (D22), version 1
+
+`lum` (host) ↔ `lumd` (phone) over one reliable byte pipe: USB bulk (FunctionFS) or TCP port 5038.
+
+## Frames
+12-byte header, little endian, then `len` payload bytes (≤ 1 MiB accepted; senders use ≤ 16 KiB, the longest transfer every USB device
+controller handles):
+
+| off | size | field  |
+|-----|------|--------|
+| 0   | 2    | magic `LM` (0x4C 0x4D) |
+| 2   | 1    | kind   |
+| 3   | 1    | flags (0) |
+| 4   | 4    | stream id (0 = connection) |
+| 8   | 4    | len    |
+
+On USB the header and the payload are separate bulk transfers (each side reads exact sizes).
+
+| kind | name  | payload |
+|------|-------|---------|
+| 1 | HELLO | `key=value` lines. The host sends it first; lumd answers with its own. A host HELLO (re)starts the session: earlier streams end, and the host skips frames until lumd's HELLO. `proto=1`, `os=lumen`, `device=`, `kernel=`, `serial=`, `auth=open\|required`, `challenge=` (32 random bytes, hex, new each HELLO) |
+| 2 | OPEN  | request: words separated by NUL, first word = service |
+| 3 | DATA  | bytes (to the stream's input, or its output / stdout) |
+| 4 | ERR   | bytes (stderr) |
+| 5 | EOF   | none: the sender has no more DATA for this stream |
+| 6 | EXIT  | i32 status, then UTF-8 message. Ends the stream on both sides |
+| 7 | KILL  | none: host cancels the stream (lumd kills the child) |
+| 8 | AUTH  | host → phone, stream 0: the signed challenge (below). Phone → host: `ok`, or `no <reason>` |
+
+## Who may connect (D55, D62)
+The dev bridge (dev images, D42) is open: `auth=open`, AUTH is optional. The release bridge runs only when the user
+switched developer mode on at the PIN screen this boot, and says `auth=required`: an OPEN before a good AUTH ends at
+once with EXIT 1. AUTH payload: Ed25519 public key (32) ‖ ML-DSA-87 verification key (2592) ‖ Ed25519 signature
+(64) ‖ ML-DSA-87 signature (4627), both over `lumen-bridge-auth-v1 \0 challenge serial` (ML-DSA context
+`lumen-bridge-auth-v1`); both must hold (D16). A challenge is answered once. The computer is its fingerprint,
+SHA-256 over both public keys (shown as the first 16 bytes in groups of 4 hex digits, by `lum key` and on the
+phone). It gets in when developer mode is on (`/dev/lumen-dev` exists) and the fingerprint is in
+`/data/system/dev-keys`; an unknown one is named in `/dev/lumen-dev/pending` while init's developer screen shows,
+where the user taps Allow. The host key lives in `~/.config/lumen/host-key` (or `LUM_KEY`); `lum --auth` signs in
+on an open bridge too. USB only; an encrypted session (X25519 + ML-KEM-768) and Wi-Fi come later.
+
+Streams are opened by the host with fresh ids (1, 2, …) and run in parallel. A HELLO starts a new session: streams
+of the earlier one get no further output frames (their sends fail and they end), so a new host program that reuses
+ids never sees another program's output.
+
+## Services
+- `run <argv…>`: built-in command (`ls cat ps dmesg mount uname info rm mkdir mv kill`) or else exec of a binary;
+  stdin = DATA, stdout = DATA, stderr = ERR, EXIT = exit status.
+- `push <path> <mode octal>`: DATA = file bytes, EOF; written to `<path>.lum-tmp` then renamed. EXIT 0.
+- `pull <path> [len]`: DATA = file bytes (at most `len`), EXIT 0.
+- `write <path>`: DATA written in place into an existing file or block device, synced at EOF. Block devices
+  only for partitions boot, recovery, super, system, userdata (device safety).
+- `logs`: kernel log (/dev/kmsg) from the start, then live, until KILL.
+- `shot [k]`: PNG of the visible screen, downscaled by the integer factor k (1-8).
+- `reboot [bootloader|recovery]`.
+- `tap <x> <y> [ms]`, `swipe <x1> <y1> <x2> <y2> [ms]`, `key <name|code> [down|up]` (D27): injected through
+  lumd's uinput virtual touchscreen (axis range = display pixels) and key device, so they reach every reader
+  like a finger. One gesture at a time. EXIT 0 with a summary, or 1 with the reason.
+- `input [recent_ms]`: decoded touch/key events (lumd reads every evdev device from its start and keeps the last
+  4096): the device list, events of the last `recent_ms`, then live ones until EOF or KILL. One line each:
+  `<sec.usec> touch dev<N> #<id> <x>,<y> p<pressure>` (display pixels), `… touch dev<N> up`,
+  `… key dev<N> <name> down|up`, `device <N> added: <path> "<name>" <class> [axes]`.
+- Later: interactive shell. (The host's USB interface is claimed by one program at a time; MCP is `lum mcp` on
+  the host, D26.)

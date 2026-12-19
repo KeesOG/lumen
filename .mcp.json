@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "lumen": {
+      "command": "cargo",
+      "args": ["run", "-q", "-p", "lum", "--", "mcp"]
+    }
+  }
+}

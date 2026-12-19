@@ -1,0 +1,16 @@
+[package]
+name = "apex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Vendor APEX activation: payload images loop-mounted read-only under /apex, by the names their manifests give."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+broken = { path = "../broken" }

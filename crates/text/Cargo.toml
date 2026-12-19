@@ -1,0 +1,9 @@
+[package]
+name = "text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fonts (TrueType), glyph rasterizing by exact area coverage, simple-script layout (D31). No crates (D14)."
+
+[lints]
+workspace = true

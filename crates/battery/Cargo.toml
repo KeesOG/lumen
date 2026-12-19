@@ -1,0 +1,10 @@
+[package]
+name = "battery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The battery (D67): charge, charging and health from the kernel's power_supply class, and the vendor driver half a battery driver waits for (D68)."
+
+[lints]
+workspace = true

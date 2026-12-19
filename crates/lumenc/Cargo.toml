@@ -1,0 +1,17 @@
+[package]
+name = "lumenc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The app SDK's stable base (D49 (4)): a C ABI over the app protocol, declared in sdk/include/lumen/lumen.h. The Rust SDK (lumenapp) is built on it."
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+appproto = { path = "../appproto" }
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true

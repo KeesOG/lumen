@@ -1,0 +1,13 @@
+[package]
+name = "dmabuf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "dma-buf allocation for GPU render targets: dma-heap (5.6+), ION (4.12+ ABI) or legacy ION, picked from what the kernel answers."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+lumen-icon 1
+# Calculator: four keys.
+back 474956 22232b
+fill ffffff22
+rect 8 8 15 15 5
+rect 25 8 15 15 5
+rect 8 25 15 15 5
+fill ff9f0a
+rect 25 25 15 15 5
+fill ffffff
+line 15.5 11.5 15.5 19.5 2.6
+line 11.5 15.5 19.5 15.5 2.6
+line 28.5 15.5 36.5 15.5 2.6
+line 12.7 29.7 18.3 35.3 2.6
+line 18.3 29.7 12.7 35.3 2.6
+line 28.5 30 36.5 30 2.6
+line 28.5 35 36.5 35 2.6

@@ -1,0 +1,16 @@
+[package]
+name = "props"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Writes the read-only property area bionic maps at /dev/__properties__, so vendor drivers find their settings (no Android property service)."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[dev-dependencies]
+broken = { path = "../broken" }
+
+[lints]
+workspace = true

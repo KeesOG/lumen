@@ -1,0 +1,17 @@
+[package]
+name = "lumen-hacc"
+version = "0.1.0"
+edition = "2024"
+# A Linux kernel module: the kernel takes GPL-only exports only from a GPL-compatible module.
+license = "MIT OR Apache-2.0 OR GPL-2.0-only"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[profile.release]
+opt-level = 2
+codegen-units = 1
+panic = "abort"
+debug = false

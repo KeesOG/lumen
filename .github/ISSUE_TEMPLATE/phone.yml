@@ -1,0 +1,35 @@
+name: Firmware check of a phone
+description: You ran the firmware check on a phone's files and want to report the result
+labels: [phone]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The firmware check reads a phone's real files on your PC; nothing is written to a phone.
+        How to run it: docs/INSTALL.md, "Add a phone to the firmware check".
+  - type: input
+    attributes:
+      label: Phone
+      description: Maker, model, codename if you know it
+      placeholder: Fairphone 5 (FP5)
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Chip and Android version of the firmware
+      placeholder: Qualcomm QCM6490, Android 14
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Where the firmware came from
+      description: The maker's download page or a public dump. Please do not attach firmware files.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Report
+      description: The lines `cargo run -p corpus` printed for this phone.
+      render: text
+    validations:
+      required: true

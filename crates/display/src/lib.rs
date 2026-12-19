@@ -1,0 +1,105 @@
+//! The `Display` trait and its backends (D17: fbdev → composer → KMS). Every value that differs between devices
+//! (size, stride, pixel layout, buffer count) is read from the kernel, never assumed (D18).
+
+use std::io;
+
+pub mod fbdev;
+
+/// Where each 8-bit channel sits in a little-endian 32-bit pixel (bit shift), as the device reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelFormat {
+    pub r: u32,
+    pub g: u32,
+    pub b: u32,
+    /// None: the fourth byte is padding.
+    pub a: Option<u32>,
+}
+
+impl PixelFormat {
+    /// Byte order R, G, B, A in memory: what GLES `glReadPixels(GL_RGBA)` produces.
+    pub const RGBA: Self = Self { r: 0, g: 8, b: 16, a: Some(24) };
+    /// True when red and blue swap places compared with RGBA (B, G, R, A in memory): the renderer then writes its
+    /// output channels in that order, so no per-pixel conversion is ever done on the CPU.
+    pub fn is_bgr(&self) -> bool {
+        self.r == 16 && self.g == 8 && self.b == 0
+    }
+    pub fn is_rgb(&self) -> bool {
+        self.r == 0 && self.g == 8 && self.b == 16
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    /// Bytes from one row to the next in the scanout buffer (may be wider than `width * 4`).
+    pub stride: usize,
+    pub format: PixelFormat,
+    /// Scanout buffers the backend rotates through.
+    pub buffers: u32,
+}
+
+/// A screen. The CPU-buffer form used by fbdev and the host; GPU-buffer backends (composer, KMS) extend it.
+pub trait Display {
+    fn name(&self) -> &str;
+    fn mode(&self) -> Mode;
+    /// The buffer that is not being scanned out: write the next frame here (`stride * height` bytes).
+    fn back(&mut self) -> &mut [u8];
+    /// Shows the back buffer. Returns once the kernel accepted the flip.
+    fn present(&mut self) -> io::Result<()>;
+    /// Pixels per inch across, where the driver reports the panel's physical size.
+    fn dpi(&self) -> Option<f32> {
+        None
+    }
+    /// Turns the panel on or off (D70). A display without that does nothing.
+    fn set_power(&mut self, on: bool) -> io::Result<()> {
+        let _ = on;
+        Ok(())
+    }
+}
+
+/// In-memory display for the host and tests: same contract, no screen.
+pub struct Memory {
+    mode: Mode,
+    buf: Vec<u8>,
+}
+
+impl Memory {
+    pub fn new(width: u32, height: u32) -> Self {
+        let mode = Mode { width, height, stride: width as usize * 4, format: PixelFormat::RGBA, buffers: 1 };
+        Self { mode, buf: vec![0; width as usize * height as usize * 4] }
+    }
+    pub fn pixels(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl Display for Memory {
+    fn name(&self) -> &str {
+        "memory"
+    }
+    fn mode(&self) -> Mode {
+        self.mode
+    }
+    fn back(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+    fn present(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Opens the best display this device offers. Order and fallbacks per D17; more backends join here.
+pub fn open() -> io::Result<Box<dyn Display>> {
+    let mut errs = Vec::new();
+    match fbdev::Fbdev::open() {
+        Ok(d) => return Ok(Box::new(d)),
+        Err(e) => errs.push(format!("fbdev: {e}")),
+    }
+    Err(io::Error::new(io::ErrorKind::NotFound, errs.join("; ")))
+}
+
+/// The screen size in pixels, from the same backends `open` tries, without taking the screen.
+pub fn size() -> io::Result<(u32, u32)> {
+    fbdev::size()
+}

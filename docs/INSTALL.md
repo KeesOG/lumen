@@ -1,0 +1,113 @@
+# Trying and installing Lumen
+
+Lumen is early. This page says what you can do today, on which hardware, and how each step keeps a phone safe.
+
+## 1. Set up your PC
+
+Linux, with Rust installed through `rustup` (the toolchain and targets are pinned in `rust-toolchain.toml`).
+Run `./setup.sh` from the repo: it checks for each tool below and says what is missing. It installs nothing but
+the Rust targets.
+
+| For | You need |
+|---|---|
+| Tests and the home screen in a window | Rust, a C linker |
+| Building for a phone | The Android NDK (only its compiler and linker are used; `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk`), `zstd` |
+| The firmware check | `unzip`, `simg2img`, `debugfs`, erofs-utils (`fsck.erofs`), `lz4`, `gzip`, `curl` |
+| The virtual phone | `qemu-system-aarch64`, `sfdisk`, `mke2fs`, and the parts `crates/corpus/virt-fetch.sh` fetches |
+
+## 2. Try it on the PC
+
+```
+cargo xtask check                                        # everything must end with "check: ok"
+cargo run -p shell --features dev -- --host --seconds 6  # the home screen in a window
+```
+
+## 3. The virtual phone
+
+A virtual arm64 phone built from real parts: Google's prebuilt generic kernel 6.6 in a `boot` image, the module
+ramdisk of Google's own virtual device in a `vendor_boot` image, Lumen's ramdisk in `init_boot`.
+
+```
+mkdir -p ~/lumen-corpus && ln -s ~/lumen-corpus .private/corpus   # any folder outside the repo
+crates/corpus/virt-fetch.sh ~/lumen-corpus                         # about 70 MB from Google's kernel prebuilts
+cargo xtask virt
+```
+
+It passes when Lumen's first process loads the 147 driver modules, waits for a disk that is plugged in late,
+mounts the booted slot's partitions, and ignores a second disk that carries the same partition names. It has no
+screen yet.
+
+## 4. Add a phone to the firmware check
+
+The firmware check reads a model's real files with the same code the phone runs, and builds Lumen's boot image
+for it. You do not need the phone.
+
+```
+crates/corpus/unpack.sh <corpus> <id> <factory-image.zip>          # a maker's full factory image
+crates/corpus/fetch.sh  <corpus> <id> <maker/codename> <branch>    # config files from a public firmware dump
+cargo run -p corpus                                                # one report per phone: ok, GAP or absent
+```
+
+Describe the phone in `<corpus>/<id>/phone.txt` (`name`, `soc`, `android`, `source`; see the top of
+`crates/corpus/src/lib.rs`). Firmware is the maker's: it stays outside the repo and is only read, never run.
+A `GAP` line is a real finding: please open an issue with the report's lines for that phone.
+
+## 5. Install on the reference phone
+
+This is the only phone Lumen runs on today (a low-cost MediaTek MT6762 phone, profile `devices/s25clone`).
+
+What the install does, and why each step is there:
+
+1. **A full backup of the stock phone first**, every partition, with checksums. Without it there is no way back.
+2. **The bootloader is unlocked** (this erases the phone, by the maker's design).
+3. **A test slot before the real one.** `cargo xtask image && cargo xtask flash-recovery --boot` writes Lumen to
+   the `recovery` partition and starts it once. The normal start-up is untouched; the test image restarts into it
+   by itself after a time limit.
+4. **Then the real install.** `cargo xtask install` backs up `boot`, writes Lumen's image, reads it back and
+   compares, and restarts.
+
+Rules the tools keep on every phone:
+
+- Only `boot`, `init_boot`, `recovery`, `super`/`system`, `userdata` and `logo` are ever written. The bootloader,
+  the radio's calibration data and the phone's identity partitions are never touched.
+- Every write is preceded by a backup of that partition and followed by a read-back.
+- Every image is signed when it is built (ML-DSA-87 plus Ed25519); the install step refuses one that is unsigned
+  or wrongly signed.
+- The way back is the phone's own fastboot mode (Vol Up + Power on the reference phone) and the stock backup.
+
+## 6. The installer for everyone (D102)
+
+A dedicated program, `lumen-install`, is the way onto any phone. Its first step is built: `check`, which only
+reads. Try it on any phone with a bootloader in fastboot mode; it cannot change anything:
+
+```
+cargo run -p installer -- check
+```
+
+The steps:
+
+| Step | What happens | Written to the phone |
+|---|---|---|
+| `lumen-install check` (built) | Finds the phone in fastboot mode, reads its model, lock state, slot and partition sizes, and says what is known about that model | Nothing |
+| `lumen-install try` (not built) | Starts Lumen once from memory, with a time limit that returns to your old system | Nothing |
+| `lumen-install install` (not built) | Only on models marked proven: keeps the original boot image, writes Lumen's, tells you first that user data is erased | `boot` or `init_boot` |
+| `lumen-install restore` (not built) | Puts the original boot image back | `boot` or `init_boot` |
+
+A release is the installer plus one signed file that is the same for every phone. The installer builds your
+phone's image on your computer from the phone's own boot image, which you take from the maker's factory
+download. It refuses anything that does not carry the project's signature.
+
+What is still missing before it can serve other phones:
+
+| Piece | State |
+|---|---|
+| Boot image for every format (old and new) | Built and checked on the PC for 14 phones (a 15th has config files only) |
+| Start-up on Google's generic kernel | Passes on the virtual phone |
+| Screen on newer kernels (KMS) | Not built |
+| A real phone of each chip family | Only MediaTek so far |
+| Hardware key holders other than MediaTek's | Not built; such phones get the software-only PIN guard |
+| The installer itself | `check` built and run on the reference phone; `try`, `install`, `restore` not built (the reference phone installs through `xtask`) |
+| Signed updates on the phone | Not built |
+
+Samsung phones are a special case: they have no fastboot mode, unlocking the bootloader erases the phone and
+permanently marks it (Knox), and some models cannot be unlocked at all.

@@ -1,0 +1,13 @@
+[package]
+name = "phone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Phone: an installed app (A3) on the app SDK (D49); calls and texts arrive with the telephony service (M4)."
+
+[dependencies]
+lumenapp = { path = "../lumenapp" }
+
+[lints]
+workspace = true

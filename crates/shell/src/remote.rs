@@ -1,0 +1,309 @@
+//! An app's UI as the shell keeps it (D49 (3)): the retained tree of nodes the app builds and edits over its
+//! connection, checked against limits, and turned into toolkit views at each Commit. Everything here comes from
+//! another process: foreign bytes (CLAUDE.md). A message that breaks a rule is a protocol error and ends the app.
+
+use appproto::Msg;
+use std::collections::HashMap;
+use std::rc::Rc;
+use ui::{Align, Cross, FontRef, Main, Size, View, column, row, stack, text};
+
+/// Limits of one app's tree.
+pub const MAX_NODES: usize = 4096;
+pub const MAX_DEPTH: usize = 64;
+pub const MAX_TEXT: usize = 4096;
+/// Keys of an app's views: this bit and the node's id, apart from the shell's own keys.
+pub const KEY_BASE: u64 = 1 << 40;
+
+#[derive(Clone, Debug, Default)]
+struct Node {
+    parent: u32,
+    depth: usize,
+    children: Vec<u32>,
+    axis: u8,
+    cross: u8,
+    main: u8,
+    width: (u8, f32),
+    height: (u8, f32),
+    padding: [f32; 4],
+    spacing: f32,
+    scroll: bool,
+    fill: Option<(u32, f32, f32)>,
+    label: Option<(String, f32, u32, u8, bool)>,
+    tap: Option<u32>,
+    look: Option<(f32, f32)>,
+    /// Shows the app's own pixels (D65), this many each way; the node's box is that size.
+    surface: Option<(u32, u32)>,
+}
+
+/// The tree as edited so far, and as last committed (what is shown).
+pub struct Tree {
+    nodes: HashMap<u32, Node>,
+    shown: Rc<HashMap<u32, Node>>,
+    pub commits: u32,
+    /// Pixels per unit: a surface's box in units.
+    pub unit: f32,
+}
+
+/// Shown nodes, ready to become views, with the newest frame of each surface.
+#[derive(Clone)]
+pub struct Shown {
+    nodes: Rc<HashMap<u32, Node>>,
+    pub frames: HashMap<u32, render::Pixels>,
+    unit: f32,
+}
+
+/// Units, kept to what a screen can hold (NaN and infinities are 0).
+fn units(v: f32, max: f32) -> f32 {
+    if v.is_finite() { v.clamp(0.0, max) } else { 0.0 }
+}
+
+fn rgba(c: u32) -> [f32; 4] {
+    [
+        (c >> 24) as f32 / 255.0,
+        (c >> 16 & 0xff) as f32 / 255.0,
+        (c >> 8 & 0xff) as f32 / 255.0,
+        (c & 0xff) as f32 / 255.0,
+    ]
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        let mut nodes = HashMap::new();
+        nodes.insert(0, Node { cross: 3, ..Default::default() });
+        Tree { shown: Rc::new(nodes.clone()), nodes, commits: 0, unit: 1.0 }
+    }
+}
+
+impl Tree {
+    fn node(&mut self, id: u32) -> Result<&mut Node, String> {
+        self.nodes.get_mut(&id).ok_or_else(|| format!("no node {id}"))
+    }
+
+    /// Applies one message from the app. `Ok(true)`: a Commit (show the tree).
+    pub fn apply(&mut self, m: Msg) -> Result<bool, String> {
+        match m {
+            Msg::Hello(_) => return Err("hello twice".into()),
+            Msg::Node(n) => {
+                if n.id == 0 || self.nodes.contains_key(&n.id) {
+                    return Err(format!("node id {} is 0 or in use", n.id));
+                }
+                if self.nodes.len() >= MAX_NODES {
+                    return Err(format!("more than {MAX_NODES} nodes"));
+                }
+                let p = self.node(n.parent)?;
+                let depth = p.depth.saturating_add(1);
+                if depth > MAX_DEPTH {
+                    return Err(format!("deeper than {MAX_DEPTH}"));
+                }
+                let at = (n.index as usize).min(p.children.len());
+                p.children.insert(at, n.id);
+                self.nodes.insert(n.id, Node { parent: n.parent, depth, ..Default::default() });
+            }
+            Msg::Remove(r) => {
+                if r.id == 0 {
+                    return Err("the root cannot go".into());
+                }
+                let parent = self.node(r.id)?.parent;
+                self.node(parent)?.children.retain(|&c| c != r.id);
+                let mut gone = vec![r.id];
+                while let Some(id) = gone.pop() {
+                    if let Some(n) = self.nodes.remove(&id) {
+                        gone.extend(n.children);
+                    }
+                }
+            }
+            Msg::Layout(l) => {
+                let n = self.node(l.id)?;
+                if l.axis > 2 || l.cross > 3 || l.main > 3 || l.width_kind > 2 || l.height_kind > 2 {
+                    return Err("layout value out of range".into());
+                }
+                let p = match l.padding.as_slice() {
+                    [] => [0.0; 4],
+                    [a] => [*a; 4],
+                    [a, b, c, d] => [*a, *b, *c, *d],
+                    _ => return Err("padding takes 0, 1 or 4 values".into()),
+                };
+                (n.axis, n.cross, n.main) = (l.axis, l.cross, l.main);
+                n.width = (l.width_kind, units(l.width, 10_000.0));
+                n.height = (l.height_kind, units(l.height, 10_000.0));
+                n.padding = p.map(|v| units(v, 1000.0));
+                n.spacing = units(l.spacing, 1000.0);
+                n.scroll = l.scroll;
+            }
+            Msg::Fill(f) => self.node(f.id)?.fill = Some((f.color, units(f.radius, 1000.0), units(f.elevation, 64.0))),
+            Msg::Label(l) => {
+                if l.text.len() > MAX_TEXT {
+                    return Err(format!("text longer than {MAX_TEXT} bytes"));
+                }
+                if l.align > 2 || l.weight > 1 {
+                    return Err("label value out of range".into());
+                }
+                let size = units(l.size, 200.0).max(1.0);
+                self.node(l.id)?.label = Some((l.text, size, l.color, l.align, l.weight == 1));
+            }
+            Msg::Tap(t) => self.node(t.id)?.tap = (t.tag != 0).then_some(t.tag),
+            Msg::Look(l) => self.node(l.id)?.look = Some((units(l.opacity, 1.0), units(l.scale, 4.0))),
+            Msg::Surface(f) => self.node(f.id)?.surface = crate::surface::size(f.width, f.height)?,
+            Msg::Commit(_) => {
+                self.shown = Rc::new(self.nodes.clone());
+                self.commits = self.commits.wrapping_add(1);
+                return Ok(true);
+            }
+            m => return Err(format!("message {} is not for the system", m.id())),
+        }
+        Ok(false)
+    }
+
+    /// An empty tree for a screen of `unit` pixels per unit.
+    pub fn new(unit: f32) -> Tree {
+        Tree { unit, ..Tree::default() }
+    }
+
+    pub fn shown(&self) -> Shown {
+        Shown { nodes: self.shown.clone(), frames: HashMap::new(), unit: self.unit }
+    }
+
+    /// Whether node `id` exists (as edited so far).
+    pub fn has(&self, id: u32) -> bool {
+        self.nodes.contains_key(&id)
+    }
+}
+
+impl Shown {
+    /// The committed tree as views; a tap on a node with a tag sends `tap(tag)`.
+    pub fn view<M: Clone>(&self, regular: &FontRef, semibold: &FontRef, tap: &impl Fn(u32) -> M) -> View<M> {
+        self.build(0, regular, semibold, tap)
+    }
+
+    fn build<M: Clone>(&self, id: u32, regular: &FontRef, semibold: &FontRef, tap: &impl Fn(u32) -> M) -> View<M> {
+        let Some(n) = self.nodes.get(&id) else { return stack(vec![]) };
+        // Depth is bounded by MAX_DEPTH, so this recursion is too.
+        let kids = n.children.iter().map(|&c| self.build(c, regular, semibold, tap)).collect();
+        let mut v = match n.axis {
+            1 => row(kids),
+            2 => stack(kids),
+            _ => column(kids),
+        };
+        if let Some((s, size, color, align, bold)) = &n.label {
+            let a = [Align::Start, Align::Center, Align::End][usize::from(*align).min(2)];
+            let mut t = text(s.clone(), if *bold { semibold } else { regular }, *size).color(rgba(*color)).align(a);
+            t.children = v.children;
+            v = t;
+        }
+        let size = |(k, x): (u8, f32)| match k {
+            1 => Size::Fixed(x),
+            2 => Size::Grow(x),
+            _ => Size::Auto,
+        };
+        v = v
+            .cross([Cross::Start, Cross::Center, Cross::End, Cross::Stretch][usize::from(n.cross).min(3)])
+            .main([Main::Start, Main::Center, Main::End, Main::Between][usize::from(n.main).min(3)])
+            .width(size(n.width))
+            .height(size(n.height))
+            .padding_each(n.padding[0], n.padding[1], n.padding[2], n.padding[3])
+            .spacing(n.spacing)
+            .key(KEY_BASE | u64::from(id));
+        if n.scroll {
+            v = v.scroll();
+        }
+        if let Some((w, h)) = n.surface {
+            let u = if self.unit > 0.0 { self.unit } else { 1.0 };
+            v = v.width(Size::Fixed(w as f32 / u)).height(Size::Fixed(h as f32 / u));
+            if let Some(p) = self.frames.get(&id) {
+                v = v.pixels(p.clone());
+            }
+        }
+        if let Some((c, r, e)) = n.fill {
+            v = v.fill(rgba(c), r, e);
+        }
+        if let Some((o, s)) = n.look {
+            v = v.opacity(o).scale(s);
+        }
+        if let Some(t) = n.tap {
+            v = v.on_tap(tap(t));
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use appproto::{Commit, Label, Layout, Node as N, Remove, Tap};
+
+    fn font() -> FontRef {
+        FontRef::new(text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap())
+    }
+
+    fn node(id: u32, parent: u32) -> Msg {
+        Msg::Node(N { id, parent, index: u32::MAX })
+    }
+
+    #[test]
+    fn a_surface_fixes_its_node_box_and_bad_sizes_are_refused() {
+        use appproto::Surface;
+        let mut t = Tree::new(2.0);
+        t.apply(node(1, 0)).unwrap();
+        assert!(t.apply(Msg::Surface(Surface { id: 9, width: 10, height: 10 })).is_err(), "no node 9");
+        assert!(t.apply(Msg::Surface(Surface { id: 1, width: 5000, height: 10 })).is_err());
+        t.apply(Msg::Surface(Surface { id: 1, width: 200, height: 100 })).unwrap();
+        t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+        let v = t.shown().view(&font(), &font(), &|t| t);
+        let s = &v.children[0];
+        assert_eq!((s.width, s.height), (Size::Fixed(100.0), Size::Fixed(50.0)));
+        assert!(s.pixels.is_none(), "no frame presented yet");
+    }
+
+    #[test]
+    fn edits_show_only_at_commit() {
+        let mut t = Tree::default();
+        t.apply(node(1, 0)).unwrap();
+        t.apply(Msg::Label(Label { id: 1, text: "hi".into(), size: 20.0, ..Default::default() })).unwrap();
+        t.apply(Msg::Tap(Tap { id: 1, tag: 5 })).unwrap();
+        assert_eq!(t.shown().nodes.len(), 1, "nothing shown before the commit");
+        assert!(t.apply(Msg::Commit(Commit { frame: 1 })).unwrap());
+        let shown = t.shown();
+        assert_eq!(shown.nodes.len(), 2);
+        let font = FontRef::new(
+            text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap(),
+        );
+        let v = shown.view(&font, &font, &|tag| tag);
+        assert_eq!(v.children.len(), 1);
+        assert_eq!(v.children[0].on_tap, Some(5));
+        assert_eq!(v.children[0].key, Some(KEY_BASE | 1));
+    }
+
+    #[test]
+    fn rule_breaking_messages_are_errors() {
+        let mut t = Tree::default();
+        assert!(t.apply(node(0, 0)).is_err(), "id 0");
+        assert!(t.apply(node(1, 9)).is_err(), "no parent");
+        t.apply(node(1, 0)).unwrap();
+        assert!(t.apply(node(1, 0)).is_err(), "id in use");
+        assert!(t.apply(Msg::Remove(Remove { id: 0 })).is_err(), "the root");
+        let long = "x".repeat(MAX_TEXT + 1);
+        assert!(t.apply(Msg::Label(Label { id: 1, text: long, ..Default::default() })).is_err());
+        assert!(t.apply(Msg::Layout(Layout { id: 1, axis: 9, ..Default::default() })).is_err());
+        assert!(t.apply(Msg::Layout(Layout { id: 1, padding: vec![1.0, 2.0], ..Default::default() })).is_err());
+        let l = Layout { id: 1, width_kind: 1, width: f32::NAN, spacing: f32::INFINITY, ..Default::default() };
+        t.apply(Msg::Layout(l)).unwrap();
+        assert_eq!(t.nodes[&1].width, (1, 0.0));
+        assert_eq!(t.nodes[&1].spacing, 0.0);
+        assert!(t.apply(Msg::Tapped(appproto::Tapped { tag: 1 })).is_err(), "a system message");
+    }
+
+    #[test]
+    fn depth_and_count_are_bounded_and_remove_takes_the_subtree() {
+        let mut t = Tree::default();
+        for id in 1..=MAX_DEPTH as u32 {
+            t.apply(node(id, id - 1)).unwrap();
+        }
+        assert!(t.apply(node(1000, MAX_DEPTH as u32)).is_err(), "too deep");
+        t.apply(Msg::Remove(Remove { id: 1 })).unwrap();
+        assert_eq!(t.nodes.len(), 1, "the whole chain went");
+        for id in 1..MAX_NODES as u32 {
+            t.apply(node(id, 0)).unwrap();
+        }
+        assert!(t.apply(node(MAX_NODES as u32, 0)).is_err(), "too many");
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "A sample app (M3, D64): asks the user for a file through the system's picker and shows its text."
+
+[dependencies]
+lumenapp = { path = "../lumenapp" }
+
+[lints]
+workspace = true

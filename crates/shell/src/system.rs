@@ -1,0 +1,724 @@
+//! The system's own screens in the shell: the lock screen (D84) and Settings (D87), and the PIN pad both use.
+//!
+//! The shell only draws the pad: the digits go once to init over [`pinproto`], which checks them with the boot
+//! guard and its wrong-PIN count (D61) and answers. The lock screen covers everything on every wake; with no PIN on
+//! the phone (nothing to check against) a swipe up opens it. Settings lists Wi-Fi, Change PIN, Developer mode
+//! (turned on with the PIN until the next restart; computers asking to connect are allowed here) and About.
+
+use crate::home::{Home, Msg};
+use ui::{Cross, Main, Phase, Size, View, column, row, spacer, text};
+
+/// A key of the PIN pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinKey {
+    Digit(u8),
+    Delete,
+    Ok,
+}
+
+/// What a PIN request was for: the answer goes back there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinFor {
+    State,
+    Unlock,
+    Change,
+    Developer,
+    Allow,
+    Forget,
+}
+
+/// The PIN pad's state: what is typed (wiped when dropped), its title and the line under the dots.
+#[derive(Debug, Default)]
+pub struct PinPad {
+    pub title: String,
+    pub digits: Vec<u8>,
+    pub note: Option<String>,
+    /// Sent to init, waiting for its answer.
+    pub busy: bool,
+}
+
+impl PinPad {
+    pub fn new(title: &str) -> PinPad {
+        PinPad { title: title.into(), digits: Vec::with_capacity(pinproto::MAX_PIN), note: None, busy: false }
+    }
+
+    /// A key: Some(the digits) when OK takes them (the pad is empty again).
+    pub fn press(&mut self, k: PinKey) -> Option<Vec<u8>> {
+        if self.busy {
+            return None;
+        }
+        match k {
+            PinKey::Digit(d) if self.digits.len() < pinproto::MAX_PIN => self.digits.push(b'0' + d.min(9)),
+            PinKey::Digit(_) => {}
+            PinKey::Delete => {
+                if let Some(last) = self.digits.last_mut() {
+                    *last = 0;
+                }
+                self.digits.pop();
+            }
+            PinKey::Ok if self.digits.is_empty() => {}
+            PinKey::Ok => return Some(std::mem::replace(&mut self.digits, Vec::with_capacity(pinproto::MAX_PIN))),
+        }
+        None
+    }
+
+    /// Clears what is typed (wiped).
+    pub fn clear(&mut self) {
+        lsys::wipe(&mut self.digits);
+        self.digits.clear();
+    }
+}
+
+impl Drop for PinPad {
+    fn drop(&mut self) {
+        lsys::wipe(&mut self.digits);
+    }
+}
+
+/// The lock screen: the clock until a swipe up, then the pad.
+#[derive(Debug, Default)]
+pub struct Lock {
+    pub pad: Option<PinPad>,
+    /// How far the clock follows a finger dragging up (units, ≤ 0).
+    pub lift: f32,
+}
+
+/// A swipe up of this many units opens the pad.
+const LIFT: f32 = 60.0;
+
+/// Settings' pages.
+#[derive(Debug, Default)]
+pub enum Page {
+    #[default]
+    Main,
+    /// Change PIN: the current PIN, then the new one twice.
+    ChangePin {
+        old: Option<Vec<u8>>,
+        first: Option<Vec<u8>>,
+    },
+    /// Developer mode off: the PIN turns it on.
+    DevPin,
+    /// Developer mode on: the computers asking and allowed.
+    Developer,
+    About,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        if let Page::ChangePin { old, first } = self {
+            for v in [old, first].into_iter().flatten() {
+                lsys::wipe(v);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Settings {
+    pub page: Page,
+    pub pad: Option<PinPad>,
+    /// A line on the main page: what the last step did.
+    pub note: Option<String>,
+    /// About's lines, read when it opens.
+    pub about: Vec<(String, String)>,
+    /// Forget was tapped once: the next tap forgets every allowed computer.
+    pub forget_armed: bool,
+}
+
+/// Keys of the system screens.
+pub const LOCK: u64 = 5000;
+pub const LOCK_PAD: u64 = 5100;
+pub const SETTINGS: u64 = 5200;
+pub const SETTINGS_PAD: u64 = 5300;
+pub const SETTINGS_ROW: u64 = 5400;
+
+const DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.65];
+
+/// What a request answered as a line for the pad, and the wait it asks for.
+fn wrong_line(r: &pinproto::Reply) -> String {
+    match r {
+        pinproto::Reply::Wrong { wrong, erase_at, wait } => {
+            let left = erase_at.saturating_sub(*wrong);
+            let mut s = if *wrong >= 5 && left > 0 {
+                format!("Wrong PIN · {left} tries left before all data is erased")
+            } else {
+                "Wrong PIN".to_string()
+            };
+            if *wait > 0 {
+                s += &format!(" · wait {}", seconds(*wait));
+            }
+            s
+        }
+        pinproto::Reply::Wait(s) => format!("Too many wrong PINs: wait {}", seconds(*s)),
+        pinproto::Reply::Erased => "All data is erased: the phone starts over".into(),
+        pinproto::Reply::Error(e) => format!("Not checked: {e}"),
+        pinproto::Reply::Ok(_) => String::new(),
+    }
+}
+
+fn seconds(s: u64) -> String {
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s.div_ceil(60)),
+        _ => format!("{} h", s.div_ceil(3600)),
+    }
+}
+
+/// About's lines, from what the kernel reports.
+fn about() -> Vec<(String, String)> {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let mut v = vec![("System".to_string(), "Lumen".to_string())];
+    if let Some(m) = read("/proc/device-tree/model") {
+        let m = m.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
+        if !m.is_empty() {
+            v.push(("Model".into(), m));
+        }
+    }
+    if let Some(k) = read("/proc/sys/kernel/osrelease") {
+        v.push(("Kernel".into(), k.trim().to_string()));
+    }
+    let kib = read("/proc/meminfo").and_then(|m| {
+        let l = m.lines().find(|l| l.starts_with("MemTotal:"))?;
+        l.split_whitespace().nth(1)?.parse::<u64>().ok()
+    });
+    if let Some(k) = kib {
+        v.push(("Memory".into(), format!("{:.1} GB", k as f64 / 1024.0 / 1024.0)));
+    }
+    v
+}
+
+impl Home {
+    /// The screen went off: the lock screen covers everything until the PIN (D84). Each wake starts at the clock:
+    /// a pad left open is closed (what was typed wiped), and a check still in flight no longer opens it.
+    pub fn lock_now(&mut self) {
+        self.lock = Some(Lock::default());
+        self.drag = None;
+        // init holds the lock (it answers with the state, now locked): the shell only shows it.
+        self.pin_ask = Some((PinFor::State, pinproto::Request::Lock));
+    }
+
+    fn ask_pin(&mut self, f: PinFor, r: pinproto::Request) {
+        self.pin_ask = Some((f, r));
+    }
+
+    /// Opens the pad on the lock screen, or (no PIN on the phone) unlocks.
+    fn lock_open(&mut self) {
+        let has_pin = self.pin_state.as_ref().is_none_or(|s| s.pin);
+        if !has_pin {
+            self.lock = None;
+            return;
+        }
+        if let Some(l) = &mut self.lock {
+            l.lift = 0.0;
+            l.pad.get_or_insert_with(|| PinPad::new("Enter your PIN"));
+        }
+    }
+
+    /// Messages of the system screens; false: not one of theirs.
+    pub fn system_update(&mut self, m: &Msg) -> bool {
+        match m {
+            Msg::LockDrag(d) => {
+                let Some(l) = &mut self.lock else { return true };
+                if d.phase == Phase::End {
+                    let open = l.lift < -LIFT;
+                    l.lift = 0.0;
+                    if open {
+                        self.lock_open();
+                    }
+                } else if l.pad.is_none() {
+                    l.lift = d.dy.min(0.0);
+                }
+            }
+            Msg::LockTap => {
+                if self.lock.as_ref().is_some_and(|l| l.pad.is_none()) {
+                    self.lock_open();
+                }
+            }
+            Msg::LockBack => {
+                if let Some(l) = &mut self.lock
+                    && l.pad.as_ref().is_some_and(|p| !p.busy)
+                {
+                    l.pad = None;
+                }
+            }
+            Msg::Pin(k) => self.pin_key(*k),
+            Msg::SettingsOpen => {
+                self.taps += 1;
+                self.settings = Some(Settings::default());
+                self.ask_pin(PinFor::State, pinproto::Request::State);
+            }
+            Msg::SettingsBack => {
+                self.taps += 1;
+                let Some(s) = &mut self.settings else { return true };
+                if s.pad.as_ref().is_some_and(|p| p.busy) {
+                    return true;
+                }
+                s.forget_armed = false;
+                match s.page {
+                    Page::Main => self.settings = None,
+                    _ => {
+                        s.page = Page::Main;
+                        s.pad = None;
+                    }
+                }
+            }
+            Msg::SettingsRow(0) => {
+                self.taps += 1;
+                self.wifi_sheet = Some(crate::home::WifiSheet::default());
+                self.wifi_ask = Some(crate::home::WifiAsk::Scan);
+            }
+            Msg::SettingsRow(i) => {
+                self.taps += 1;
+                let (pin, dev) = self.pin_state.as_ref().map_or((false, false), |s| (s.pin, s.developer));
+                let Some(s) = &mut self.settings else { return true };
+                s.note = None;
+                match i {
+                    1 if pin => {
+                        s.page = Page::ChangePin { old: None, first: None };
+                        s.pad = Some(PinPad::new("Enter your current PIN"));
+                    }
+                    1 => s.note = Some("This phone keeps no PIN".into()),
+                    2 if dev => s.page = Page::Developer,
+                    2 if pin => {
+                        s.page = Page::DevPin;
+                        s.pad = Some(PinPad::new("Enter your PIN"));
+                    }
+                    2 => s.note = Some("Developer mode needs a PIN on the phone".into()),
+                    3 => {
+                        s.about = about();
+                        s.page = Page::About;
+                    }
+                    _ => {}
+                }
+            }
+            Msg::Allow(i) => {
+                self.taps += 1;
+                let hex = self.pin_state.as_ref().and_then(|s| s.asking.get(*i).cloned());
+                if let Some(h) = hex {
+                    self.ask_pin(PinFor::Allow, pinproto::Request::Allow(h));
+                }
+            }
+            Msg::Forget => {
+                self.taps += 1;
+                let Some(s) = &mut self.settings else { return true };
+                s.forget_armed = !s.forget_armed;
+                if !s.forget_armed {
+                    self.ask_pin(PinFor::Forget, pinproto::Request::Forget);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// A pad key: on the lock screen's pad when it is up, else Settings'.
+    fn pin_key(&mut self, k: PinKey) {
+        if let Some(l) = &mut self.lock {
+            let Some(pad) = &mut l.pad else { return };
+            if let Some(pin) = pad.press(k) {
+                pad.busy = true;
+                pad.note = Some("Checking…".into());
+                self.ask_pin(PinFor::Unlock, pinproto::Request::Check(pin));
+            }
+            return;
+        }
+        let Some(s) = &mut self.settings else { return };
+        let Some(pad) = &mut s.pad else { return };
+        let Some(mut pin) = pad.press(k) else { return };
+        let ask = match &mut s.page {
+            Page::DevPin => Some((PinFor::Developer, pinproto::Request::Developer(pin))),
+            Page::ChangePin { old, first } => match (old.is_some(), first.take()) {
+                (false, _) => {
+                    *old = Some(pin);
+                    pad.title = "Choose a new PIN".into();
+                    pad.note = Some(format!("{} digits or more; longer is stronger", pinproto::MIN_PIN));
+                    None
+                }
+                (true, None) if pin.len() < pinproto::MIN_PIN => {
+                    lsys::wipe(&mut pin);
+                    pad.note = Some(format!("At least {} digits", pinproto::MIN_PIN));
+                    None
+                }
+                (true, None) => {
+                    *first = Some(pin);
+                    pad.title = "Enter it again".into();
+                    pad.note = None;
+                    None
+                }
+                (true, Some(mut f)) if f != pin => {
+                    lsys::wipe(&mut f);
+                    lsys::wipe(&mut pin);
+                    pad.title = "Choose a new PIN".into();
+                    pad.note = Some("The two PINs differ: choose it again".into());
+                    None
+                }
+                (true, Some(mut f)) => {
+                    lsys::wipe(&mut f);
+                    let cur = old.take().unwrap_or_default();
+                    Some((PinFor::Change, pinproto::Request::Change(cur, pin)))
+                }
+            },
+            _ => {
+                lsys::wipe(&mut pin);
+                None
+            }
+        };
+        if let Some((f, r)) = ask {
+            pad.busy = true;
+            pad.note = Some("Checking…".into());
+            self.ask_pin(f, r);
+        }
+    }
+
+    /// init's answer to a PIN request.
+    pub fn pin_answer(&mut self, f: PinFor, r: pinproto::Reply) {
+        let ok = matches!(r, pinproto::Reply::Ok(_));
+        match f {
+            PinFor::State => {
+                if let pinproto::Reply::Ok(lines) = &r {
+                    self.pin_state = Some(pinproto::State::parse(lines));
+                }
+            }
+            PinFor::Unlock => {
+                // Only the pad that asked takes the answer (the screen went off since: the lock starts over).
+                let Some(pad) = self.lock.as_mut().and_then(|l| l.pad.as_mut()).filter(|p| p.busy) else { return };
+                if ok {
+                    self.lock = None;
+                    return;
+                }
+                pad.busy = false;
+                pad.clear();
+                pad.note = Some(wrong_line(&r));
+            }
+            PinFor::Change | PinFor::Developer => {
+                let Some(s) = &mut self.settings else { return };
+                if ok {
+                    s.pad = None;
+                    if f == PinFor::Change {
+                        s.page = Page::Main;
+                        s.note = Some("PIN changed".into());
+                    } else {
+                        s.page = Page::Developer;
+                    }
+                    self.ask_pin(PinFor::State, pinproto::Request::State);
+                    return;
+                }
+                let Some(pad) = &mut s.pad else { return };
+                pad.busy = false;
+                pad.clear();
+                pad.note = Some(wrong_line(&r));
+                if let Page::ChangePin { old, first } = &mut s.page {
+                    // A wrong current PIN: start over from it.
+                    for v in [old.take(), first.take()].into_iter().flatten() {
+                        let mut v = v;
+                        lsys::wipe(&mut v);
+                    }
+                    pad.title = "Enter your current PIN".into();
+                }
+            }
+            PinFor::Allow | PinFor::Forget => {
+                if let (false, Some(s)) = (ok, &mut self.settings) {
+                    s.note = Some(r.text().trim().trim_start_matches("error ").to_string());
+                }
+                self.ask_pin(PinFor::State, pinproto::Request::State);
+            }
+        }
+    }
+
+    /// The PIN pad: title, a dot per digit, the note, then the keys (each cell ≥ 48 px).
+    fn pin_pad(&self, pad: &PinPad, base: u64) -> View<Msg> {
+        let k = pad.digits.len();
+        let dots: Vec<View<Msg>> = (0..k.max(1))
+            .map(|_| row(vec![]).size(12.0, 12.0).fill([1.0, 1.0, 1.0, if k == 0 { 0.0 } else { 1.0 }], 6.0, 0.0))
+            .collect();
+        let note = pad.note.clone().unwrap_or_default();
+        let key = |i: u64, k: PinKey| -> View<Msg> {
+            let (label, size, disc) = match k {
+                PinKey::Digit(d) => (d.to_string(), 30.0, true),
+                PinKey::Delete => ("Delete".to_string(), 15.0, false),
+                PinKey::Ok => ("OK".to_string(), 17.0, false),
+            };
+            let alpha = if pad.busy { 0.35 } else { 1.0 };
+            let face = column(vec![text(label, &self.semibold, size).color([1.0, 1.0, 1.0, alpha])])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .size(68.0, 68.0)
+                .fill([1.0, 1.0, 1.0, if disc { 0.10 * alpha } else { 0.0 }], 34.0, 0.0);
+            column(vec![face])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .size(96.0, 78.0)
+                .key(base + 10 + i)
+                .on_tap(Msg::Pin(k))
+        };
+        let d = PinKey::Digit;
+        let keys = [d(1), d(2), d(3), d(4), d(5), d(6), d(7), d(8), d(9), PinKey::Delete, d(0), PinKey::Ok];
+        let rows = (0..4)
+            .map(|r| row((0..3).map(|c| key(r * 3 + c, keys[(r * 3 + c) as usize])).collect()).main(Main::Center))
+            .collect();
+        column(vec![
+            text(pad.title.clone(), &self.semibold, 22.0).key(base + 1),
+            row(dots).spacing(10.0).main(Main::Center).height(Size::Fixed(20.0)).key(base + 2),
+            text(note, &self.regular, 14.0)
+                .color([1.0, 0.78, 0.55, 1.0])
+                .align(ui::Align::Center)
+                .width(Size::Grow(1.0))
+                .key(base + 3),
+            column(rows).key(base + 4),
+        ])
+        .spacing(18.0)
+        .cross(Cross::Center)
+        .key(base)
+    }
+
+    /// The lock screen: over everything, every tap its own.
+    pub fn lock_screen(&self, l: &Lock) -> View<Msg> {
+        let (day, rest) = self.date.split_once(", ").unwrap_or((&self.date, ""));
+        let body = match &l.pad {
+            None => column(vec![
+                spacer().height(Size::Fixed(70.0)),
+                text(self.clock.clone(), &self.semibold, 84.0).key(LOCK + 1),
+                text(format!("{day} {rest}"), &self.semibold, 18.0).color([1.0, 1.0, 1.0, 0.8]).key(LOCK + 2),
+                spacer().grow(1.0),
+                text("Swipe up to unlock", &self.regular, 15.0).color(DIM).key(LOCK + 3),
+            ])
+            .cross(Cross::Center)
+            .spacing(4.0)
+            .offset(0.0, l.lift)
+            .opacity((1.0 + l.lift / (LIFT * 3.0)).clamp(0.2, 1.0)),
+            Some(pad) => column(vec![
+                spacer().grow(1.0),
+                self.pin_pad(pad, LOCK_PAD),
+                column(vec![text("Back", &self.regular, 15.0).color(DIM)])
+                    .cross(Cross::Center)
+                    .main(Main::Center)
+                    .size(120.0, 48.0)
+                    .key(LOCK + 4)
+                    .on_tap(Msg::LockBack),
+            ])
+            .cross(Cross::Center)
+            .spacing(8.0),
+        };
+        let shade = if l.pad.is_some() { 0.55 } else { 0.25 };
+        column(vec![body.grow(1.0)])
+            .cross(Cross::Stretch)
+            .padding_each(14.0, 44.0, 14.0, 26.0)
+            .fill([0.02, 0.02, 0.06, shade], 0.0, 0.0)
+            .on_tap(Msg::LockTap)
+            .on_drag(Msg::LockDrag)
+            .key(LOCK)
+    }
+
+    /// Settings: full screen, a page at a time.
+    pub fn settings_screen(&self, s: &Settings) -> View<Msg> {
+        let state = self.pin_state.clone().unwrap_or_default();
+        let (title, back) = match s.page {
+            Page::Main => ("Settings", "Done"),
+            Page::ChangePin { .. } => ("Change PIN", "Cancel"),
+            Page::DevPin | Page::Developer => ("Developer mode", "Back"),
+            Page::About => ("About", "Back"),
+        };
+        let head = row(vec![
+            text(title, &self.semibold, 26.0).width(Size::Grow(1.0)),
+            column(vec![text(back, &self.semibold, 15.0)])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .size(84.0, 48.0)
+                .fill([1.0, 1.0, 1.0, 0.12], 14.0, 0.0)
+                .key(SETTINGS + 1)
+                .on_tap(Msg::SettingsBack),
+        ])
+        .cross(Cross::Center);
+        let line = |i: u64, title: String, sub: String, m: Option<Msg>| {
+            let v = column(vec![text(title, &self.semibold, 17.0), text(sub, &self.regular, 13.0).color(DIM)])
+                .spacing(3.0)
+                .main(Main::Center)
+                .padding_each(18.0, 0.0, 18.0, 0.0)
+                .height(Size::Fixed(64.0))
+                .fill([1.0, 1.0, 1.0, 0.08], 16.0, 0.0)
+                .key(SETTINGS_ROW + i);
+            match m {
+                Some(m) => v.on_tap(m),
+                None => v,
+            }
+        };
+        let mut items = vec![head];
+        match &s.page {
+            Page::Main => {
+                let wifi = match &self.wifi {
+                    None => "No Wi-Fi service".to_string(),
+                    Some(w) if w.state == wifiproto::State::Online && !w.network.is_empty() => {
+                        format!("Connected to {}", String::from_utf8_lossy(&w.network))
+                    }
+                    Some(w) if w.state == wifiproto::State::Online => "Connected".into(),
+                    Some(w) if w.state == wifiproto::State::Off => "Off".into(),
+                    Some(_) => "Not connected".into(),
+                };
+                let pin = if state.pin { "The PIN that unlocks this phone" } else { "This phone keeps no PIN" };
+                let dev = match (state.developer, state.asking.len()) {
+                    (false, _) => "Off".to_string(),
+                    (true, 0) => "On until restart".to_string(),
+                    (true, n) => format!("On until restart · {n} asking"),
+                };
+                items.push(line(0, "Wi-Fi".into(), wifi, Some(Msg::SettingsRow(0))));
+                items.push(line(1, "Change PIN".into(), pin.into(), Some(Msg::SettingsRow(1))));
+                items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
+                items.push(line(3, "About".into(), "This phone and its system".into(), Some(Msg::SettingsRow(3))));
+                if let Some(n) = &s.note {
+                    items.push(text(n.clone(), &self.regular, 14.0).color(DIM).key(SETTINGS + 2));
+                }
+            }
+            Page::ChangePin { .. } | Page::DevPin => {
+                if matches!(s.page, Page::DevPin) {
+                    items.push(
+                        text(
+                            "A computer you allow can run programs on this phone until it restarts.",
+                            &self.regular,
+                            14.0,
+                        )
+                        .color(DIM)
+                        .width(Size::Grow(1.0))
+                        .key(SETTINGS + 3),
+                    );
+                }
+                items.push(spacer().grow(1.0));
+                if let Some(pad) = &s.pad {
+                    items.push(self.pin_pad(pad, SETTINGS_PAD));
+                }
+            }
+            Page::Developer => {
+                items.push(text("On until the phone restarts.", &self.regular, 14.0).color(DIM).key(SETTINGS + 3));
+                let short = |h: &str| h.get(..16).map_or(h.to_string(), |p| format!("{p}…"));
+                if state.asking.is_empty() {
+                    items.push(
+                        text("No computer is asking. Run `lum key` on it.", &self.regular, 14.0)
+                            .color(DIM)
+                            .key(SETTINGS + 4),
+                    );
+                }
+                for (i, h) in state.asking.iter().take(4).enumerate() {
+                    let allow = column(vec![text("Allow", &self.semibold, 15.0)])
+                        .cross(Cross::Center)
+                        .main(Main::Center)
+                        .size(84.0, 48.0)
+                        .fill([0.36, 0.82, 0.56, 0.9], 14.0, 0.0)
+                        .key(SETTINGS_ROW + 20 + i as u64)
+                        .on_tap(Msg::Allow(i));
+                    items.push(
+                        row(vec![
+                            column(vec![
+                                text("Computer asking", &self.semibold, 16.0),
+                                text(short(h), &self.regular, 13.0).color(DIM),
+                            ])
+                            .spacing(3.0)
+                            .width(Size::Grow(1.0)),
+                            allow,
+                        ])
+                        .cross(Cross::Center)
+                        .padding_each(18.0, 8.0, 10.0, 8.0)
+                        .height(Size::Fixed(64.0))
+                        .fill([1.0, 1.0, 1.0, 0.08], 16.0, 0.0)
+                        .key(SETTINGS_ROW + 10 + i as u64),
+                    );
+                }
+                let n = state.allowed.len();
+                let allowed = match n {
+                    0 => "No computer allowed".to_string(),
+                    1 => "1 computer allowed".to_string(),
+                    n => format!("{n} computers allowed"),
+                };
+                let tap = (n > 0).then_some(Msg::Forget);
+                let sub = match (n, s.forget_armed) {
+                    (0, _) => "",
+                    (_, false) => "Tap to forget them all",
+                    (_, true) => "Tap again to forget them all: they can no longer connect",
+                };
+                items.push(line(30, allowed, sub.into(), tap));
+                if let Some(n) = &s.note {
+                    items.push(text(n.clone(), &self.regular, 14.0).color(DIM).key(SETTINGS + 2));
+                }
+            }
+            Page::About => {
+                for (i, (k, v)) in s.about.iter().enumerate() {
+                    items.push(line(40 + i as u64, v.clone(), k.clone(), None));
+                }
+            }
+        }
+        column(items)
+            .spacing(12.0)
+            .cross(Cross::Stretch)
+            .padding_each(18.0, 52.0, 18.0, 24.0)
+            .fill([0.07, 0.07, 0.11, 1.0], 0.0, 0.0)
+            .on_tap(Msg::Ignore)
+            .key(SETTINGS)
+    }
+}
+
+/// The fake answers of a PC run: the PIN is 1234.
+pub fn fake_answer(r: &pinproto::Request, dev: &mut bool) -> pinproto::Reply {
+    use pinproto::{Reply, Request};
+    let right = |p: &[u8]| p == b"1234";
+    match r {
+        Request::State | Request::Lock => Reply::Ok(
+            pinproto::State {
+                pin: true,
+                locked: matches!(r, Request::Lock),
+                developer: *dev,
+                asking: if *dev { vec!["3f".repeat(32)] } else { vec![] },
+                allowed: vec![],
+            }
+            .lines(),
+        ),
+        Request::Check(p) | Request::Change(p, _) if right(p) => Reply::Ok(vec![]),
+        Request::Developer(p) if right(p) => {
+            *dev = true;
+            Reply::Ok(vec![])
+        }
+        Request::Check(_) | Request::Change(..) | Request::Developer(_) => {
+            Reply::Wrong { wrong: 1, erase_at: 20, wait: 0 }
+        }
+        Request::Allow(_) | Request::Forget => Reply::Ok(vec![]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forgetting_takes_two_taps() {
+        let mut h = crate::home::tests::home();
+        h.settings = Some(Settings { page: Page::Developer, ..Default::default() });
+        ui::App::update(&mut h, Msg::Forget);
+        assert!(h.pin_ask.is_none() && h.settings.as_ref().unwrap().forget_armed);
+        ui::App::update(&mut h, Msg::Forget);
+        assert!(matches!(h.pin_ask, Some((PinFor::Forget, pinproto::Request::Forget))));
+    }
+
+    #[test]
+    fn the_pad_takes_digits_and_wipes() {
+        let mut p = PinPad::new("x");
+        assert_eq!(p.press(PinKey::Ok), None, "nothing typed: nothing sent");
+        for d in [1, 2, 3, 4] {
+            p.press(PinKey::Digit(d));
+        }
+        p.press(PinKey::Delete);
+        p.press(PinKey::Digit(9));
+        assert_eq!(p.press(PinKey::Ok), Some(b"1239".to_vec()));
+        assert!(p.digits.is_empty());
+        for _ in 0..pinproto::MAX_PIN + 5 {
+            p.press(PinKey::Digit(7));
+        }
+        assert_eq!(p.digits.len(), pinproto::MAX_PIN);
+        p.busy = true;
+        assert_eq!(p.press(PinKey::Ok), None, "busy: keys wait");
+    }
+
+    #[test]
+    fn wrong_lines() {
+        let w = |wrong, wait| wrong_line(&pinproto::Reply::Wrong { wrong, erase_at: 20, wait });
+        assert_eq!(w(1, 0), "Wrong PIN");
+        assert_eq!(w(5, 30), "Wrong PIN · 15 tries left before all data is erased · wait 30 s");
+        assert_eq!(wrong_line(&pinproto::Reply::Wait(90)), "Too many wrong PINs: wait 2 min");
+    }
+}

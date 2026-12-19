@@ -1,0 +1,143 @@
+//! Commands lumd answers itself, so a native Lumen (no shell, no coreutils) is inspectable from day one.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+
+pub fn run(argv: &[&str]) -> Option<io::Result<String>> {
+    let a = &argv[1..];
+    Some(match argv[0] {
+        "ls" => ls(a.first().copied().unwrap_or("/")),
+        "cat" if !a.is_empty() => {
+            a.iter().map(|p| fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned())).collect()
+        }
+        "ps" => ps(),
+        "dmesg" => dmesg(),
+        "mount" => fs::read_to_string("/proc/mounts"),
+        "uname" => fs::read_to_string("/proc/version"),
+        "info" => info(),
+        "rm" => a.iter().try_for_each(fs::remove_file).map(|()| String::new()),
+        "mkdir" => a.iter().try_for_each(fs::create_dir_all).map(|()| String::new()),
+        "mv" if a.len() == 2 => fs::rename(a[0], a[1]).map(|()| String::new()),
+        "kill" if !a.is_empty() => a
+            .iter()
+            .map(|p| p.parse().map_err(|_| io::Error::other(format!("bad pid {p}"))))
+            .try_for_each(|p: io::Result<i32>| lsys::signal(p?, lsys::SIGTERM))
+            .map(|()| String::new()),
+        _ => return None,
+    })
+}
+
+fn ls(path: &str) -> io::Result<String> {
+    let mut names: Vec<_> = fs::read_dir(path)?.flatten().collect();
+    names.sort_by_key(|e| e.file_name());
+    let mut s = String::new();
+    for e in names {
+        let Ok(m) = e.path().symlink_metadata() else { continue };
+        let t = m.file_type();
+        let kind = match () {
+            _ if t.is_dir() => 'd',
+            _ if t.is_symlink() => 'l',
+            _ if t.is_char_device() => 'c',
+            _ if t.is_block_device() => 'b',
+            _ if t.is_fifo() => 'p',
+            _ if t.is_socket() => 's',
+            _ => '-',
+        };
+        let name = e.file_name().to_string_lossy().into_owned();
+        let extra = if t.is_symlink() {
+            format!(" -> {}", fs::read_link(e.path()).map(|p| p.display().to_string()).unwrap_or_default())
+        } else if t.is_char_device() || t.is_block_device() {
+            format!("  ({}, {})", (m.rdev() >> 8) & 0xfff, (m.rdev() & 0xff) | ((m.rdev() >> 12) & 0xfff00))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            s,
+            "{kind}{:04o} {:>5}:{:<5} {:>10}  {name}{extra}",
+            m.permissions().mode() & 0o7777,
+            m.uid(),
+            m.gid(),
+            m.len()
+        );
+    }
+    Ok(s)
+}
+
+fn ps() -> io::Result<String> {
+    let mut pids: Vec<u32> =
+        fs::read_dir("/proc")?.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+    pids.sort_unstable();
+    let mut s = String::from("  PID  PPID   RSS_KB  CMD\n");
+    for pid in pids {
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+        // comm is in parentheses and may contain spaces: fields after the last ')'.
+        let Some(close) = stat.rfind(')') else { continue };
+        let f: Vec<&str> = stat[close + 2..].split(' ').collect();
+        let ppid = f.get(1).copied().unwrap_or("?");
+        let rss_pages: u64 = f.get(21).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let cmd = fs::read(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .filter(|c| !c.is_empty())
+            .map(|c| String::from_utf8_lossy(&c).replace('\0', " ").trim().to_string())
+            .unwrap_or_else(|| format!("[{}]", &stat[stat.find('(').map_or(0, |i| i + 1)..close]));
+        let _ = writeln!(s, "{pid:>5} {ppid:>5} {:>8}  {cmd}", rss_pages * 4);
+    }
+    Ok(s)
+}
+
+fn info() -> io::Result<String> {
+    let mem = fs::read_to_string("/proc/meminfo")?;
+    let kb =
+        |k: &str| mem.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok());
+    let up = fs::read_to_string("/proc/uptime")?;
+    Ok(format!(
+        "kernel  {}uptime  {} s\nmemory  {} MiB total, {} MiB available\ncpus    {}\n",
+        fs::read_to_string("/proc/version")?,
+        up.split_whitespace().next().unwrap_or("?"),
+        kb("MemTotal:").unwrap_or(0) / 1024,
+        kb("MemAvailable:").unwrap_or(0) / 1024,
+        fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default().trim()
+    ))
+}
+
+/// The ring buffer so far (non-blocking /dev/kmsg read until EAGAIN), formatted like dmesg.
+fn dmesg() -> io::Result<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    let mut f = fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open("/dev/kmsg")?;
+    let mut s = String::new();
+    let mut buf = vec![0u8; 8192];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => s.push_str(&kmsg_line(&buf[..n])),
+            Err(e) if e.raw_os_error() == Some(32) => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(s)
+}
+
+/// "pri,seq,usec,flags[,..];text\n[ KEY=value\n]" → "[ sec.usec] text\n".
+pub fn kmsg_line(rec: &[u8]) -> String {
+    let rec = String::from_utf8_lossy(rec);
+    let Some((meta, rest)) = rec.split_once(';') else { return rec.into_owned() };
+    let text = rest.lines().next().unwrap_or("");
+    let us: u64 = meta.split(',').nth(2).and_then(|v| v.parse().ok()).unwrap_or(0);
+    format!("[{:>5}.{:06}] {text}\n", us / 1_000_000, us % 1_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn kmsg_format() {
+        assert_eq!(
+            super::kmsg_line(b"6,339,5140900,-;NET: Registered\n SUBSYSTEM=net\n"),
+            "[    5.140900] NET: Registered\n"
+        );
+    }
+}

@@ -1,0 +1,8 @@
+lumen-icon 1
+# Counter: plus one.
+back ffb547 f0730f
+fill ffffff
+line 15 24 25 24 3.6
+line 20 19 20 29 3.6
+line 33 15 33 33 3.6
+line 33 15 29 19 3.6

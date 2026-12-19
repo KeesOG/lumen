@@ -1,0 +1,44 @@
+[package]
+name = "lumen-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's PID 1: /dev from sysfs, boot flags, splash, the bridge (lumd). Static, needs nothing from the phone."
+
+[[bin]]
+name = "lumen-init"
+path = "src/main.rs"
+
+[features]
+# D42: the developer bridge (`lumd` in the service table) and the /tmp/lumen program directory. Dev images only;
+# `xtask image --release` builds without it and refuses an image that still contains either.
+dev = []
+
+[dependencies]
+apex = { path = "../apex" }
+avb = { path = "../avb" }
+battery = { path = "../battery" }
+power = { path = "../power" }
+crypto = { path = "../crypto" }
+lsys = { path = "../lsys" }
+pinproto = { path = "../pinproto" }
+display = { path = "../display" }
+glow = { path = "../glow" }
+dm = { path = "../dm" }
+ext4fmt = { path = "../ext4fmt" }
+input = { path = "../input" }
+lp = { path = "../lp" }
+modlist = { path = "../modlist" }
+lumproto = { path = "../lumproto" }
+pinkey = { path = "../pinkey" }
+props = { path = "../props" }
+text = { path = "../text" }
+vendorrc = { path = "../vendorrc" }
+
+[dev-dependencies]
+pngw = { path = "../pngw" }
+broken = { path = "../broken" }
+
+[lints]
+workspace = true

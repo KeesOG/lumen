@@ -1,0 +1,16 @@
+[package]
+name = "lp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Android dynamic partitions: reads the LP metadata of `super` (geometry, partitions, extents), checksums verified, so Lumen maps system/vendor itself."
+
+[dependencies]
+crypto = { path = "../crypto" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+broken = { path = "../broken" }

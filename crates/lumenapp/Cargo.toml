@@ -1,0 +1,13 @@
+[package]
+name = "lumenapp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The Rust SDK for Lumen apps (D49 (4)): a safe layer over the C ABI (lumenc); the UI is a retained tree of nodes the system draws and animates (D9)."
+
+[dependencies]
+lumenc = { path = "../lumenc" }
+
+[lints]
+workspace = true

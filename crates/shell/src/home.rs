@@ -1,0 +1,1246 @@
+//! The home screen as a UI-toolkit app (D32, look D85): the date at the top, the installed apps as icons with their
+//! names in a grid, a glass dock with the first four, all over the live sky. Tapping an icon opens its window;
+//! tapping the window closes it. A dragged icon follows the finger and springs home with the finger's speed. The
+//! dev demo (`--demo`, the G3 script) adds built-in tiles; Mail's window is a long list of messages that scrolls.
+//! A status bar over everything shows Wi-Fi (W1), the battery (D67) and, while a window covers the clock widget, the time; a
+//! banner warns once when the battery runs low and again when it is nearly empty.
+
+use ui::{App, Cross, Drag, FontRef, Main, Phase, Size, Spring, View, column, list, row, spacer, stack, text};
+
+/// The dev demo's built-in tiles (`--demo`): never on a phone's home (D85).
+pub const APPS: [(&str, [f32; 3]); 16] = [
+    ("Phone", PURPLE),
+    ("Messages", BLUE),
+    ("Camera", PINK),
+    ("Photos", GREEN),
+    ("Music", PURPLE),
+    ("Maps", BLUE),
+    ("Mail", PINK),
+    ("Clock", GREEN),
+    ("Notes", PURPLE),
+    ("Weather", BLUE),
+    ("Files", PINK),
+    ("Settings", GREEN),
+    ("Calendar", PURPLE),
+    ("Browser", BLUE),
+    ("Store", PINK),
+    ("Health", GREEN),
+];
+const PURPLE: [f32; 3] = [0.58, 0.44, 0.98];
+const BLUE: [f32; 3] = [0.22, 0.72, 0.90];
+const PINK: [f32; 3] = [0.96, 0.46, 0.56];
+const GREEN: [f32; 3] = [0.36, 0.82, 0.56];
+/// Icons without their own (D86): a colour picked by the app's id, deep enough for a white initial.
+const ICON_COLOURS: [[f32; 3]; 8] = [
+    [0.42, 0.36, 0.95],
+    [0.15, 0.58, 0.92],
+    [0.08, 0.66, 0.64],
+    [0.24, 0.68, 0.40],
+    [0.95, 0.58, 0.16],
+    [0.92, 0.32, 0.40],
+    [0.84, 0.34, 0.70],
+    [0.58, 0.40, 0.90],
+];
+/// Room on the home: the dock's four and five rows of four.
+pub const GRID: usize = 24;
+/// Apps in the dock (the first ones, once there are more than this).
+pub const DOCK: usize = 4;
+/// An icon's side and corner (units).
+const ICON: f32 = 60.0;
+const ICON_CORNER: f32 = 17.0;
+/// The Settings icon: a quiet grey, the system's own.
+const SETTINGS_COLOUR: [f32; 3] = [0.42, 0.45, 0.52];
+/// The system's own icons (D86), in the format apps use.
+const SETTINGS_ICON: &[u8] = include_bytes!("../icons/settings");
+/// The icon's corner on the icon format's grid (the same rounded square as the tiles without an icon).
+const ICON_CORNER_GRID: f32 = ICON_CORNER / ICON * lumicon::GRID;
+
+/// An app's icon file read as foreign bytes (D86): none when it has none or it does not read.
+pub fn read_icon(bytes: &[u8]) -> Option<std::rc::Rc<lumicon::Icon>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    lumicon::Icon::parse(bytes).map(std::rc::Rc::new).map_err(|e| println!("icon    {e}")).ok()
+}
+
+/// The colour of an app's initial tile, from its id (FNV-1a): the same app keeps its colour.
+pub fn icon_colour(id: &str) -> [f32; 3] {
+    let h = id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    ICON_COLOURS[h as usize % ICON_COLOURS.len()]
+}
+
+/// What a tile opens.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    /// The built-in window (a long list of messages).
+    Demo,
+    /// A program the shell starts itself (`--app`, dev, D49).
+    Program(String),
+    /// An app installed through appd (A3), by id.
+    Installed(String),
+    /// The system's Settings (D87): drawn by the shell itself.
+    Settings,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tile {
+    pub name: String,
+    /// The tile's colour when it has no icon (and under the icon's edge).
+    pub colour: [f32; 3],
+    pub kind: Kind,
+    /// The app's own icon (D86); none: its initial on `colour`.
+    pub icon: Option<std::rc::Rc<lumicon::Icon>>,
+}
+
+/// A tile's colour: its icon's own (the middle of its square's gradient), else `fallback`. The tile's card and the
+/// app's window take it, so an icon's edge and its window match it.
+fn colour_of(icon: Option<&std::rc::Rc<lumicon::Icon>>, fallback: [f32; 3]) -> [f32; 3] {
+    match icon.and_then(|i| i.back) {
+        Some((t, b)) => [0, 1, 2].map(|k| (f32::from(t[k]) + f32::from(b[k])) / 510.0),
+        None => fallback,
+    }
+}
+
+/// An installed app as appd lists it.
+#[derive(Clone, Debug, Default)]
+pub struct Own {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<std::rc::Rc<lumicon::Icon>>,
+}
+
+impl Tile {
+    /// Its window shows an app's own UI.
+    pub fn is_app(&self) -> bool {
+        matches!(self.kind, Kind::Program(_) | Kind::Installed(_))
+    }
+}
+
+/// The home's apps: installed ones first, then `--app` programs (name, program); with `demo`, the built-in tiles
+/// too (an `--app` program takes the place of the built-in tile of its name); at most [`GRID`]. `icons`: icons for
+/// `--app` programs by name (dev).
+pub fn tiles(
+    installed: &[Own],
+    programs: &[(String, String)],
+    icons: &[(String, std::rc::Rc<lumicon::Icon>)],
+    demo: bool,
+) -> Vec<Tile> {
+    let settings_icon = read_icon(SETTINGS_ICON);
+    let icon_of = |name: &str| icons.iter().find(|i| i.0 == name).map(|i| i.1.clone());
+    let own = installed.iter().map(|a| Tile {
+        name: a.name.clone(),
+        colour: colour_of(a.icon.as_ref(), icon_colour(&a.id)),
+        kind: Kind::Installed(a.id.clone()),
+        icon: a.icon.clone(),
+    });
+    let built_in = APPS.iter().filter(|_| demo).map(|&(name, colour)| {
+        let program = programs.iter().find(|p| p.0 == name).map(|p| p.1.clone());
+        let (kind, icon) = match program {
+            Some(p) => (Kind::Program(p), icon_of(name)),
+            None if name == "Settings" => (Kind::Settings, settings_icon.clone()),
+            None => (Kind::Demo, None),
+        };
+        Tile { name: name.into(), colour: colour_of(icon.as_ref(), colour), kind, icon }
+    });
+    let dev = programs.iter().filter(|p| !demo || !APPS.iter().any(|a| a.0 == p.0)).map(|(name, program)| Tile {
+        name: name.clone(),
+        colour: colour_of(icon_of(name).as_ref(), icon_colour(name)),
+        kind: Kind::Program(program.clone()),
+        icon: icon_of(name),
+    });
+    // Settings is always there (D87); the demo has its own tile for it.
+    let settings = (!demo).then(|| Tile {
+        name: "Settings".into(),
+        colour: colour_of(settings_icon.as_ref(), SETTINGS_COLOUR),
+        kind: Kind::Settings,
+        icon: settings_icon.clone(),
+    });
+    let built_in = dev.chain(built_in).chain(settings);
+    // The `--app` tiles stay on the grid however many apps are installed (the dev script taps them).
+    let mut all: Vec<Tile> = own.chain(built_in).collect();
+    // Over the room, the last built-in tile goes first, then the last installed app.
+    while all.len() > GRID {
+        let last = |k: fn(&Kind) -> bool| all.iter().rposition(|t| k(&t.kind));
+        let Some(i) = last(|k| *k == Kind::Demo).or(last(|k| matches!(k, Kind::Installed(_)))) else { break };
+        all.remove(i);
+    }
+    all
+}
+
+/// The window's list: how many messages, and the key the script finds it by.
+pub const MESSAGES: usize = 500;
+pub const LIST: u64 = 2000;
+const SENDERS: [&str; 8] = ["Ada", "Ben", "Chen", "Dara", "Eli", "Fay", "Gus", "Hana"];
+const SUBJECTS: [&str; 6] =
+    ["Lunch on Friday?", "The photos from the trip", "Build is green", "Re: plans", "Invoice", "Tickets"];
+
+pub struct Home {
+    pub regular: FontRef,
+    pub semibold: FontRef,
+    pub clock: String,
+    pub date: String,
+    /// The open app window.
+    pub open: Option<usize>,
+    /// The tile under a finger, and how far it has been dragged (units).
+    pub drag: Option<(usize, f32, f32)>,
+    /// Taps and drags handled (for logs).
+    pub taps: u32,
+    pub drags: u32,
+    /// The grid's tiles.
+    pub tiles: Vec<Tile>,
+    /// The running app's committed UI, shown in its window.
+    pub remote: Option<crate::remote::Shown>,
+    /// Tap tags for the running app, sent by the main loop.
+    pub outbox: Vec<u32>,
+    /// The picker the running app asked for (D64), over its window.
+    pub picker: Option<Picker>,
+    /// The user's answer to it, for the main loop: a file's index, or none (cancelled).
+    pub picked: Option<Option<usize>>,
+    /// The battery as the kernel reports it (None: the phone reports none, or not read yet).
+    pub battery: Option<battery::Battery>,
+    /// The Wi-Fi service's state (W1; None: no service, or not read yet).
+    pub wifi: Option<wifiproto::Status>,
+    /// The network list is open (a tap on the Wi-Fi icon).
+    pub wifi_sheet: Option<WifiSheet>,
+    /// The password sheet over it (a new secured network tapped).
+    pub join: Option<JoinSheet>,
+    /// What the network list asks of the Wi-Fi service, for the main loop (it answers off the UI thread).
+    pub wifi_ask: Option<WifiAsk>,
+    /// Pixels per unit (the Wi-Fi icon is drawn in pixels).
+    pub unit: f32,
+    /// The Wi-Fi icon's looks drawn so far, by lit bars and dot.
+    pub wifi_icons: std::cell::RefCell<Vec<(u8, render::Pixels)>>,
+    /// App icons drawn so far (D86), by the icon they show.
+    pub app_icons: std::cell::RefCell<Vec<(std::rc::Rc<lumicon::Icon>, render::Pixels)>>,
+    /// The power menu is open (the power key held, D71).
+    pub power_menu: bool,
+    /// What the user chose in it, for the main loop.
+    pub power_choice: Option<PowerChoice>,
+    /// The low-battery warning showing: the threshold it is for.
+    pub warning: Option<u8>,
+    /// The lowest threshold warned about since the phone was last on power.
+    pub warned: Option<u8>,
+    /// The lock screen (D84): up from each screen-off until the PIN.
+    pub lock: Option<crate::system::Lock>,
+    /// Settings (D87), when open.
+    pub settings: Option<crate::system::Settings>,
+    /// A PIN request for init, for the main loop (it asks off the UI thread).
+    pub pin_ask: Option<(crate::system::PinFor, pinproto::Request)>,
+    /// What init last said about the PIN and developer mode.
+    pub pin_state: Option<pinproto::State>,
+}
+
+/// The Wi-Fi icon's size (units).
+const FAN: [f32; 2] = [19.0, 14.0];
+
+/// The Wi-Fi icon, drawn into pixels: a dot and three arcs (a quarter circle each) fanning up from it, the arcs lit
+/// from the inside by signal strength (`bars`, 0 to 3), the dot lit when online. RGBA8 premultiplied, `unit` pixels
+/// per unit, edges anti-aliased by distance.
+pub fn fan_pixels(bars: u8, dot_lit: bool, unit: f32) -> (u32, u32, Vec<u8>) {
+    const STROKE: f32 = 2.2;
+    const RADII: [f32; 3] = [4.8, 8.4, 12.0];
+    let (w, h) = ((FAN[0] * unit).round().max(1.0) as u32, (FAN[1] * unit).round().max(1.0) as u32);
+    let (cx, cy) = (FAN[0] / 2.0, FAN[1] - STROKE * 0.6);
+    let lit = [1.0, 1.0, 1.0];
+    let dim = [0.40, 0.40, 0.48];
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            // The pixel's centre in units, from the fan's centre (up is negative y).
+            let (dx, dy) = ((x as f32 + 0.5) / unit - cx, (y as f32 + 0.5) / unit - cy);
+            let r = (dx * dx + dy * dy).sqrt();
+            // Distance (units) to each shape; the nearest one paints the pixel.
+            let mut best = (r - STROKE * 0.6, if dot_lit { lit } else { dim });
+            // Angle from straight up; past ±45° the arc ends in a round cap.
+            let a = dx.atan2(-dy);
+            let edge = std::f32::consts::FRAC_PI_4;
+            for (i, ar) in RADII.iter().enumerate() {
+                let d = if a.abs() <= edge {
+                    (r - ar).abs()
+                } else {
+                    let ex = ar * edge.sin() * a.signum();
+                    let ey = -ar * edge.cos();
+                    ((dx - ex).powi(2) + (dy - ey).powi(2)).sqrt()
+                } - STROKE / 2.0;
+                if d < best.0 {
+                    best = (d, if usize::from(bars) > i { lit } else { dim });
+                }
+            }
+            let cover = (0.5 - best.0 * unit).clamp(0.0, 1.0);
+            let i = ((y * w + x) * 4) as usize;
+            let c = best.1;
+            px[i..i + 4].copy_from_slice(&[
+                (c[0] * cover * 255.0) as u8,
+                (c[1] * cover * 255.0) as u8,
+                (c[2] * cover * 255.0) as u8,
+                (cover * 255.0) as u8,
+            ]);
+        }
+    }
+    (w, h, px)
+}
+
+impl Home {
+    /// Tile `t`'s own icon in pixels (D86): drawn once at this screen's size, then kept.
+    fn app_icon(&self, t: &Tile) -> Option<render::Pixels> {
+        let icon = t.icon.as_ref()?;
+        let mut drawn = self.app_icons.borrow_mut();
+        if let Some((_, p)) = drawn.iter().find(|(i, _)| std::rc::Rc::ptr_eq(i, icon)) {
+            return Some(p.clone());
+        }
+        let px = (ICON * self.unit).round().clamp(1.0, 1024.0) as u32;
+        let c = t.colour.map(|x| (x * 255.0) as u8);
+        let bytes = lumicon::draw(icon, px, ICON_CORNER_GRID, [c[0], c[1], c[2], 255]);
+        let memory: std::rc::Rc<dyn render::PixelMemory> = std::rc::Rc::new(bytes);
+        let p = render::Pixels { width: px, height: px, frame: 0, memory };
+        drawn.push((icon.clone(), p.clone()));
+        Some(p)
+    }
+
+    /// The Wi-Fi icon for `w`: one layer of pixels, drawn once per look and kept.
+    fn wifi_icon(&self, w: &wifiproto::Status) -> View<Msg> {
+        let (bars, dot) = (w.bars(), w.state == wifiproto::State::Online);
+        let key = bars | u8::from(dot) << 2;
+        let mut icons = self.wifi_icons.borrow_mut();
+        let p = match icons.iter().find(|(k, _)| *k == key) {
+            Some((_, p)) => p.clone(),
+            None => {
+                let (pw, ph, px) = fan_pixels(bars, dot, self.unit);
+                let memory: std::rc::Rc<dyn render::PixelMemory> = std::rc::Rc::new(px);
+                let p = render::Pixels { width: pw, height: ph, frame: 0, memory };
+                icons.push((key, p.clone()));
+                p
+            }
+        };
+        row(vec![]).size(p.width as f32 / self.unit, p.height as f32 / self.unit).pixels(p)
+    }
+}
+
+/// The status bar's and the low-battery banner's keys.
+pub const STATUS: u64 = 4000;
+pub const BANNER: u64 = 4100;
+
+impl Home {
+    /// A new battery reading: warns when it crosses [`battery::Battery::LOW`] or [`battery::Battery::CRITICAL`]
+    /// off power (once each until the phone is on power again).
+    pub fn set_battery(&mut self, b: Option<battery::Battery>) {
+        if let Some(b) = &b {
+            if b.on_power() {
+                (self.warning, self.warned) = (None, None);
+            } else if let Some(p) = b.percent {
+                let level = [battery::Battery::CRITICAL, battery::Battery::LOW].into_iter().find(|t| p <= *t);
+                if let Some(t) = level
+                    && self.warned.is_none_or(|w| t < w)
+                {
+                    (self.warning, self.warned) = (Some(t), Some(t));
+                }
+            }
+        }
+        self.battery = b;
+    }
+
+    /// The bar over everything: the time, Wi-Fi and the battery.
+    fn status_bar(&self) -> View<Msg> {
+        const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 0.95];
+        let time = text(self.clock.clone(), &self.semibold, 14.0).color(WHITE).key(STATUS + 1);
+        let mut items = vec![time, spacer().grow(1.0)];
+        if let Some(w) = self.wifi.as_ref().filter(|w| w.state != wifiproto::State::Off) {
+            // The tap target is wider than the icon (≥ 48 px).
+            let target = column(vec![self.wifi_icon(w)]).cross(Cross::Center).main(Main::Center).size(44.0, 40.0);
+            items.push(target.key(STATUS + 5).on_tap(Msg::WifiOpen));
+        }
+        if let Some(b) = &self.battery {
+            let level = b.percent.map_or("–".to_string(), |p| format!("{p}%"));
+            items.push(text(level, &self.semibold, 13.0).color(WHITE).key(STATUS + 2));
+            // The icon: a body with the charge inside it, and the terminal nub.
+            let ink = if b.on_power() && b.status != battery::Status::Full {
+                [0.38, 0.88, 0.52, 1.0]
+            } else if b.low() {
+                [1.0, 0.38, 0.38, 1.0]
+            } else {
+                WHITE
+            };
+            let inner = 21.0 * f32::from(b.percent.unwrap_or(0)) / 100.0;
+            let charge = row(vec![]).size(inner.max(2.0), 8.0).fill(ink, 2.0, 0.0).opacity(if b.percent.is_some() {
+                1.0
+            } else {
+                0.0
+            });
+            let body = row(vec![charge, spacer().grow(1.0)])
+                .size(25.0, 12.0)
+                .padding(2.0)
+                .fill([1.0, 1.0, 1.0, 0.32], 3.5, 0.0)
+                .key(STATUS + 3);
+            let nub = row(vec![]).size(2.0, 5.0).fill([1.0, 1.0, 1.0, 0.32], 1.0, 0.0).key(STATUS + 4);
+            items.push(row(vec![body, nub]).cross(Cross::Center).spacing(1.0));
+        }
+        row(items).cross(Cross::Center).spacing(6.0).height(Size::Fixed(40.0)).padding_each(26.0, 10.0, 22.0, 0.0)
+    }
+
+    /// The network list: the networks a scan saw, strongest first; saved ones and the one we are on marked. A tap
+    /// on a saved or open network joins it; a new one with a password needs a computer until the keyboard exists.
+    fn wifi_list(&self, w: &WifiSheet) -> View<Msg> {
+        const DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.65];
+        let on = self.wifi.as_ref().filter(|s| s.state == wifiproto::State::Online).map(|s| s.network.clone());
+        let mut items = vec![text("Wi-Fi", &self.semibold, 24.0)];
+        if let Some(n) = &w.note {
+            items.push(text(n.clone(), &self.regular, 14.0).color(DIM).key(WIFI_NOTE));
+        }
+        match &w.nets {
+            None => items.push(text("Looking for networks…", &self.regular, 15.0).color(DIM)),
+            Some(Err(e)) => items.push(text(e.clone(), &self.regular, 15.0).color(DIM)),
+            Some(Ok(nets)) if nets.is_empty() => items.push(text("No networks", &self.regular, 15.0).color(DIM)),
+            Some(Ok(nets)) => {
+                for (i, n) in nets.iter().take(WIFI_ROWS).enumerate() {
+                    let here = on.as_deref() == Some(n.name.as_slice());
+                    let what = match (here, n.saved, n.secure) {
+                        (true, ..) => "Connected",
+                        (false, true, _) => "Saved",
+                        (false, false, true) => "Password",
+                        (false, false, false) => "Open",
+                    };
+                    let status =
+                        wifiproto::Status { state: wifiproto::State::Online, dbm: Some(n.dbm), ..Default::default() };
+                    let row_view = row(vec![
+                        self.wifi_icon(&status),
+                        column(vec![
+                            text(String::from_utf8_lossy(&n.name).into_owned(), &self.semibold, 16.0),
+                            text(what.to_string(), &self.regular, 13.0).color(DIM),
+                        ])
+                        .spacing(2.0),
+                    ])
+                    .cross(Cross::Center)
+                    .spacing(14.0)
+                    .padding_each(16.0, 10.0, 16.0, 10.0)
+                    .height(Size::Fixed(60.0))
+                    .fill([1.0, 1.0, 1.0, if here { 0.18 } else { 0.10 }], 14.0, 0.0)
+                    .key(WIFI_ROW + i as u64)
+                    .on_tap(Msg::WifiTap(i));
+                    items.push(row_view);
+                }
+            }
+        }
+        items.push(
+            column(vec![text("Done", &self.semibold, 16.0)])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .height(Size::Fixed(56.0))
+                .fill([1.0, 1.0, 1.0, 0.16], 14.0, 0.0)
+                .key(WIFI_DONE)
+                .on_tap(Msg::WifiClose),
+        );
+        let sheet = column(items)
+            .spacing(10.0)
+            .cross(Cross::Stretch)
+            .padding_each(20.0, 22.0, 20.0, 20.0)
+            .fill([0.13, 0.13, 0.19, 0.97], 26.0, 18.0)
+            .key(WIFI_SHEET);
+        column(vec![spacer().grow(1.0), sheet])
+            .cross(Cross::Stretch)
+            .padding_each(12.0, 0.0, 12.0, 24.0)
+            .on_tap(Msg::WifiClose)
+            .key(WIFI_SHADE)
+    }
+
+    /// The password sheet: the network's name, the field (dots unless shown), why the last try failed, the keyboard.
+    fn join_sheet(&self, j: &JoinSheet) -> View<Msg> {
+        const DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.65];
+        let name = String::from_utf8_lossy(&j.name).into_owned();
+        let shown = if j.show { j.text.clone() } else { "•".repeat(j.text.chars().count()) };
+        let field_text = if j.text.is_empty() {
+            text("Password".to_string(), &self.regular, 18.0).color([1.0, 1.0, 1.0, 0.4])
+        } else {
+            text(shown, &self.regular, 18.0)
+        };
+        let button = |label: &str, key: u64, m: Msg| {
+            column(vec![text(label.to_string(), &self.semibold, 15.0)])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .size(76.0, 40.0)
+                .fill([1.0, 1.0, 1.0, 0.12], 12.0, 0.0)
+                .key(key)
+                .on_tap(m)
+        };
+        let title = row(vec![
+            column(vec![
+                text(format!("Join {name}"), &self.semibold, 22.0),
+                text("8 to 63 characters".to_string(), &self.regular, 13.0).color(DIM),
+            ])
+            .spacing(2.0)
+            .grow(1.0),
+            button("Cancel", JOIN_CANCEL, Msg::JoinCancel),
+        ])
+        .cross(Cross::Center);
+        let field = row(vec![
+            field_text.width(Size::Grow(1.0)),
+            button(if j.show { "Hide" } else { "Show" }, JOIN_SHOW, Msg::JoinShow),
+        ])
+        .cross(Cross::Center)
+        .spacing(10.0)
+        .padding_each(16.0, 8.0, 8.0, 8.0)
+        .height(Size::Fixed(56.0))
+        .fill([0.0, 0.0, 0.0, 0.35], 14.0, 0.0)
+        .key(JOIN_FIELD);
+        let mut top = vec![title, field];
+        let note = if j.busy { Some(format!("Joining {name}…")) } else { j.note.clone() };
+        if let Some(n) = note {
+            top.push(text(n, &self.regular, 14.0).color(DIM).key(JOIN_NOTE));
+        }
+        let enter = if j.busy { "…" } else { "Join" };
+        let keys = j.keyboard.view(&self.regular, &self.semibold, enter, j.ready(), Msg::Key).key(JOIN_KEYS);
+        let sheet =
+            column(vec![column(top).spacing(12.0).cross(Cross::Stretch).padding_each(18.0, 20.0, 18.0, 4.0), keys])
+                .spacing(8.0)
+                .cross(Cross::Stretch)
+                // Opaque: what is under it is not composed (dozens of keys on top are, every frame).
+                .fill([0.13, 0.13, 0.19, 1.0], 26.0, 18.0)
+                .key(JOIN_SHEET);
+        // A tap above the sheet does nothing (no lost password by a stray tap): only Cancel closes it.
+        column(vec![spacer().grow(1.0), sheet]).cross(Cross::Stretch).on_tap(Msg::Ignore).key(JOIN_SHADE)
+    }
+
+    /// The power menu (D71): over everything, the screen dimmed around it; a tap beside it cancels.
+    fn power_sheet(&self) -> View<Msg> {
+        let choice = |label: &str, hint: &str, key: u64, tint: [f32; 4], m: Msg| {
+            column(vec![
+                text(label.to_string(), &self.semibold, 18.0),
+                text(hint.to_string(), &self.regular, 13.0).color([1.0, 1.0, 1.0, 0.65]),
+            ])
+            .spacing(3.0)
+            .main(Main::Center)
+            .padding_each(20.0, 0.0, 20.0, 0.0)
+            .height(Size::Fixed(68.0))
+            .fill(tint, 18.0, 0.0)
+            .key(key)
+            .on_tap(m)
+        };
+        let sheet = column(vec![
+            choice(
+                "Power off",
+                "Everything is saved first",
+                POWER_OFF,
+                [0.62, 0.16, 0.20, 1.0],
+                Msg::Power(Some(PowerChoice::Off)),
+            ),
+            choice(
+                "Restart",
+                "Off and on again",
+                POWER_RESTART,
+                [1.0, 1.0, 1.0, 0.12],
+                Msg::Power(Some(PowerChoice::Restart)),
+            ),
+            column(vec![text("Cancel", &self.semibold, 16.0)])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .height(Size::Fixed(56.0))
+                .fill([1.0, 1.0, 1.0, 0.06], 18.0, 0.0)
+                .key(POWER_CANCEL)
+                .on_tap(Msg::Power(None)),
+        ])
+        .spacing(10.0)
+        .cross(Cross::Stretch)
+        .padding(14.0)
+        .fill([0.11, 0.11, 0.16, 0.96], 30.0, 22.0)
+        .key(POWER_SHEET);
+        column(vec![spacer().grow(1.0), sheet, spacer().grow(1.0)])
+            .cross(Cross::Stretch)
+            .padding_each(28.0, 0.0, 28.0, 0.0)
+            .fill([0.0, 0.0, 0.0, 0.55], 0.0, 0.0)
+            .on_tap(Msg::Power(None))
+            .key(POWER_SHADE)
+    }
+
+    /// The low-battery banner (tap: away).
+    fn banner(&self) -> Option<View<Msg>> {
+        let t = self.warning?;
+        let p = self.battery.as_ref()?.percent?;
+        let (title, tint) = if t <= battery::Battery::CRITICAL {
+            ("Battery nearly empty", [0.55, 0.12, 0.14, 1.0])
+        } else {
+            ("Battery low", [0.36, 0.16, 0.18, 1.0])
+        };
+        let card = column(vec![
+            text(title, &self.semibold, 16.0),
+            text(format!("{p}% left. Plug in soon."), &self.regular, 14.0).color([1.0, 1.0, 1.0, 0.8]),
+        ])
+        .spacing(3.0)
+        .padding_each(18.0, 14.0, 18.0, 14.0)
+        .fill(tint, 20.0, 12.0)
+        .key(BANNER)
+        .on_tap(Msg::Dismiss);
+        Some(column(vec![card, spacer().grow(1.0)]).padding_each(12.0, 44.0, 12.0, 0.0).key(BANNER + 1))
+    }
+}
+
+/// A file picker: why the app asks, and the user's files (name, size in bytes).
+#[derive(Clone, Debug, Default)]
+pub struct Picker {
+    pub why: String,
+    pub files: Vec<(String, u64)>,
+}
+
+/// The power menu's choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerChoice {
+    Off,
+    Restart,
+}
+
+/// The power menu's keys: the sheet, its rows, Cancel, and the shade around it.
+/// The network list's keys.
+pub const WIFI_SHEET: u64 = 3400;
+pub const WIFI_DONE: u64 = 3401;
+pub const WIFI_SHADE: u64 = 3402;
+pub const WIFI_NOTE: u64 = 3403;
+pub const WIFI_ROW: u64 = 3410;
+/// The password sheet's keys.
+pub const JOIN_SHEET: u64 = 3500;
+pub const JOIN_CANCEL: u64 = 3501;
+pub const JOIN_SHOW: u64 = 3502;
+pub const JOIN_FIELD: u64 = 3503;
+pub const JOIN_NOTE: u64 = 3504;
+pub const JOIN_KEYS: u64 = 3505;
+pub const JOIN_SHADE: u64 = 3506;
+/// Rows the list shows (the strongest networks).
+const WIFI_ROWS: usize = 8;
+pub const POWER_SHEET: u64 = 3200;
+pub const POWER_OFF: u64 = 3201;
+pub const POWER_RESTART: u64 = 3202;
+pub const POWER_CANCEL: u64 = 3203;
+pub const POWER_SHADE: u64 = 3204;
+
+/// The picker's keys: the sheet, its Cancel row, and file row `i` at `PICK_ROW + i`.
+pub const PICK_SHEET: u64 = 3000;
+pub const PICK_CANCEL: u64 = 3001;
+pub const PICK_ROW: u64 = 3100;
+
+fn size_text(n: u64) -> String {
+    match n {
+        0..1000 => format!("{n} bytes"),
+        1000..1_000_000 => format!("{:.1} KB", n as f64 / 1e3),
+        _ => format!("{:.1} MB", n as f64 / 1e6),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Open(usize),
+    Close,
+    Drag(usize, Drag),
+    /// A tap on a node of the app's UI that carries this tag.
+    Remote(u32),
+    /// The picker's answer: a file's index, or none.
+    Pick(Option<usize>),
+    /// The low-battery banner tapped away.
+    Dismiss,
+    /// The power menu's answer: a choice, or none (cancelled).
+    Power(Option<PowerChoice>),
+    /// The network list: opened, closed, a network tapped.
+    WifiOpen,
+    WifiClose,
+    WifiTap(usize),
+    /// The password sheet: a key, show/hide, cancel.
+    Key(crate::keyboard::Key),
+    JoinShow,
+    JoinCancel,
+    /// A tap that does nothing (beside a sheet that only closes by its own button).
+    Ignore,
+    /// The lock screen: a drag (up opens the pad), a tap, Back from the pad.
+    LockDrag(Drag),
+    LockTap,
+    LockBack,
+    /// A PIN pad key (lock screen or Settings).
+    Pin(crate::system::PinKey),
+    /// Settings: opened, back (or closed), a row of the main page tapped, a computer allowed, all forgotten.
+    SettingsOpen,
+    SettingsBack,
+    SettingsRow(usize),
+    Allow(usize),
+    Forget,
+}
+
+/// The network list (W1 1d).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WifiSheet {
+    /// None while the scan runs; Err: why there is no list.
+    pub nets: Option<Result<Vec<wifiproto::Net>, String>>,
+    /// A line under the title: what a tap did or cannot do.
+    pub note: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum WifiAsk {
+    Scan,
+    /// A saved network, joined now.
+    Connect(Vec<u8>),
+    /// An open network.
+    JoinOpen(Vec<u8>),
+    /// A new network with its password (typed on the keyboard, D81).
+    Join(Vec<u8>, String),
+}
+
+/// Never shows a password (in a log or a test's failure).
+impl std::fmt::Debug for WifiAsk {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            WifiAsk::Scan => write!(f, "Scan"),
+            WifiAsk::Connect(n) => write!(f, "Connect({})", String::from_utf8_lossy(n)),
+            WifiAsk::JoinOpen(n) => write!(f, "JoinOpen({})", String::from_utf8_lossy(n)),
+            WifiAsk::Join(n, _) => write!(f, "Join({}, …)", String::from_utf8_lossy(n)),
+        }
+    }
+}
+
+/// The password sheet for a new network (D81): what is typed stays here until Join hands it to wifid.
+#[derive(Clone, Default, PartialEq)]
+pub struct JoinSheet {
+    pub name: Vec<u8>,
+    pub text: String,
+    /// The password shown as typed, not as dots.
+    pub show: bool,
+    pub keyboard: crate::keyboard::Keyboard,
+    /// Sent to wifid, waiting for its answer.
+    pub busy: bool,
+    /// Why the last try failed.
+    pub note: Option<String>,
+}
+
+impl JoinSheet {
+    /// A WPA passphrase: 8 to 63 printable ASCII characters (the keyboard has no others).
+    pub fn ready(&self) -> bool {
+        (8..=63).contains(&self.text.len()) && !self.busy
+    }
+}
+
+impl Home {
+    /// wifid's answer to a join with a password: joined (the sheet closes; the list says so) or why not (the
+    /// sheet stays with what was typed, to fix it).
+    pub fn joined(&mut self, r: Result<String, String>) {
+        match (&mut self.join, r) {
+            (_, Ok(address)) => {
+                self.join = None;
+                if let Some(s) = &mut self.wifi_sheet {
+                    s.note = Some(format!("Connected: {}", address.trim()));
+                }
+            }
+            (Some(j), Err(e)) => {
+                j.busy = false;
+                j.note = Some(format!("Not joined: {e}"));
+            }
+            (None, Err(_)) => {}
+        }
+    }
+}
+
+impl App for Home {
+    type Msg = Msg;
+
+    fn update(&mut self, m: Msg) {
+        if self.system_update(&m) {
+            return;
+        }
+        match m {
+            Msg::Open(i) if self.tiles.get(i).is_some_and(|t| t.kind == Kind::Settings) => {
+                self.update(Msg::SettingsOpen);
+            }
+            Msg::Open(i) => {
+                self.taps += 1;
+                self.open = Some(i);
+            }
+            Msg::Close => {
+                self.taps += 1;
+                self.open = None;
+            }
+            Msg::Pick(choice) => {
+                self.taps += 1;
+                self.picker = None;
+                self.picked = Some(choice);
+            }
+            Msg::WifiOpen => {
+                self.taps += 1;
+                self.wifi_sheet = Some(WifiSheet::default());
+                self.wifi_ask = Some(WifiAsk::Scan);
+            }
+            Msg::WifiClose => {
+                self.taps += 1;
+                self.wifi_sheet = None;
+            }
+            Msg::WifiTap(i) => {
+                self.taps += 1;
+                let Some(sheet) = &mut self.wifi_sheet else { return };
+                let Some(Ok(nets)) = &sheet.nets else { return };
+                let Some(n) = nets.get(i) else { return };
+                let name = String::from_utf8_lossy(&n.name).into_owned();
+                if n.saved {
+                    sheet.note = Some(format!("Joining {name}…"));
+                    self.wifi_ask = Some(WifiAsk::Connect(n.name.clone()));
+                } else if !n.secure {
+                    sheet.note = Some(format!("Joining {name}…"));
+                    self.wifi_ask = Some(WifiAsk::JoinOpen(n.name.clone()));
+                } else {
+                    self.join = Some(JoinSheet { name: n.name.clone(), ..Default::default() });
+                }
+            }
+            Msg::Key(k) => {
+                let Some(j) = &mut self.join else { return };
+                if j.busy {
+                    return;
+                }
+                if j.keyboard.press(k, &mut j.text, 63) && j.ready() {
+                    j.busy = true;
+                    j.note = None;
+                    self.wifi_ask = Some(WifiAsk::Join(j.name.clone(), j.text.clone()));
+                }
+            }
+            Msg::JoinShow => {
+                if let Some(j) = &mut self.join {
+                    j.show = !j.show;
+                }
+            }
+            Msg::Ignore => {}
+            Msg::JoinCancel => {
+                self.taps += 1;
+                self.join = None;
+            }
+            Msg::Power(choice) => {
+                self.taps += 1;
+                self.power_menu = false;
+                self.power_choice = choice;
+            }
+            Msg::Dismiss => {
+                self.taps += 1;
+                self.warning = None;
+            }
+            Msg::Remote(tag) => {
+                self.taps += 1;
+                self.outbox.push(tag);
+            }
+            // The system screens' own (handled above).
+            Msg::LockDrag(_)
+            | Msg::LockTap
+            | Msg::LockBack
+            | Msg::Pin(_)
+            | Msg::SettingsOpen
+            | Msg::SettingsBack
+            | Msg::SettingsRow(_)
+            | Msg::Allow(_)
+            | Msg::Forget => {}
+            Msg::Drag(i, d) => {
+                if d.phase == Phase::End {
+                    self.drags += 1;
+                    self.drag = None;
+                } else {
+                    self.drag = Some((i, d.dx, d.dy));
+                }
+            }
+        }
+    }
+
+    fn view(&self) -> View<Msg> {
+        // The date, large, floating on the sky (the time is in the status bar).
+        let (day, rest) = self.date.split_once(", ").unwrap_or((&self.date, ""));
+        let header = column(vec![
+            text(day.to_string(), &self.semibold, 15.0).color([1.0, 1.0, 1.0, 0.72]),
+            text(rest.to_string(), &self.semibold, 32.0),
+        ])
+        .spacing(2.0)
+        .padding_each(10.0, 0.0, 10.0, 0.0)
+        .key(1);
+        let icon = |i: usize, labelled: bool| -> View<Msg> {
+            let Some(t) = self.tiles.get(i) else { return spacer().grow(1.0) };
+            // Picked up, an icon brightens (and fades back to its colour when it lands).
+            let held = self.drag.is_some_and(|(j, _, _)| j == i);
+            let c = if held { t.colour.map(|x| x + (1.0 - x) * 0.18) } else { t.colour };
+            let inside = match self.app_icon(t) {
+                // The app's own icon, drawn at the screen's pixels; the card under it gives the shadow.
+                Some(p) => row(vec![]).size(p.width as f32 / self.unit, p.height as f32 / self.unit).pixels(p),
+                None => {
+                    let initial: String = t.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                    text(initial, &self.semibold, 27.0)
+                }
+            };
+            let face = column(vec![inside]).cross(Cross::Center).main(Main::Center).size(ICON, ICON).fill(
+                [c[0], c[1], c[2], 1.0],
+                ICON_CORNER,
+                5.0,
+            );
+            let mut items = vec![face];
+            if labelled {
+                items.push(
+                    text(t.name.clone(), &self.regular, 12.0)
+                        .color([1.0, 1.0, 1.0, 0.92])
+                        .align(ui::Align::Center)
+                        .width(Size::Grow(1.0)),
+                );
+            }
+            // The whole cell takes the tap (wider than the icon, ≥ 48 px).
+            let mut v = column(items)
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .spacing(7.0)
+                .grow(1.0)
+                .key(100 + i as u64)
+                .on_tap(Msg::Open(i))
+                .on_drag(move |d| Msg::Drag(i, d));
+            if let Some((j, dx, dy)) = self.drag
+                && j == i
+            {
+                v = v.offset(dx, dy).scale(1.08).spring(Spring::NONE);
+            }
+            if self.open == Some(i) {
+                // Its window has taken over: the icon steps back.
+                v = v.scale(0.9).opacity(0.4);
+            }
+            v
+        };
+        // The dock takes the first four once there are more apps than it holds; until then all have their names
+        // in the grid, and there is no empty dock.
+        let docked = if self.tiles.len() > DOCK { DOCK } else { 0 };
+        let rest = self.tiles.len() - docked;
+        let rows = rest.div_ceil(4);
+        let grid = column(
+            (0..rows).map(|r| row((0..4).map(|c| icon(docked + r * 4 + c, true)).collect()).spacing(4.0)).collect(),
+        )
+        .spacing(22.0)
+        .key(2);
+        // The dock: frosted glass, the sky showing through it, its icons without names.
+        let dock = row((0..DOCK).map(|i| if i < docked { icon(i, false) } else { spacer().grow(1.0) }).collect())
+            .cross(Cross::Center)
+            .spacing(4.0)
+            .padding_each(10.0, 0.0, 10.0, 0.0)
+            .height(Size::Fixed(88.0))
+            .fill([1.0, 1.0, 1.0, 0.16], 32.0, 0.0)
+            .key(3);
+        let mut parts = vec![header, grid, spacer().grow(1.0)];
+        if docked > 0 {
+            parts.push(dock);
+        }
+        let home = column(parts).padding_each(14.0, 58.0, 14.0, 14.0).spacing(30.0).key(10);
+        let mut layers = vec![home];
+        if let Some(t) = self.open.and_then(|i| self.tiles.get(i).map(|t| (i, t))) {
+            let (i, name, c) = (t.0, t.1.name.clone(), t.1.colour);
+            let (regular, semibold) = (self.regular.clone(), self.semibold.clone());
+            let message = move |m: usize| {
+                let from = SENDERS[m * 5 % SENDERS.len()];
+                let about = SUBJECTS[m * 7 % SUBJECTS.len()];
+                column(vec![
+                    text(format!("{from}  ·  #{}", m + 1), &semibold, 15.0),
+                    text(about, &regular, 13.0).color([1.0, 1.0, 1.0, 0.7]),
+                ])
+                .padding_each(16.0, 12.0, 16.0, 12.0)
+                .spacing(4.0)
+                .fill([1.0, 1.0, 1.0, 0.08], 16.0, 0.0)
+            };
+            let body = if t.1.is_app() {
+                // An app's window: its own UI (empty until its first commit).
+                let ui = self.remote.as_ref().map(|s| s.view(&self.regular, &self.semibold, &Msg::Remote));
+                ui.unwrap_or_else(|| column(vec![])).grow(1.0).key(LIST + 1)
+            } else {
+                list(MESSAGES, 72.0, message).spacing(8.0).padding_each(0.0, 8.0, 0.0, 0.0).grow(1.0).key(LIST)
+            };
+            let window = column(vec![
+                text(name, &self.semibold, 34.0),
+                text("Tap to go back, drag to scroll", &self.regular, 15.0).color([1.0, 1.0, 1.0, 0.75]),
+                body,
+            ])
+            .spacing(8.0)
+            .main(Main::Start)
+            .cross(Cross::Stretch)
+            .fill([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], 28.0, 16.0)
+            .key(1000 + i as u64)
+            .on_tap(Msg::Close);
+            layers.push(window.padding_each(24.0, 72.0, 24.0, 24.0));
+        }
+        if let Some(p) = &self.picker {
+            // The system's sheet over the app (D64): only what the user taps here is handed over.
+            let row = |i: usize, (name, size): &(String, u64)| {
+                column(vec![
+                    text(name.clone(), &self.semibold, 16.0),
+                    text(size_text(*size), &self.regular, 13.0).color([1.0, 1.0, 1.0, 0.65]),
+                ])
+                .padding_each(16.0, 10.0, 16.0, 10.0)
+                .spacing(2.0)
+                .height(Size::Fixed(60.0))
+                .fill([1.0, 1.0, 1.0, 0.10], 14.0, 0.0)
+                .key(PICK_ROW + i as u64)
+                .on_tap(Msg::Pick(Some(i)))
+            };
+            let mut items = vec![
+                text("Choose a file", &self.semibold, 24.0),
+                text(p.why.clone(), &self.regular, 15.0).color([1.0, 1.0, 1.0, 0.75]),
+            ];
+            if p.files.is_empty() {
+                items.push(text("No files yet", &self.regular, 15.0).color([1.0, 1.0, 1.0, 0.6]));
+            }
+            items.extend(p.files.iter().take(8).enumerate().map(|(i, f)| row(i, f)));
+            items.push(
+                column(vec![text("Cancel", &self.semibold, 16.0)])
+                    .cross(Cross::Center)
+                    .main(Main::Center)
+                    .height(Size::Fixed(56.0))
+                    .fill([1.0, 1.0, 1.0, 0.16], 14.0, 0.0)
+                    .key(PICK_CANCEL)
+                    .on_tap(Msg::Pick(None)),
+            );
+            let sheet = column(items)
+                .spacing(10.0)
+                .cross(Cross::Stretch)
+                .padding_each(20.0, 22.0, 20.0, 20.0)
+                .fill([0.13, 0.13, 0.19, 0.97], 26.0, 18.0)
+                .key(PICK_SHEET);
+            // A tap beside the sheet's rows cancels (it never reaches the app's window below).
+            let shade = column(vec![spacer().grow(1.0), sheet])
+                .padding_each(12.0, 0.0, 12.0, 24.0)
+                .on_tap(Msg::Pick(None))
+                .key(PICK_SHEET + 1);
+            layers.push(shade);
+        }
+        if let Some(s) = &self.settings {
+            layers.push(self.settings_screen(s));
+        }
+        // The lock screen takes the place of all but the status bar and the power menu (D84): what is under it is
+        // not in the tree at all (not seen through it, not tapped).
+        if let Some(l) = &self.lock {
+            layers = vec![self.lock_screen(l)];
+        }
+        layers.push(self.status_bar().key(STATUS));
+        if self.lock.is_none() {
+            layers.extend(self.banner());
+        }
+        // The password sheet takes the list's place (the list comes back under it when it closes).
+        match (&self.join, &self.wifi_sheet) {
+            _ if self.lock.is_some() => {}
+            (Some(j), _) => layers.push(self.join_sheet(j)),
+            (None, Some(w)) => layers.push(self.wifi_list(w)),
+            (None, None) => {}
+        }
+        if self.power_menu {
+            layers.push(self.power_sheet());
+        }
+        stack(layers).key(0)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn home() -> Home {
+        let f = || {
+            FontRef::new(
+                text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap(),
+            )
+        };
+        Home {
+            regular: f(),
+            semibold: f(),
+            clock: String::new(),
+            date: String::new(),
+            open: None,
+            drag: None,
+            taps: 0,
+            drags: 0,
+            tiles: vec![],
+            remote: None,
+            outbox: vec![],
+            picker: None,
+            picked: None,
+            power_menu: false,
+            power_choice: None,
+            battery: None,
+            wifi: None,
+            wifi_sheet: None,
+            join: None,
+            wifi_ask: None,
+            unit: 1.0,
+            wifi_icons: Default::default(),
+            app_icons: Default::default(),
+            warning: None,
+            warned: None,
+            lock: None,
+            settings: None,
+            pin_ask: None,
+            pin_state: None,
+        }
+    }
+
+    fn at(p: u8, plugged: bool) -> Option<battery::Battery> {
+        let s = if plugged { "Charging" } else { "Discharging" };
+        Some(battery::parse(&format!("POWER_SUPPLY_STATUS={s}\nPOWER_SUPPLY_CAPACITY={p}\n"), plugged))
+    }
+
+    #[test]
+    fn network_list_taps() {
+        let mut h = home();
+        h.update(Msg::WifiOpen);
+        assert_eq!(h.wifi_ask.take(), Some(WifiAsk::Scan));
+        let net =
+            |secure, saved, name: &[u8]| wifiproto::Net { dbm: -60, mhz: 2412, secure, saved, name: name.to_vec() };
+        h.wifi_sheet.as_mut().unwrap().nets =
+            Some(Ok(vec![net(true, true, b"a"), net(true, false, b"b"), net(false, false, b"c")]));
+        h.update(Msg::WifiTap(0));
+        assert_eq!(h.wifi_ask.take(), Some(WifiAsk::Connect(b"a".to_vec())));
+        h.update(Msg::WifiTap(1));
+        assert_eq!(h.wifi_ask.take(), None, "a new secured network: the password sheet");
+        assert_eq!(h.join.as_ref().unwrap().name, b"b");
+        use crate::keyboard::Key;
+        for c in "short".chars() {
+            h.update(Msg::Key(Key::Char(c)));
+        }
+        h.update(Msg::Key(Key::Enter));
+        assert_eq!(h.wifi_ask.take(), None, "under 8 characters: Join does nothing");
+        for c in "pass".chars() {
+            h.update(Msg::Key(Key::Char(c)));
+        }
+        h.update(Msg::Key(Key::Enter));
+        assert_eq!(h.wifi_ask.take(), Some(WifiAsk::Join(b"b".to_vec(), "shortpass".into())));
+        assert!(format!("{:?}", WifiAsk::Join(b"b".to_vec(), "shortpass".into())).find("shortpass").is_none());
+        h.update(Msg::Key(Key::Back));
+        assert_eq!(h.join.as_ref().unwrap().text, "shortpass", "keys wait while wifid answers");
+        h.joined(Err("wrong password".into()));
+        let j = h.join.as_ref().unwrap();
+        assert!(!j.busy && j.note.as_deref() == Some("Not joined: wrong password") && j.text == "shortpass");
+        h.update(Msg::Key(Key::Enter));
+        assert!(matches!(h.wifi_ask.take(), Some(WifiAsk::Join(..))));
+        h.joined(Ok("192.168.1.20/24\n".into()));
+        assert!(h.join.is_none());
+        h.update(Msg::WifiTap(1));
+        h.update(Msg::JoinCancel);
+        assert!(h.join.is_none());
+        h.update(Msg::WifiTap(2));
+        assert_eq!(h.wifi_ask.take(), Some(WifiAsk::JoinOpen(b"c".to_vec())));
+        h.update(Msg::WifiTap(9));
+        assert_eq!(h.wifi_ask.take(), None);
+        h.update(Msg::WifiClose);
+        assert!(h.wifi_sheet.is_none());
+    }
+
+    #[test]
+    fn the_lock_takes_the_pin_through_init() {
+        use crate::system::{PinFor, PinKey};
+        use pinproto::{Reply, Request};
+        let mut h = home();
+        h.pin_state = Some(pinproto::State { pin: true, ..Default::default() });
+        h.lock_now();
+        assert!(matches!(h.pin_ask.take(), Some((PinFor::State, Request::Lock))));
+        h.update(Msg::Pin(PinKey::Digit(1)));
+        assert!(h.lock.as_ref().unwrap().pad.is_none(), "no pad before the swipe");
+        h.update(Msg::LockTap);
+        for d in [1, 2, 3, 4] {
+            h.update(Msg::Pin(PinKey::Digit(d)));
+        }
+        h.update(Msg::Pin(PinKey::Ok));
+        assert!(matches!(&h.pin_ask, Some((PinFor::Unlock, Request::Check(p))) if p == b"1234"));
+        h.pin_ask = None;
+        h.update(Msg::Pin(PinKey::Digit(5)));
+        assert!(h.lock.as_ref().unwrap().pad.as_ref().unwrap().digits.is_empty(), "keys wait for init");
+        h.pin_answer(PinFor::Unlock, Reply::Wrong { wrong: 1, erase_at: 20, wait: 0 });
+        assert_eq!(h.lock.as_ref().unwrap().pad.as_ref().unwrap().note.as_deref(), Some("Wrong PIN"));
+        // The screen goes off with the pad open: the next wake starts at the clock, and a late answer opens nothing.
+        h.update(Msg::Pin(PinKey::Digit(1)));
+        h.update(Msg::Pin(PinKey::Ok));
+        h.lock_now();
+        assert!(h.lock.as_ref().unwrap().pad.is_none(), "back to the swipe");
+        h.pin_answer(PinFor::Unlock, Reply::Ok(vec![]));
+        assert!(h.lock.is_some(), "an answer for the closed pad opens nothing");
+        h.update(Msg::LockTap);
+        for d in [1, 2, 3, 4] {
+            h.update(Msg::Pin(PinKey::Digit(d)));
+        }
+        h.update(Msg::Pin(PinKey::Ok));
+        h.pin_answer(PinFor::Unlock, Reply::Ok(vec![]));
+        assert!(h.lock.is_none());
+        // With no PIN on the phone, the swipe alone unlocks.
+        h.pin_state = Some(pinproto::State::default());
+        h.lock_now();
+        h.update(Msg::LockTap);
+        assert!(h.lock.is_none());
+    }
+
+    #[test]
+    fn settings_change_the_pin_in_three_steps() {
+        use crate::system::{PinFor, PinKey};
+        use pinproto::{Reply, Request};
+        let mut h = home();
+        h.tiles = tiles(&[], &[], &[], false);
+        assert_eq!(h.tiles.last().map(|t| &t.kind), Some(&Kind::Settings));
+        h.update(Msg::Open(h.tiles.len() - 1));
+        assert!(h.settings.is_some() && h.open.is_none(), "Settings is the shell's own screen");
+        h.pin_ask = None;
+        h.pin_state = Some(pinproto::State { pin: true, ..Default::default() });
+        h.update(Msg::SettingsRow(1));
+        let typed = |h: &mut Home, s: &str| {
+            for c in s.bytes() {
+                h.update(Msg::Pin(PinKey::Digit(c - b'0')));
+            }
+            h.update(Msg::Pin(PinKey::Ok));
+        };
+        typed(&mut h, "1234");
+        typed(&mut h, "12");
+        assert!(h.pin_ask.is_none(), "too short a new PIN is refused here");
+        typed(&mut h, "246810");
+        typed(&mut h, "246811");
+        assert!(h.pin_ask.is_none(), "two different new PINs start the new one over");
+        typed(&mut h, "246810");
+        typed(&mut h, "246810");
+        assert!(matches!(
+            &h.pin_ask,
+            Some((PinFor::Change, Request::Change(a, b))) if a == b"1234" && b == b"246810"
+        ));
+        h.pin_answer(PinFor::Change, Reply::Ok(vec![]));
+        let s = h.settings.as_ref().unwrap();
+        assert!(matches!(s.page, crate::system::Page::Main) && s.note.as_deref() == Some("PIN changed"));
+        h.update(Msg::SettingsBack);
+        assert!(h.settings.is_none());
+    }
+
+    #[test]
+    fn low_battery_warns_once_per_threshold_until_on_power() {
+        let mut h = home();
+        h.set_battery(at(40, false));
+        assert_eq!(h.warning, None);
+        h.set_battery(at(15, false));
+        assert_eq!(h.warning, Some(15));
+        h.update(Msg::Dismiss);
+        h.set_battery(at(14, false));
+        assert_eq!(h.warning, None, "warned about 15 already");
+        h.set_battery(at(5, false));
+        assert_eq!(h.warning, Some(5), "nearly empty: again");
+        h.set_battery(at(5, true));
+        assert_eq!((h.warning, h.warned), (None, None), "on power: gone, and the next drop warns again");
+        h.set_battery(at(3, false));
+        assert_eq!(h.warning, Some(5));
+        h.set_battery(None);
+        assert_eq!(h.warning, Some(5), "no reading changes nothing");
+    }
+
+    #[test]
+    fn only_installed_apps_unless_the_demo() {
+        let t = tiles(&[], &[], &[], false);
+        assert!(t.len() == 1 && t[0].kind == Kind::Settings, "no placeholder apps on a phone (D85): only Settings");
+        let t = tiles(&[], &[], &[], true);
+        assert_eq!(t.len(), APPS.len());
+        assert!(t.iter().all(|t| t.kind == Kind::Demo || (t.name == "Settings" && t.kind == Kind::Settings)));
+        let installed: Vec<Own> =
+            (0..30).map(|i| Own { id: format!("org.x.a{i}"), name: format!("A{i}"), icon: None }).collect();
+        let t = tiles(&installed[..2], &[("Mail".into(), "/bin/hello".into())], &[], false);
+        assert_eq!(t.len(), 4);
+        assert_eq!(t[3].kind, Kind::Settings);
+        assert_eq!(t[0].kind, Kind::Installed("org.x.a0".into()));
+        assert_eq!(t[1].name, "A1");
+        assert_eq!(t[2].kind, Kind::Program("/bin/hello".into()));
+        // With the demo, an `--app` program takes the built-in tile of its name, once.
+        let t = tiles(&installed[..2], &[("Mail".into(), "/bin/hello".into())], &[], true);
+        assert_eq!(t.iter().filter(|t| t.name == "Mail").count(), 1);
+        assert!(t.iter().any(|t| t.name == "Mail" && t.kind == Kind::Program("/bin/hello".into())));
+        // A full home keeps the `--app` tile and Settings; installed apps past the room are left out (paging comes later).
+        let t = tiles(&installed, &[("Mail".into(), "/bin/hello".into())], &[], true);
+        assert_eq!(t.len(), GRID);
+        assert!(t.iter().any(|t| t.name == "Mail"));
+        assert_eq!(t.iter().filter(|t| matches!(t.kind, Kind::Installed(_))).count(), GRID - 2);
+        // Settings has the system's own icon.
+        assert!(t.iter().any(|t| t.kind == Kind::Settings && t.icon.is_some()));
+        // An app keeps its colour.
+        assert_eq!(icon_colour("org.lumen.hello"), icon_colour("org.lumen.hello"));
+    }
+}
