@@ -1,0 +1,15 @@
+[package]
+name = "lumlink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The PC's side of a connection to a Lumen phone's bridge: shared by lum and lumen-install."
+
+[dependencies]
+lsys = { path = "../lsys" }
+lumproto = { path = "../lumproto" }
+usbhost = { path = "../usbhost" }
+
+[lints]
+workspace = true

@@ -1251,6 +1251,7 @@ version = "0.1.0"
 dependencies = [
  "input",
  "lsys",
+ "lumlink",
  "lumproto",
  "serde_json",
  "usbhost",
@@ -1330,6 +1331,15 @@ version = "0.1.0"
 dependencies = [
  "pngw",
  "text",
+]
+
+[[package]]
+name = "lumlink"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+ "lumproto",
+ "usbhost",
 ]
 
 [[package]]

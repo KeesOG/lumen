@@ -9,6 +9,7 @@ description = "Lumen developer tool (D22): talk to a Lumen phone over USB or TCP
 [dependencies]
 lsys = { path = "../lsys" }
 lumproto = { path = "../lumproto" }
+lumlink = { path = "../lumlink" }
 usbhost = { path = "../usbhost" }
 input = { path = "../input" }
 serde_json = "1"
