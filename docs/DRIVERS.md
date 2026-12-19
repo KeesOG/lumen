@@ -162,7 +162,7 @@ checked against sources.
 | `fuelgauged_nvram` | 35 s a start | keeps what the gauge learned across restarts | perhaps: the kernel's gauge interface is in the open kernel tree |
 | ~~`thermal_manager`~~ | **no longer run** (2026-12-19) | loads the maker's temperature limits into the kernel | **done**: `power::thermal_table`, see below |
 | ~~`wmt_loader`~~ | **no longer run** (2026-12-20) | starts the Wi-Fi/Bluetooth chip's driver | **done**: `init/connsys.rs`, see below |
-| `wmt_launcher` | always | feeds the chip its firmware and patches | perhaps: kernel side open |
+| ~~`wmt_launcher`~~ | **no longer run** (2026-12-20) | hands the chip its firmware at its first power-on | **done**: `init/connsys.rs` (`feed`), see below |
 | `wlan_assistant` | always | hands Wi-Fi calibration to the driver | perhaps |
 | keymaster HAL | always | the chip key that guards the PIN (D111) | no: talks to the trusted side |
 | allocator, composer HALs | always | the screen | no (closed), until a mainline display path |
@@ -213,19 +213,29 @@ frame. Not covered: a phone with a separate combo chip (the kernel then names no
 there the maker's program runs as before; no such phone has been tried. Bluetooth, GPS and FM themselves are
 not used by Lumen yet, so only their drivers' loading is seen, not their working.
 
-**`wmt_launcher` studied, not replaced yet (2026-12-20).** Read from the phone and from its 37 KB of code:
-- The kernel takes the open `/dev/stpwmt` of this program as its sign of life: when the program was stopped
-  the kernel logged "launcher may be killed, block abnormal stp tx" and set its last-close flag; init started
-  it again 8 ms later and Wi-Fi stayed connected. So something must hold that device open; not running
-  anything is not an option on this driver.
-- What it does at a start on the reference phone: tells the kernel the chip, sets the transport mode, powers
-  the chip on once from a thread, reads the firmware's versions into four properties, then waits for
-  commands from the kernel (`srh_patch`, `srh_rom_patch`, `dump_fwemi_log`). On this chip the kernel finds its
-  firmware files itself (its log names them), so no command was seen.
-- Requests used (magic 0xa0; names from the open kernel side, numbers read from the code): 5 set mode,
-  7 power control, 12 chip info, 14/15 patch number and info, 21, 22 query chip, 23 tell chip, 29, 30,
-  31 ROM patch info. The values passed to 5 and 7 are not read out yet.
-- It runs as its own user with no capability and an empty bounding set since this week, so it is the least
-  urgent of the list; a replacement would be a small Lumen service that holds the device and answers the
-  three commands, built only when each value is read out and proven on the phone.
-
+**`wmt_launcher` replaced by Lumen's own hand-over (D116), reference phone, 2026-12-20.** An earlier note here
+said the kernel needs this program's open device as a sign of life. That was wrong: the kernel's close does
+nothing; it was the maker's program itself that told the kernel "I may be killed" when it was stopped.
+- What the job is, from the open kernel side of this driver (`connectivity/common/common_main`: `wmt_dev.c`,
+  `wmt_ctrl.c`, `wmt_ic_soc.c`, read in a kernel tree of a sister processor, not this phone's own): on
+  `/dev/stpwmt` set the transport, power the chip on once, and during that first power-on answer two
+  questions of the kernel, "which ROM patches" and "which patches", each with file names and addresses. The
+  kernel keeps the answers and asks only while it has none. So nothing has to stay running.
+- Example and proof by others: an open launcher for this chip family (`wmt-pyloader`) does the same calls
+  with the same records; the maker's own values were traced on the phone (`systrace --calls`: transport 0x23,
+  power request 2).
+- Lumen's hand-over (`connsys::feed`, on a thread of init, about 1.3 s, most of it the chip's power-on):
+  the files are picked from their own heads (the firmware version the kernel reports for the chip, the part
+  or order each file names), not from a table of chips. Two files for one part (firmware of several chips in
+  one folder) is not guessed: the answer is "fail" and the maker's program runs. The power request is read
+  from the maker's command line in the vendor's script. Which service is the maker's feeder is read from the
+  vendor's policy (the daemon allowed to write that device node); it is held and not run when Lumen's
+  hand-over succeeded. Wi-Fi's service waits only until the hand-over is listening.
+- Proof: 4 starts of 4, kernel log equal to the maker's run (the same three ROM patches at the same offsets
+  0x80000, 0x140000 and 0, "patch dwn ok"), Wi-Fi connected, no late frame, no feeder process afterwards,
+  no kernel question left unanswered. The safety net was run once on purpose (Lumen's answer made to fail):
+  the maker's program started and the chip came up 4 s later.
+- Not covered: the maker's program also wrote the firmware's versions into four properties (read on this
+  phone only by itself and a factory-test tool) and could dump the chip's debug log on the kernel's request;
+  Lumen does neither. A chip reset after a firmware crash was not tried (by the kernel source it asks no new
+  question). Only this one phone ran it; phones with a separate combo chip keep the maker's programs.

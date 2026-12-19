@@ -358,6 +358,8 @@ fn main() {
                             Work::Charging(Some(v)) => services.adopt_vendor(v, true, &poller),
                             Work::Full => services.full(&poller),
                             Work::Chip(r, ms) => services.chip_done(r, ms, &poller),
+                            Work::Fed(r, ms) => services.fed(r, ms, &poller),
+                            Work::Feeding => services.feeding(&poller),
                             Work::Power(r) => begin(&mut stop, r, &mut services, &children, stop_timer.as_ref()),
                         }
                     }
@@ -473,6 +475,10 @@ enum Work {
     Power(power::ctl::Request),
     /// Lumen's own start of the connectivity chip's driver ended (D116): its result and how long it took, ms.
     Chip(Option<Result<u32, String>>, f64),
+    /// Lumen's own hand-over of that chip's firmware ended: the files handed over, and how long it took, ms.
+    Fed(Result<Vec<String>, String>, f64),
+    /// That hand-over answers the kernel's questions from now on.
+    Feeding,
 }
 
 /// Where any thread hands work to the loop.

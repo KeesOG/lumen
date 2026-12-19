@@ -488,6 +488,12 @@ pub struct Supervisor {
     /// Lumen's own start of that chip's driver was begun; it could not be done (the maker's program runs).
     chip_asked: bool,
     chip_failed: bool,
+    /// The maker's program that hands that chip its firmware, held while Lumen does the hand-over itself; that
+    /// the hand-over was begun.
+    feed_waits: Vec<String>,
+    feed_asked: bool,
+    /// The hand-over answers the kernel's questions from now on: the chip's clients need not wait longer.
+    feed_listening: bool,
     /// The vendor's SELinux policy, read (not run) for who may set which property (D82).
     rules: Option<vendorrc::sepolicy::Rules>,
 }
@@ -620,6 +626,9 @@ impl Supervisor {
             chip_waits: Vec::new(),
             chip_asked: false,
             chip_failed: false,
+            feed_waits: Vec::new(),
+            feed_asked: false,
+            feed_listening: false,
             rules: None,
         }
     }
@@ -638,7 +647,7 @@ impl Supervisor {
         });
         // Lumen's own start of the connectivity chip's driver is a step of the boot like the maker's one-shot
         // it stands in for: its clients wait for it.
-        let one_shot = one_shot || !self.chip_waits.is_empty();
+        let one_shot = one_shot || !self.chip_waits.is_empty() || (!self.feed_waits.is_empty() && !self.feed_listening);
         // A driver's helper that has not reported yet (D80: the driver is not ready for its clients).
         let helper = self.svcs.iter().find(|s| s.pid.is_some_and(|p| self.boot.helper_pending(&s.name, p)));
         if let Some(h) = helper.filter(|_| self.up && managers_ready && !one_shot && !self.helper_waited) {
@@ -732,6 +741,57 @@ impl Supervisor {
             let names = std::mem::take(&mut self.chip_waits);
             self.start_own(names, poller);
         }
+        self.feed_start();
+    }
+
+    /// Begins Lumen's own hand-over of the connectivity chip's firmware once its driver was started by Lumen
+    /// and the kernel's control device has its node. On a thread: the chip's power-on takes its time.
+    fn feed_start(&mut self) {
+        let started = self.chip_asked && self.chip_waits.is_empty() && !self.chip_failed;
+        if !started || self.feed_asked || self.feed_waits.is_empty() {
+            return;
+        }
+        if !std::path::Path::new(crate::connsys::CONTROL).exists() {
+            return;
+        }
+        let Some((scripts, _)) = &self.vendor else { return };
+        // The power request the maker's program would make, from its line in the vendor's script.
+        let argv = self.feed_waits.iter().find_map(|n| scripts.service(n)).map(|s| s.argv.clone()).unwrap_or_default();
+        let power = crate::connsys::power_request(&argv);
+        self.feed_asked = true;
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let listening = || crate::post(crate::Work::Feeding);
+            let r = crate::connsys::feed(&crate::vendor::firmware_folders(), power, listening);
+            crate::post(crate::Work::Fed(r, t.elapsed().as_secs_f64() * 1e3));
+        });
+    }
+
+    /// Lumen's hand-over answers the kernel from now on: the boot goes on.
+    pub fn feeding(&mut self, poller: &Poller) {
+        self.feed_listening = true;
+        self.settled(poller);
+    }
+
+    /// Lumen's hand-over of the chip's firmware ended: the kernel has it (the maker's program is not run), or
+    /// it could not be done and the maker's program runs after all.
+    pub fn fed(&mut self, r: Result<Vec<String>, String>, ms: f64, poller: &Poller) {
+        let held = std::mem::take(&mut self.feed_waits);
+        match r {
+            Ok(files) => log(&format!(
+                "connectivity chip: firmware handed over by Lumen ({ms:.1} ms): {}; not run: {}",
+                files.join(", "),
+                held.join(", ")
+            )),
+            Err(e) => {
+                log(&format!(
+                    "connectivity chip: firmware not handed over ({e}); the maker's program runs: {}",
+                    held.join(", ")
+                ));
+                held.iter().for_each(|n| self.start_vendor_own(n, poller));
+            }
+        }
+        self.settled(poller);
     }
 
     /// Starts vendor services the vendor's boot asked for, as init's own.
@@ -749,9 +809,16 @@ impl Supervisor {
         let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return names };
         let loads =
             |n: &String| scripts.service(n).is_some_and(|s| s.oneshot && rules.writes_node(s, crate::connsys::DETECT));
+        // The daemon the policy lets write the chip's control device hands the chip its firmware: Lumen does
+        // that too when it starts the driver ([`Supervisor::feed_start`]).
+        let feeds = |n: &String| {
+            scripts.service(n).is_some_and(|s| !s.oneshot && !loads(n) && rules.writes_node(s, crate::connsys::CONTROL))
+        };
         if self.chip_failed || !names.iter().any(loads) {
             return names;
         }
+        let (fed, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| feeds(n));
+        self.feed_waits.extend(fed);
         // The kernel has announced the detect device but its node is made when the loop reaches that event:
         // the maker's programs for it wait until then ([`Supervisor::devices_changed`]).
         if !std::path::Path::new(crate::connsys::DETECT).exists() {
@@ -778,7 +845,7 @@ impl Supervisor {
     /// The connectivity chip's driver was started by Lumen (`Some(Ok(chip))`), or could not be: then the
     /// maker's programs that were held run after all.
     pub fn chip_done(&mut self, r: Option<Result<u32, String>>, ms: f64, poller: &Poller) {
-        let held = std::mem::take(&mut self.chip_waits);
+        let mut held = std::mem::take(&mut self.chip_waits);
         let chip = match r {
             Some(Ok(chip)) => chip,
             other => {
@@ -786,7 +853,8 @@ impl Supervisor {
                     Some(Err(e)) => format!("its driver did not start ({e})"),
                     _ => "the kernel names no chip in the processor".into(),
                 };
-                log(&format!("connectivity chip: {why}; the maker's program runs: {}", held.join(", ")));
+                held.append(&mut self.feed_waits);
+                log(&format!("connectivity chip: {why}; the maker's programs run: {}", held.join(", ")));
                 self.chip_failed = true;
                 return held.iter().for_each(|n| self.start_vendor_own(n, poller));
             }
@@ -797,6 +865,7 @@ impl Supervisor {
         let sets = [(crate::connsys::CHIP_PROPERTY, value.as_str()), crate::connsys::READY_PROPERTY];
         let more = self.boot.own_reports(scripts, ids, &sets);
         self.start_own(more, poller);
+        self.feed_start();
         self.settled(poller);
     }
 

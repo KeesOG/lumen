@@ -273,19 +273,24 @@ pub fn firmware_dirs(rc: &str) -> Vec<String> {
     }
 }
 
+/// The folders firmware is served from on this phone, as its vendor's ueventd files name them.
+pub fn firmware_folders() -> Vec<String> {
+    let rc = ["/vendor/ueventd.rc", "/odm/ueventd.rc", "/ueventd.rc"]
+        .iter()
+        .filter_map(|f| fs::read_to_string(f).ok())
+        .collect::<String>();
+    firmware_dirs(&rc)
+}
+
 /// Answers one user-helper request: `devpath` = DEVPATH of the uevent, `name` = FIRMWARE. Runs on its own thread.
 pub fn serve_firmware(name: &str, devpath: &str) -> String {
     let (lock, cv) = &STORAGE;
     drop(cv.wait_while(lock.lock().unwrap_or_else(|p| p.into_inner()), |ready| !*ready));
     let sys = format!("/sys{devpath}");
-    let rc = ["/vendor/ueventd.rc", "/odm/ueventd.rc", "/ueventd.rc"]
-        .iter()
-        .filter_map(|f| fs::read_to_string(f).ok())
-        .collect::<String>();
     let found = if name.contains("..") || name.starts_with('/') {
         None
     } else {
-        firmware_dirs(&rc)
+        firmware_folders()
             .iter()
             .find_map(|d| fs::read(Path::new(d).join(name)).ok().map(|b| (format!("{d}{name}"), b)))
     };

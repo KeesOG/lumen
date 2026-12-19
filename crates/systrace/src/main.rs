@@ -1,4 +1,4 @@
-//! `systrace PROGRAM [ARGS..]`: run PROGRAM (stdin/stdout shared, so init still reads its `ready` line) under
+//! `systrace [--calls] PROGRAM [ARGS..]`: run PROGRAM (stdin/stdout shared, so init still reads its `ready` line) under
 //! ptrace, following every thread and child, and keep the sorted numbers of every syscall any of them made in
 //! `/tmp/systrace-<name>-<pid>` (rewritten when one is new: the kernel rate-limits /dev/kmsg, so a log would lose
 //! some). Ends with the program's status. Dev-only (D45 allow-list measurement); aarch64 only.
@@ -30,16 +30,51 @@ fn resume(pid: i32, sig: i32) {
 
 /// x8 (the syscall number on arm64) of a tracee in a syscall stop.
 fn syscall_number(pid: i32) -> Option<u64> {
-    // user_pt_regs: x0–x30, sp, pc, pstate.
+    registers(pid).map(|r| r[8])
+}
+
+/// x0–x30, sp, pc, pstate of a stopped tracee.
+fn registers(pid: i32) -> Option<[u64; 34]> {
     let mut regs = [0u64; 34];
     let mut iov = [regs.as_mut_ptr() as usize, size_of_val(&regs)];
     // SAFETY: iov describes the live `regs` buffer, as PTRACE_GETREGSET with NT_PRSTATUS expects.
     let r = unsafe { ptrace(GETREGSET, pid, NT_PRSTATUS as *mut u8, iov.as_mut_ptr().cast()) };
-    (r == 0).then_some(regs[8])
+    (r == 0).then_some(regs)
+}
+
+/// Up to `len` bytes of a stopped tracee's memory at `addr`, shown as text where they are text.
+fn peek(pid: i32, addr: u64, len: usize) -> String {
+    use std::os::unix::fs::FileExt;
+    let mut buf = vec![0u8; len.min(96)];
+    let n = std::fs::File::open(format!("/proc/{pid}/mem")).and_then(|f| f.read_at(&mut buf, addr)).unwrap_or(0);
+    buf.truncate(n);
+    let text: Vec<u8> = buf.iter().copied().take_while(|b| *b != 0).collect();
+    if !text.is_empty() && text.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+        format!("{:?}", String::from_utf8_lossy(&text))
+    } else {
+        buf.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// With `--calls` first: one line for each open, read, write and ioctl (its request, its value and what
+/// the value points at), in `<file>.calls`. For reading what a maker's program asks of a driver (D116).
+fn call_line(pid: i32, entry: &[u64; 34], exit: &[u64; 34]) -> Option<String> {
+    let (a, ret) = (entry, exit[0] as i64);
+    Some(match entry[8] {
+        29 => format!("{pid} ioctl(fd {}, {:#x}, {:#x} -> {}) = {ret}", a[0], a[1], a[2], peek(pid, a[2], 48)),
+        56 => format!("{pid} open({}, {:#x}) = {ret}", peek(pid, a[1], 96), a[2]),
+        63 => format!("{pid} read(fd {}, {}) = {ret}: {}", a[0], a[2], peek(pid, a[1], ret.max(0) as usize)),
+        64 => format!("{pid} write(fd {}, {}) = {ret}: {}", a[0], a[2], peek(pid, a[1], a[2] as usize)),
+        _ => return None,
+    })
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let calls = args.first().is_some_and(|a| a == "--calls");
+    if calls {
+        args.remove(0);
+    }
     let Some(prog) = args.first() else { return eprintln!("usage: systrace PROGRAM [ARGS..]") };
     let name = prog.rsplit('/').next().unwrap_or(prog).to_string();
     let mut cmd = Command::new(prog);
@@ -59,6 +94,7 @@ fn main() {
     let file = format!("/tmp/systrace-{name}-{child}");
     let mut known = HashSet::from([child]);
     let mut first = true;
+    let mut entered: std::collections::HashMap<i32, [u64; 34]> = std::collections::HashMap::new();
     loop {
         let mut st = 0;
         // SAFETY: valid pointer to a local status word.
@@ -92,6 +128,22 @@ fn main() {
             {
                 let list: Vec<String> = seen.iter().map(u64::to_string).collect();
                 let _ = std::fs::write(&file, list.join(" ") + "\n");
+            }
+            // Syscall stops come in pairs: on the way in (the values asked) and out (the answer).
+            if calls && let Some(now) = registers(pid) {
+                match entered.remove(&pid) {
+                    Some(entry) => {
+                        if let Some(line) = call_line(pid, &entry, &now) {
+                            use std::io::Write;
+                            let log =
+                                std::fs::OpenOptions::new().create(true).append(true).open(format!("{file}.calls"));
+                            let _ = log.and_then(|mut f| writeln!(f, "{line}"));
+                        }
+                    }
+                    None => {
+                        entered.insert(pid, now);
+                    }
+                }
             }
             resume(pid, 0);
         } else if sig == SIGTRAP && st >> 16 != 0 {
