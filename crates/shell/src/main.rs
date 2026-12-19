@@ -978,7 +978,7 @@ fn run(a: Args) -> Result<(), String> {
                     h.lock_now();
                     h.pin_ask = None; // init already has it locked
                 }
-                h.pin_state = Some(state);
+                h.take_state(state);
             });
         }
     }
@@ -1327,14 +1327,17 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
     use shell::system::{PinKey, Settings};
     use ui::App;
     let mut state = pinproto::State { pin: true, ..Default::default() };
+    state.first_start = what.starts_with("first-");
     if what == "developer" {
         state.developer = true;
         state.asking = vec!["3f9a".repeat(16)];
         state.allowed = vec!["0b".repeat(32)];
     }
     ui.with(|h| {
-        h.pin_state = Some(state);
+        h.take_state(state);
         match what {
+            "first-wifi" => {}
+            "first-ready" => h.update(Msg::FirstNext),
             "lock" => h.lock_now(),
             "lock-pad" => {
                 h.lock_now();
@@ -1355,7 +1358,9 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
         h.pin_ask = None;
     });
     match what {
-        "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" => Ok(()),
+        "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" | "first-wifi" | "first-ready" => {
+            Ok(())
+        }
         w => Err(format!("--show: no screen {w}")),
     }
 }

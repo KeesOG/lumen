@@ -530,6 +530,26 @@ pub fn memory_data() -> io::Result<String> {
 }
 
 /// Reads the header and what this phone has, and says what to ask.
+/// The mark that this phone's owner chose its first PIN and has not finished the first-start screens (D106). On
+/// the data partition (it goes with the data when that is erased), root's: the shell asks init about it.
+const FIRST_START: &str = "/data/lumen/first-start";
+
+/// The owner just chose the PIN of a new data partition.
+pub fn mark_first_start() {
+    let _ = std::fs::create_dir_all("/data/lumen");
+    if let Err(e) = std::fs::write(FIRST_START, b"") {
+        crate::log(&format!("first start: {FIRST_START}: {e}"));
+    }
+}
+
+pub fn first_start() -> bool {
+    std::path::Path::new(FIRST_START).exists()
+}
+
+pub fn welcomed() {
+    let _ = std::fs::remove_file(FIRST_START);
+}
+
 pub fn ask() -> io::Result<Ask> {
     not_in_try_mode()?;
     let chip = pinkey::Hacc::open().is_ok();

@@ -101,6 +101,10 @@ fn answer(r: &Request, gate: &mut Gate, tell: &impl Fn(Tell)) -> Reply {
         Request::Check(p) | Request::Developer(p) => (p, None),
         Request::Change(p, n) => (p, Some(n.as_slice())),
         Request::State => return state(),
+        Request::Welcomed => {
+            crate::userdata::welcomed();
+            return state();
+        }
         Request::Allow(hex) => {
             return match crate::devmode::allow_key(hex) {
                 Ok(()) => Reply::Ok(vec![]),
@@ -159,6 +163,7 @@ fn state() -> Reply {
             developer: std::path::Path::new(lumproto::auth::DEV_DIR).exists(),
             asking: s.asking,
             allowed: s.approved,
+            first_start: crate::userdata::first_start(),
         }
         .lines(),
     )

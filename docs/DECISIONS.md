@@ -715,3 +715,11 @@ D103 names), writes the image, reads it back against the signed root, and only t
 cable are not trusted. Attacker stopped: one at the USB port during set-up cannot plant programs. (4) Updates
 use the same path. Not chosen: flashing a whole new `super` from the PC (needs every maker's full factory
 download, rewrites the maker's partitions); the maker's recovery tools (Android programs, D63; differ per maker).
+
+**D106 · 2026-12-19 · First start: welcome, PIN, Wi-Fi, ready; in two parts with one look.** Shown once on a phone
+whose data partition has no PIN yet. (1) Welcome and "choose a PIN" are drawn by `lumen-init` (it already owns
+the PIN screen; the data partition cannot open before the PIN exists). (2) Joining Wi-Fi (can be skipped) and a
+short "ready" screen run right after as a normal system screen in the shell, with its privileges only. (3) The
+seam is not seen: same type, colours and motion. (4) Nothing that protects data can be skipped, nothing is sent
+anywhere, everything else stays in Settings. Not chosen: all of it in init (Wi-Fi before the system is up, more
+code at the highest privilege, against D90); a fuller flow with language and time zone (no system support yet).

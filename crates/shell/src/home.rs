@@ -228,6 +228,8 @@ pub struct Home {
     pub pin_ask: Option<(crate::system::PinFor, pinproto::Request)>,
     /// What init last said about the PIN and developer mode.
     pub pin_state: Option<pinproto::State>,
+    /// The first-start screens after the PIN (D106), while they show.
+    pub first: Option<crate::system::FirstStart>,
 }
 
 /// The Wi-Fi icon's size (units).
@@ -657,6 +659,9 @@ pub enum Msg {
     SettingsRow(usize),
     Allow(usize),
     Forget,
+    /// First start (D106): on from the Wi-Fi page (joined or skipped), and its last button.
+    FirstNext,
+    FirstDone,
 }
 
 /// The network list (W1 1d).
@@ -824,7 +829,9 @@ impl App for Home {
             | Msg::SettingsBack
             | Msg::SettingsRow(_)
             | Msg::Allow(_)
-            | Msg::Forget => {}
+            | Msg::Forget
+            | Msg::FirstNext
+            | Msg::FirstDone => {}
             Msg::Drag(i, d) => {
                 if d.phase == Phase::End {
                     self.drags += 1;
@@ -998,6 +1005,9 @@ impl App for Home {
         if let Some(s) = &self.settings {
             layers.push(self.settings_screen(s));
         }
+        if let Some(f) = &self.first {
+            layers.push(self.first_screen(f));
+        }
         // The lock screen takes the place of all but the status bar and the power menu (D84): what is under it is
         // not in the tree at all (not seen through it, not tapped).
         if let Some(l) = &self.lock {
@@ -1061,6 +1071,7 @@ pub(crate) mod tests {
             settings: None,
             pin_ask: None,
             pin_state: None,
+            first: None,
         }
     }
 
@@ -1155,6 +1166,44 @@ pub(crate) mod tests {
         h.lock_now();
         h.update(Msg::LockTap);
         assert!(h.lock.is_none());
+    }
+
+    #[test]
+    fn the_first_start_screens_show_once_and_never_over_a_lock() {
+        use crate::system::{FirstStart, PinFor};
+        use pinproto::{Reply, Request, State};
+        let first = State { pin: true, locked: false, first_start: true, ..Default::default() };
+        // Not a first start: nothing.
+        let mut h = home();
+        h.take_state(State { pin: true, locked: false, ..Default::default() });
+        assert!(h.first.is_none());
+        // A first start on a locked phone (the shell came up again later): the lock screen, nothing else.
+        h.lock_now();
+        h.take_state(State { locked: true, ..first.clone() });
+        assert!(h.first.is_none());
+        // The owner just chose the PIN: Wi-Fi first; the list is the one Settings opens.
+        let mut h = home();
+        h.take_state(first.clone());
+        assert_eq!(h.first, Some(FirstStart::Wifi));
+        h.update(Msg::WifiOpen);
+        assert!(h.wifi_sheet.is_some());
+        h.update(Msg::WifiClose);
+        // The state asked again in between does not start the pages over.
+        h.update(Msg::FirstNext);
+        h.take_state(first.clone());
+        assert_eq!(h.first, Some(FirstStart::Ready));
+        // The last button tells init, which forgets the mark; its answer closes the matter.
+        h.pin_ask = None;
+        h.update(Msg::FirstDone);
+        assert!(h.first.is_none());
+        assert!(matches!(h.pin_ask, Some((PinFor::State, Request::Welcomed))));
+        h.pin_answer(PinFor::State, Reply::Ok(State { pin: true, locked: false, ..Default::default() }.lines()));
+        assert!(h.first.is_none() && !h.pin_state.as_ref().unwrap().first_start);
+        // Buttons tapped when no first start shows do nothing.
+        h.pin_ask = None;
+        h.update(Msg::FirstNext);
+        h.update(Msg::FirstDone);
+        assert!(h.first.is_none() && h.pin_ask.is_none());
     }
 
     #[test]

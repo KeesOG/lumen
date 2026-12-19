@@ -125,6 +125,16 @@ pub struct Settings {
     pub forget_armed: bool,
 }
 
+/// The first-start screens the shell shows after the owner chose the PIN on init's screen (D106).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstStart {
+    /// Join Wi-Fi, or skip it.
+    Wifi,
+    Ready,
+}
+
+pub const FIRST: u64 = 5600;
+
 /// Keys of the system screens.
 pub const LOCK: u64 = 5000;
 pub const LOCK_PAD: u64 = 5100;
@@ -242,6 +252,19 @@ impl Home {
                 }
             }
             Msg::Pin(k) => self.pin_key(*k),
+            Msg::FirstNext => {
+                self.taps += 1;
+                if self.first.is_some() {
+                    self.first = Some(FirstStart::Ready);
+                }
+            }
+            Msg::FirstDone => {
+                self.taps += 1;
+                if self.first.take().is_some() {
+                    // Init forgets the mark and answers with the state, now without it.
+                    self.ask_pin(PinFor::State, pinproto::Request::Welcomed);
+                }
+            }
             Msg::SettingsOpen => {
                 self.taps += 1;
                 self.settings = Some(Settings::default());
@@ -376,7 +399,7 @@ impl Home {
         match f {
             PinFor::State => {
                 if let pinproto::Reply::Ok(lines) = &r {
-                    self.pin_state = Some(pinproto::State::parse(lines));
+                    self.take_state(pinproto::State::parse(lines));
                 }
             }
             PinFor::Unlock => {
@@ -507,6 +530,77 @@ impl Home {
             .on_tap(Msg::LockTap)
             .on_drag(Msg::LockDrag)
             .key(LOCK)
+    }
+
+    /// What init says about the PIN, the lock and a first start. The first-start screens open once, when init
+    /// says the owner just chose this phone's first PIN, and never over a locked phone.
+    pub fn take_state(&mut self, state: pinproto::State) {
+        if state.first_start && !state.locked && self.first.is_none() && self.lock.is_none() {
+            self.first = Some(FirstStart::Wifi);
+        }
+        if !state.first_start {
+            self.first = None;
+        }
+        self.pin_state = Some(state);
+    }
+
+    /// First start, after the PIN (D106): Wi-Fi (the network list is the one Settings opens), then "ready".
+    pub fn first_screen(&self, f: &FirstStart) -> View<Msg> {
+        let button = |label: &str, strong: bool, key: u64, m: Msg| {
+            column(vec![text(label, &self.semibold, 17.0)])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .height(Size::Fixed(56.0))
+                .fill([1.0, 1.0, 1.0, if strong { 0.16 } else { 0.06 }], 28.0, 0.0)
+                .key(key)
+                .on_tap(m)
+        };
+        let online = self.wifi.as_ref().filter(|w| w.state == wifiproto::State::Online);
+        let (title, lines, buttons): (&str, Vec<String>, Vec<View<Msg>>) = match f {
+            FirstStart::Wifi => {
+                let (lines, next) = match online {
+                    Some(w) if !w.network.is_empty() => {
+                        (vec![format!("Connected to {}.", String::from_utf8_lossy(&w.network))], "Next")
+                    }
+                    Some(_) => (vec!["Connected.".to_string()], "Next"),
+                    None => (
+                        vec![
+                            "Join a network now, or later in Settings.".to_string(),
+                            "Lumen works without one.".to_string(),
+                        ],
+                        "Skip for now",
+                    ),
+                };
+                let mut b = Vec::new();
+                if online.is_none() {
+                    b.push(button("Choose a network", true, FIRST + 1, Msg::WifiOpen));
+                }
+                b.push(button(next, online.is_some(), FIRST + 2, Msg::FirstNext));
+                ("Wi-Fi", lines, b)
+            }
+            FirstStart::Ready => (
+                "You are ready",
+                vec![
+                    "Your PIN locks this phone and its data.".to_string(),
+                    "Nothing about you was sent anywhere.".to_string(),
+                    "Everything else is in Settings.".to_string(),
+                ],
+                vec![button("Start", true, FIRST + 3, Msg::FirstDone)],
+            ),
+        };
+        // Centred, on the night colour of init's welcome and PIN screens: one look across the seam (D106 (3)).
+        let centred = |v: View<Msg>| column(vec![v]).cross(Cross::Center);
+        let mut items = vec![spacer().grow(1.0), centred(text(title, &self.semibold, 28.0))];
+        items.extend(lines.into_iter().map(|l| centred(text(l, &self.regular, 15.0).color(DIM))));
+        items.push(spacer().grow(1.4));
+        items.extend(buttons);
+        column(items)
+            .spacing(12.0)
+            .cross(Cross::Stretch)
+            .padding_each(32.0, 52.0, 32.0, 64.0)
+            .fill([0.085, 0.06, 0.19, 1.0], 0.0, 0.0)
+            .on_tap(Msg::Ignore)
+            .key(FIRST)
     }
 
     /// Settings: full screen, a page at a time.
@@ -659,13 +753,14 @@ pub fn fake_answer(r: &pinproto::Request, dev: &mut bool) -> pinproto::Reply {
     use pinproto::{Reply, Request};
     let right = |p: &[u8]| p == b"1234";
     match r {
-        Request::State | Request::Lock => Reply::Ok(
+        Request::State | Request::Lock | Request::Welcomed => Reply::Ok(
             pinproto::State {
                 pin: true,
                 locked: matches!(r, Request::Lock),
                 developer: *dev,
                 asking: if *dev { vec!["3f".repeat(32)] } else { vec![] },
                 allowed: vec![],
+                first_start: false,
             }
             .lines(),
         ),

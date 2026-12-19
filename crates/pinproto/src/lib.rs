@@ -44,6 +44,8 @@ pub enum Request {
     Allow(String),
     Forget,
     Lock,
+    /// The first-start screens were shown to the end (D106): they are not shown again.
+    Welcomed,
 }
 
 impl Drop for Request {
@@ -70,6 +72,7 @@ impl std::fmt::Debug for Request {
             Request::Allow(h) => write!(f, "Allow({h})"),
             Request::Forget => write!(f, "Forget"),
             Request::Lock => write!(f, "Lock"),
+            Request::Welcomed => write!(f, "Welcomed"),
         }
     }
 }
@@ -104,6 +107,7 @@ impl Request {
             Request::Allow(h) => put(&[b"allow", h.as_bytes()]),
             Request::Forget => put(&[b"forget"]),
             Request::Lock => put(&[b"lock"]),
+            Request::Welcomed => put(&[b"welcomed"]),
         }
         v
     }
@@ -121,6 +125,7 @@ impl Request {
             ("allow", Some(h), None) if is_fingerprint(h) => Request::Allow(h.to_string()),
             ("forget", None, None) => Request::Forget,
             ("lock", None, None) => Request::Lock,
+            ("welcomed", None, None) => Request::Welcomed,
             _ => return None,
         };
         w.next().is_none().then_some(r)
@@ -212,6 +217,8 @@ pub struct State {
     /// Computers asking to be allowed, and those allowed: key fingerprints.
     pub asking: Vec<String>,
     pub allowed: Vec<String>,
+    /// The owner chose this phone's first PIN and has not seen the first-start screens to their end (D106).
+    pub first_start: bool,
 }
 
 impl State {
@@ -223,6 +230,7 @@ impl State {
                 Some(("pin", v)) => s.pin = v == "on",
                 Some(("locked", v)) => s.locked = v != "off",
                 Some(("developer", v)) => s.developer = v == "on",
+                Some(("first-start", v)) => s.first_start = v == "on",
                 Some(("asking", h)) if is_fingerprint(h) => s.asking.push(h.to_string()),
                 Some(("allowed", h)) if is_fingerprint(h) => s.allowed.push(h.to_string()),
                 _ => {}
@@ -239,6 +247,9 @@ impl State {
             format!("locked {}", on(self.locked)),
             format!("developer {}", on(self.developer)),
         ];
+        if self.first_start {
+            v.push("first-start on".into());
+        }
         v.extend(self.asking.iter().map(|h| format!("asking {h}")));
         v.extend(self.allowed.iter().map(|h| format!("allowed {h}")));
         v
@@ -250,6 +261,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_first_start_is_said_only_when_it_is_one() {
+        let s = State { pin: true, first_start: true, ..Default::default() };
+        assert!(s.lines().contains(&"first-start on".to_string()));
+        assert!(State::parse(&s.lines()).first_start);
+        let plain = State { pin: true, ..Default::default() };
+        assert!(!plain.lines().iter().any(|l| l.starts_with("first-start")));
+        // An older init says nothing about it; a broken line is not a first start.
+        assert!(!State::parse(&["pin on".into(), "first-start".into(), "first-start maybe".into()]).first_start);
+    }
+
+    #[test]
     fn requests_round_trip_and_hide_pins() {
         let fp = "ab".repeat(32);
         for r in [
@@ -259,6 +281,7 @@ mod tests {
             Request::State,
             Request::Allow(fp.clone()),
             Request::Forget,
+            Request::Welcomed,
         ] {
             assert_eq!(Request::parse(&r.line()), Some(r));
         }
@@ -310,6 +333,7 @@ mod tests {
                 developer: false,
                 asking: vec!["b".repeat(64)],
                 allowed: vec!["c".repeat(64)],
+                first_start: locked,
             };
             assert_eq!(State::parse(&full.lines()), full);
         }

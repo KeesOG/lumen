@@ -547,7 +547,11 @@ fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
         log(&format!("pin: {what}"));
         let limit = pinscreen::Limit { wrong, wipe_at: userdata::WIPE_AT, wait: userdata::wait_secs };
         match pinscreen::run(choose, note, limit, userdata::guess_seconds(), |pin| {
-            userdata::mount_data(Some(pin), None)
+            let line = userdata::mount_data(Some(pin), None)?;
+            if choose {
+                userdata::mark_first_start(); // the shell shows the rest of the first start (D106)
+            }
+            Ok(line)
         }) {
             // D61: the last allowed wrong PIN erased the key; the disk starts over with a new PIN.
             Err(e) if userdata::is_erased(&e) => {

@@ -29,6 +29,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
     let semibold = FontRef::new(text::Font::new(INTER_SEMIBOLD.to_vec())?);
     let (time, date) = clock();
     let home = Home {
+        first: None,
         regular,
         semibold,
         clock: time,

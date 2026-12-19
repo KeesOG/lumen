@@ -14,6 +14,13 @@ const INTER: &[u8] = include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf
 pub const MAX_PIN: usize = 32;
 
 const DIFFER: &str = "The two PINs differ: choose again";
+/// The welcome screen's lines (D106): what the next step is for, in plain words.
+const WELCOME: [&str; 4] = [
+    "First, choose a PIN.",
+    "It locks everything on this phone:",
+    "without it, your data cannot be read.",
+    "The longer the PIN, the safer.",
+];
 
 /// A keypad key.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,6 +251,14 @@ impl Layout {
         let (c, r) = ((i % 3) as f32 - 1.0, (i / 3) as f32);
         (self.w * 0.5 + c * COL * self.u, self.pad_top + r * ROW * self.u)
     }
+    /// The welcome screen's button: centre and size in pixels (232 x 56 units: far above 48 px).
+    pub fn start_button(&self) -> (f32, f32, f32, f32) {
+        (self.w * 0.5, self.pad_top + 2.6 * ROW * self.u, 232.0 * self.u, 56.0 * self.u)
+    }
+    pub fn hit_start(&self, x: f32, y: f32) -> bool {
+        let (cx, cy, w, h) = self.start_button();
+        (x - cx).abs() <= w * 0.5 && (y - cy).abs() <= h * 0.5
+    }
     /// The key whose cell (COL x ROW units: far above 48 px) holds the point.
     pub fn hit(&self, x: f32, y: f32) -> Option<Key> {
         (0..12).find_map(|i| {
@@ -284,6 +299,40 @@ impl Painter {
 
     pub fn layout(&self) -> &Layout {
         &self.lay
+    }
+
+    /// The first screen of a new phone (D106): what Lumen is in two lines, what comes next, one button.
+    pub fn draw_welcome(&mut self, buf: &mut [u8], pressed: bool) {
+        self.clear(buf);
+        let (u, cx, top) = (self.lay.u, self.lay.w * 0.5, self.lay.pad_top);
+        let white = [1.0, 1.0, 1.0];
+        let soft = [0.75, 0.80, 0.92];
+        self.text(buf, "Welcome to Lumen", 28.0 * u, cx, top - 160.0 * u, white, 1.0);
+        self.text(buf, "An open phone that keeps what is yours, yours.", 14.0 * u, cx, top - 116.0 * u, soft, 1.0);
+        for (i, line) in WELCOME.iter().enumerate() {
+            self.text(buf, line, 15.0 * u, cx, top + (i as f32 * 26.0 - 20.0) * u, white, 0.92);
+        }
+        let (bx, by, bw, bh) = self.lay.start_button();
+        self.pill(buf, (bx, by, bw, bh), white, if pressed { 0.34 } else { 0.14 });
+        self.text(buf, "Choose a PIN", 17.0 * u, bx, by, white, 1.0);
+    }
+
+    /// A filled bar with round ends: its centre, width and height.
+    pub fn pill(&self, buf: &mut [u8], (cx, cy, w, h): (f32, f32, f32, f32), c: [f32; 3], alpha: f32) {
+        let r = h * 0.5;
+        let (x0, x1) = (cx - w * 0.5 + r, cx + w * 0.5 - r);
+        let (iw, ih) = (self.m.width as i32, self.m.height as i32);
+        for y in ((cy - r - 1.0) as i32).max(0)..=((cy + r + 1.0) as i32).min(ih - 1) {
+            for x in ((cx - w * 0.5 - 1.0) as i32).max(0)..=((cx + w * 0.5 + 1.0) as i32).min(iw - 1) {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                // Distance to the bar's middle line, from x0 to x1.
+                let d = ((px - px.clamp(x0, x1)).powi(2) + (py - cy).powi(2)).sqrt();
+                let cover = (r - d + 0.5).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    self.blend(buf, y as usize * self.m.stride + x as usize * 4, c, cover * alpha);
+                }
+            }
+        }
     }
 
     pub fn draw(&mut self, pad: &Pad, buf: &mut [u8], busy: bool) {
@@ -415,6 +464,31 @@ pub fn run(
     let mut pad = Pad::new(choose, guess_s);
     if let Some(n) = note {
         pad.note(n);
+    }
+    // A new phone starts with a welcome (D106); after an erase the note says what happened instead.
+    let mut welcome = choose && note.is_none();
+    let mut pressed = false;
+    while welcome {
+        paint.draw_welcome(d.back(), pressed);
+        d.present()?;
+        for e in input.wait(-1)? {
+            match e {
+                Event::Touch { points, .. } => match points.first() {
+                    Some(p) => pressed = paint.layout().hit_start(p.x, p.y),
+                    // Lifted on the button: on to the PIN.
+                    None => welcome = !std::mem::take(&mut pressed),
+                },
+                Event::Key { code: 28 | 96, down: true, .. } => welcome = false,
+                // A keyboard's digit goes on too, and counts as the PIN's first digit.
+                Event::Key { code, down: true, .. } => {
+                    if let Some(digit) = input::codes::digit(code) {
+                        welcome = false;
+                        pad.press(Key::Digit(digit));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     // A wait owed from before this boot starts again in full: a reboot never shortens it.
     let owed = (limit.wait)(limit.wrong);
@@ -580,6 +654,22 @@ mod tests {
         let (_, last) = l.centre(10);
         assert_eq!(l.hit(l.w * 0.5, last + ROW * l.u * 0.5 - 1.0), Some(Key::Digit(0)));
         assert_eq!(l.hit(l.w * 0.5, last + ROW * l.u * 0.5 + 1.0), None, "no switches under the keypad (D87)");
+    }
+
+    #[test]
+    fn the_welcome_renders_and_its_button_is_large_enough() {
+        for (w, h) in [(720u32, 1560u32), (1080, 2400), (360, 640)] {
+            let mut mem = display::Memory::new(w, h);
+            let mut paint = Painter::new(mem.mode()).unwrap();
+            paint.draw_welcome(mem.back(), false);
+            let (cx, cy, bw, bh) = paint.layout().start_button();
+            assert!(bw >= 48.0 && bh >= 48.0, "{bw} x {bh}");
+            assert!(cy + bh * 0.5 < h as f32 && cx - bw * 0.5 > 0.0, "the button is on the screen");
+            assert!(paint.layout().hit_start(cx, cy) && !paint.layout().hit_start(cx, cy - bh));
+            if let Ok(dir) = std::env::var("LUMEN_SHOT_DIR") {
+                std::fs::write(format!("{dir}/welcome-{w}x{h}.png"), pngw::encode(w, h, mem.pixels())).unwrap();
+            }
+        }
     }
 
     #[test]
