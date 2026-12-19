@@ -213,3 +213,19 @@ frame. Not covered: a phone with a separate combo chip (the kernel then names no
 there the maker's program runs as before; no such phone has been tried. Bluetooth, GPS and FM themselves are
 not used by Lumen yet, so only their drivers' loading is seen, not their working.
 
+**`wmt_launcher` studied, not replaced yet (2026-12-20).** Read from the phone and from its 37 KB of code:
+- The kernel takes the open `/dev/stpwmt` of this program as its sign of life: when the program was stopped
+  the kernel logged "launcher may be killed, block abnormal stp tx" and set its last-close flag; init started
+  it again 8 ms later and Wi-Fi stayed connected. So something must hold that device open; not running
+  anything is not an option on this driver.
+- What it does at a start on the reference phone: tells the kernel the chip, sets the transport mode, powers
+  the chip on once from a thread, reads the firmware's versions into four properties, then waits for
+  commands from the kernel (`srh_patch`, `srh_rom_patch`, `dump_fwemi_log`). On this chip the kernel finds its
+  firmware files itself (its log names them), so no command was seen.
+- Requests used (magic 0xa0; names from the open kernel side, numbers read from the code): 5 set mode,
+  7 power control, 12 chip info, 14/15 patch number and info, 21, 22 query chip, 23 tell chip, 29, 30,
+  31 ROM patch info. The values passed to 5 and 7 are not read out yet.
+- It runs as its own user with no capability and an empty bounding set since this week, so it is the least
+  urgent of the list; a replacement would be a small Lumen service that holds the device and answers the
+  three commands, built only when each value is read out and proven on the phone.
+
