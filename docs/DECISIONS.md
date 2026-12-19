@@ -812,6 +812,7 @@ stop an attacker who is root, who can lift it. Only then is the calibration daem
 A maker's program runs on the phone only when a driver does not work without it and Lumen cannot do its job
 itself; each one that runs has its need and its proof written down (docs/DRIVERS.md section 9). Where open
 source (LineageOS device trees, kernel sources) shows the interface, Lumen does the job in its own small code.
-Narrows D113: "the helpers Android starts" is not a reason to start one. The calibration daemon is not started
+And super secure (D90): a maker program that must still run gets the least it needs (user, capabilities, what
+it can write), and Lumen's own replacement is foreign-bytes code like any other. Narrows D113: "the helpers Android starts" is not a reason to start one. The calibration daemon is not started
 at boot.
 

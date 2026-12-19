@@ -342,6 +342,14 @@ pub fn run_as_tuned(nice: Option<i32>, ioprio: Option<(u8, u8)>, rlimits: &[(u32
 /// capabilities from the vendor's fs_config (D38 sets it with seccomp for Lumen's own daemons).
 /// Only syscalls: safe to call after fork (nothing allocates).
 pub fn become_user(uid: u32, gid: u32, groups: &[u32], caps: u64) -> io::Result<()> {
+    become_user_within(uid, gid, groups, caps, None)
+}
+
+/// As [`become_user`]; a service that is not root and has no `capabilities` line can besides never hold more
+/// than `within` (the capabilities its own program file carries, [`file_capabilities`]): its bounding set is
+/// cut to them (D116). Stops a taken-over maker daemon from running another program whose file grants
+/// capabilities this one was never given.
+pub fn become_user_within(uid: u32, gid: u32, groups: &[u32], caps: u64, within: Option<u64>) -> io::Result<()> {
     const PR_SET_KEEPCAPS: i32 = 8;
     const PR_CAP_AMBIENT: i32 = 47;
     const PR_CAP_AMBIENT_RAISE: u64 = 2;
@@ -365,6 +373,8 @@ pub fn become_user(uid: u32, gid: u32, groups: &[u32], caps: u64) -> io::Result<
             if uid != 0 {
                 ok(prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) as i64)?;
             }
+        } else if let Some(keep) = within.filter(|_| uid != 0) {
+            drop_bounding(keep)?;
         }
         ok(setresuid(uid, uid, uid) as i64)?;
     }
@@ -393,6 +403,33 @@ pub fn set_nonblocking(fd: &impl std::os::fd::AsRawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// The capabilities the program file at `path` grants whoever runs it (its `security.capability` attribute);
+/// none when it has no such attribute or one that cannot be read.
+pub fn file_capabilities(path: &str) -> u64 {
+    const SYS_GETXATTR: i64 = if cfg!(target_arch = "aarch64") { 8 } else { 191 };
+    let (p, name) = (cstr(path), cstr("security.capability"));
+    let mut buf = [0u8; 64];
+    // SAFETY: valid C strings and a live buffer of the length given.
+    let n = unsafe { syscall(SYS_GETXATTR, p.as_ptr(), name.as_ptr(), buf.as_mut_ptr(), buf.len()) };
+    usize::try_from(n).ok().and_then(|n| buf.get(..n)).and_then(permitted_of).unwrap_or(0)
+}
+
+/// The permitted set in a `security.capability` attribute (the kernel's `vfs_cap_data`, little-endian: a word
+/// of version and flags, then pairs of permitted and inheritable words; one pair in version 1, two after).
+/// The bytes come from the vendor's partition: None for anything that is not that layout.
+fn permitted_of(attr: &[u8]) -> Option<u64> {
+    let word = |i: usize| -> Option<u32> {
+        let at = i.checked_mul(4)?;
+        Some(u32::from_le_bytes(attr.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    };
+    match word(0)? & 0xff00_0000 {
+        0x0100_0000 if attr.len() == 12 => Some(u64::from(word(1)?)),
+        0x0200_0000 if attr.len() == 20 => Some(u64::from(word(1)?) | u64::from(word(3)?) << 32),
+        0x0300_0000 if attr.len() == 24 => Some(u64::from(word(1)?) | u64::from(word(3)?) << 32),
+        _ => None,
+    }
 }
 
 /// Cut the capability bounding set to the capabilities in `keep` (needs CAP_SETPCAP). The kernel answers EINVAL
@@ -986,6 +1023,25 @@ unsafe extern "C" {
 mod cred_tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixDatagram;
+
+    #[test]
+    fn a_files_capabilities_are_read_from_the_kernels_layout_or_not_at_all() {
+        let words = |w: &[u32]| w.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        // Version 2, effective flag set: permitted bit 12 (net_admin) and bit 37 (audit_read).
+        assert_eq!(crate::permitted_of(&words(&[0x0200_0001, 1 << 12, 0, 1 << 5, 0])), Some(1 << 12 | 1 << 37));
+        assert_eq!(crate::permitted_of(&words(&[0x0100_0000, 3, 0])), Some(3));
+        assert_eq!(crate::permitted_of(&words(&[0x0300_0000, 1, 0, 0, 0, 1000])), Some(1));
+        for broken in [
+            vec![],
+            vec![1, 2, 3],
+            words(&[0x0200_0000, 1]),
+            words(&[0x0900_0000, 1, 0, 0, 0]),
+            words(&[0x0200_0000, 1, 0, 0, 0, 0, 0]),
+        ] {
+            assert_eq!(crate::permitted_of(&broken), None, "{broken:?}");
+        }
+        assert_eq!(crate::file_capabilities("/nonexistent-lumen-test"), 0);
+    }
 
     #[test]
     fn the_kernel_names_the_sender() {

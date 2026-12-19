@@ -527,6 +527,8 @@ impl Service {
         let pidfiles: Vec<std::fs::File> =
             self.writepid.iter().filter_map(|f| std::fs::OpenOptions::new().write(true).open(f).ok()).collect();
         let (nice, ioprio, rlimits) = (self.priority, self.ioprio, self.rlimits.clone());
+        // Read before the fork: what the program's own file grants is the most the service can ever hold.
+        let within = self.argv.first().map(|p| lsys::file_capabilities(p));
         // SAFETY: only system calls between fork and exec (the pid is written from a buffer on the stack);
         // `extra`, `socks`, `pidfiles` and `rlimits` were built before. The sockets live in the closure, so as
         // long as the command: the parent's copies close when it is dropped after the start.
@@ -549,7 +551,7 @@ impl Service {
                     let _ = std::io::Write::write(&mut &*f, digits);
                 }
                 lsys::run_as_tuned(nice, ioprio, &rlimits)?;
-                lsys::become_user(uid, gid, &extra, caps)
+                lsys::become_user_within(uid, gid, &extra, caps, within)
             })
         };
         Ok(cmd)

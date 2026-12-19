@@ -172,3 +172,13 @@ checked against sources.
 Next under D116: take the short-lived ones first (`thermal_manager`, `wmt_loader`), read what they do from the
 open kernel side and Lineage's trees, and replace each with Lumen's own code where that is proven equal.
 
+**Least privilege for what still runs (D116), built and on the reference phone, 2026-12-19.** A maker service
+that is not root and has no `capabilities` line in its script can now never hold more than its own program
+file grants (its `security.capability` attribute, read before the start; the bounding set is cut to it).
+Attacker stopped: one who has taken over such a daemon and runs another program whose file grants
+capabilities. Read from the phone (`/proc/<pid>/status`): `fuelgauged`, `wmt_launcher`, `wlan_assistant` and
+the keymaster service run as their own users with no capability and an empty bounding set (it was all 38
+before); composer and allocator hold one (`sys_nice`), the Wi-Fi service three. Wi-Fi online, no late frame.
+Not covered: a service its script starts as root (`wpa_supplicant` starts as root and lowers itself; its
+bounding set is still full), and the root one-shots (`thermal_manager`): those are the first to replace.
+
