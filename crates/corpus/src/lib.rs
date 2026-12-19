@@ -668,6 +668,16 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
             .collect();
         feeds.sort();
         r.put("helpers", State::Ok, format!("may write the kernel's thermal tree: [{}]", feeds.join(" ")));
+        // What the vendor starts by name when the phone only charges, of its own daemons (the battery's halves).
+        let mut charging: Vec<&str> = scripts
+            .actions
+            .iter()
+            .flat_map(|a| a.starts_on(vendorrc::script::CHARGER))
+            .filter(|n| scripts.service(n).is_some_and(|s| p.own_daemon(s).is_some()))
+            .collect();
+        charging.sort_unstable();
+        charging.dedup();
+        r.put("helpers", State::Ok, format!("started when the phone only charges: [{}]", charging.join(" ")));
     }
 
     let apexes = files_like(&root.join("vendor/apex"), "", ".apex");

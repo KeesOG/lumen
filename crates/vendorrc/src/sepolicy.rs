@@ -346,6 +346,20 @@ impl Policy {
         out
     }
 
+    /// The type the policy gives `path` of kernel filesystem `fs`: that of the longest labelled path it lies
+    /// under, as the kernel picks it. The label of the filesystem's root is everything's and so nothing's own:
+    /// it is not given.
+    pub fn label_of(&self, fs: &str, path: &str) -> Option<&str> {
+        self.genfs
+            .iter()
+            .filter(|(f, p, _)| f == fs && !p.trim_end_matches('/').is_empty())
+            .filter(|(_, p, _)| {
+                path.strip_prefix(p.trim_end_matches('/')).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+            })
+            .max_by_key(|(_, p, _)| p.len())
+            .map(|(_, _, t)| self.resolve(t))
+    }
+
     /// Property-set rules read (for the boot log).
     pub fn rules(&self) -> usize {
         self.sets.len()
@@ -664,15 +678,29 @@ impl Rules {
     /// program of its own that the vendor starts in a normal boot, that [`Rules::feeds`] the driver and that
     /// the policy does not mark as a HAL's server (those start on demand, whatever their script declares).
     pub fn driver_half(&self, s: &crate::Service, dirs: &[&str]) -> bool {
-        let Some(path) = s.argv.first() else { return false };
-        let Some(domain) = self.domain_of_start(path, s.seclabel.as_deref()) else { return false };
-        !s.disabled
+        let types: Vec<&str> = dirs.iter().flat_map(|d| self.policy.types_under("sysfs", d)).collect();
+        self.driver_half_of(s, &types)
+    }
+
+    /// As [`Rules::driver_half`], for a driver whose files carry `types` (the labels of what the kernel shows
+    /// of it on this phone, [`Policy::label_of`]).
+    pub fn driver_half_of(&self, s: &crate::Service, types: &[&str]) -> bool {
+        self.own_daemon(s).is_some_and(|domain| types.iter().any(|t| self.policy.may_write(&domain, t)))
+    }
+
+    /// The domain of service `s` when it is a daemon of the vendor's own that a normal boot starts: not kept
+    /// off, of a class Android starts, not a HAL's server by its script or by the policy (those start on
+    /// demand), not a shell.
+    pub fn own_daemon(&self, s: &crate::Service) -> Option<String> {
+        let path = s.argv.first()?;
+        let domain = self.domain_of_start(path, s.seclabel.as_deref())?;
+        let own = !s.disabled
             && s.interfaces.is_empty()
             && s.registers.is_empty()
             && s.classes.iter().any(|c| BOOT_CLASSES.contains(&c.as_str()))
             && !self.policy.is_a(&domain, HAL_SERVERS)
-            && !self.files.label(path).is_some_and(|l| SHELLS.contains(&l))
-            && self.feeds(path, s.seclabel.as_deref(), dirs)
+            && !self.files.label(path).is_some_and(|l| SHELLS.contains(&l));
+        own.then_some(domain)
     }
 
     /// The domain a process of `from` enters when it runs the program at `path`: the policy's transition, else
@@ -766,6 +794,10 @@ mod tests {
         );
         assert_eq!(p.types_under("sysfs", "/devices/virtual/thermal/"), ["sysfs_heat"]);
         assert!(p.types_under("sysfs", "/class/thermal").is_empty());
+        assert_eq!(p.label_of("sysfs", "/devices/virtual/thermal/thermal_zone0/mode"), Some("sysfs_heat"));
+        assert_eq!(p.label_of("sysfs", "/devices/virtual/thermalx"), Some("other"));
+        assert_eq!(p.label_of("sysfs", "/devices/virtual/net"), None, "only the root's label: not its own");
+        assert_eq!(p.label_of("proc", "/devices/virtual/thermal"), None);
         assert!(p.may_write("heat", "sysfs_heat"));
         // May write the label of all of sysfs, may only read this directory's own: not its writer.
         assert!(!p.may_write("cool", "sysfs_heat"));

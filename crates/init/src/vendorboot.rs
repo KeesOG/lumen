@@ -439,7 +439,12 @@ fn writable_copy(partition: &str, point: &str) -> std::io::Result<()> {
 const MS_COPY: u64 = 2 | 4 | 8;
 
 fn vendors(s: &vendorrc::Service) -> bool {
-    s.argv.first().is_some_and(|p| VENDOR_PROGRAMS.iter().any(|d| p.starts_with(d) && !p.contains("/../")))
+    s.argv.first().is_some_and(|p| vendors_program(p))
+}
+
+/// Whether the program at `path` is on the vendor's partitions (never one on /system, D63).
+pub fn vendors_program(path: &str) -> bool {
+    VENDOR_PROGRAMS.iter().any(|d| path.starts_with(d) && !path.contains("/../"))
 }
 
 const VENDOR_PROGRAMS: [&str; 2] = ["/vendor/", "/odm/"];

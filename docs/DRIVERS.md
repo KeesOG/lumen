@@ -115,3 +115,18 @@ limits from it (`tscpu_write_atm_setting`, `tscpu_write_ctm`, coolers bound: `ts
 before no limit table was loaded. Proven on the reference phone only; a Qualcomm `thermal-engine` (a daemon
 that stays and opens sockets) is untested. Open: a service under `/system/vendor/` (older phones) is not yet
 taken as the vendor's by init.
+
+**Battery halves, built and on the reference phone, 2026-12-19.** The policy rule now takes the labels from the
+real device paths of a kernel class (`/sys/class/thermal`, `/sys/class/power_supply`; `Policy::label_of`). For
+the battery it names nothing on the reference phone: the gauge's daemons may only read those files (they talk
+to the kernel another way). Second signal, from the scripts: what the vendor starts by name in its `on charger`
+blocks is what its charging hardware needs with no Android running; of those, the vendor's own daemons that a
+normal boot starts too (`Rules::own_daemon`: not kept off, not a HAL, not a shell, a program on the vendor's
+partitions) are started. Device: `fuelgauged` and `fuelgauged_nvram`; with the writable copy (D114) the gauge
+saves what it learned (`nvcfg/fg/old_fg_data`) and reads it back after a restart (`GM3_old_data`,
+`NVRAM_ready 1`), which it could not before. These daemons do not hold the boot's settling: the script says
+`oneshot` of a keeper that stays, and Wi-Fi's service waited for it for good until that was changed.
+Corpus (15 phones with a policy): the charging signal names daemons on 2 (the reference phone; one Xiaomi:
+`thermal-engine` and its power-off charging program); on Qualcomm phones the chargers' daemons are kept off in
+the script and started by name elsewhere, which this rule does not follow. Still open: `nvram_daemon`
+(calibration to Wi-Fi, Bluetooth, sensors), gauge daemon "init failed" x4 a start (unchanged).

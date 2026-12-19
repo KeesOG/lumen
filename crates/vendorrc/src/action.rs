@@ -33,6 +33,15 @@ impl Action {
         })
     }
 
+    /// The services this block starts by name, when it is a block of `event`.
+    pub fn starts_on(&self, event: &str) -> impl Iterator<Item = &str> {
+        let ours = self.event() == Some(event);
+        self.commands.iter().filter(move |_| ours).filter_map(|c| match c.as_slice() {
+            [verb, name] if verb == "start" => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
     /// Runs when `event` is raised (its property conditions hold now).
     pub fn on_event(&self, event: &str, get: &dyn Fn(&str) -> Option<String>) -> bool {
         self.event() == Some(event) && self.conditions_hold(None, get)
@@ -178,6 +187,24 @@ pub fn step(line: &[String], expand: &dyn Fn(&str) -> Option<String>) -> Result<
 mod tests {
     use super::*;
     use crate::script::{Scripts, words};
+
+    #[test]
+    fn what_a_block_starts_by_name_is_read_for_its_own_event_only() {
+        let w = |l: &str| l.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let a = Action {
+            triggers: vec!["charger".into()],
+            commands: vec![
+                w("start gauge"),
+                w("write /x 1"),
+                w("start"),
+                w("start a b"),
+                w("restart no"),
+                w("start two"),
+            ],
+        };
+        assert_eq!(a.starts_on("charger").collect::<Vec<_>>(), ["gauge", "two"]);
+        assert_eq!(a.starts_on("boot").count(), 0);
+    }
 
     #[test]
     fn platform_data_lines_are_mkdirs() {

@@ -481,6 +481,8 @@ pub struct Supervisor {
     up: bool,
     /// The wait for a driver's helper is logged (once).
     helper_waited: bool,
+    /// Vendor daemons started beside the vendor's boot chain, as halves of kernel drivers (D113).
+    beside: Vec<String>,
     /// The vendor's SELinux policy, read (not run) for who may set which property (D82).
     rules: Option<vendorrc::sepolicy::Rules>,
 }
@@ -555,8 +557,24 @@ fn log(m: &str) {
     crate::log(m);
 }
 
-/// Where the kernel's thermal framework shows itself in sysfs, as a policy's `genfscon` writes the paths.
-const THERMAL_TREE: &[&str] = &["/devices/virtual/thermal", "/class/thermal"];
+/// The kernel-standard device classes whose drivers may have a half in the vendor's userspace.
+const KERNEL_CLASSES: [(&str, &str); 2] = [("thermal", "/sys/class/thermal"), ("battery", "/sys/class/power_supply")];
+
+/// The vendor policy's own labels of the devices in kernel class directory `class` (the real device paths its
+/// links lead to).
+fn class_labels(rules: &vendorrc::sepolicy::Rules, class: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(class).into_iter().flatten().flatten() {
+        let Ok(real) = std::fs::canonicalize(e.path()) else { continue };
+        let Some(path) = real.to_str().and_then(|p| p.strip_prefix("/sys")) else { continue };
+        if let Some(t) = rules.policy.label_of("sysfs", path)
+            && !out.iter().any(|o| o == t)
+        {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
 impl Supervisor {
     /// The table as this image has it (`conf` = /lumen/boot.conf).
     pub fn new(conf: &HashMap<String, String>, token_base: u64) -> Supervisor {
@@ -593,6 +611,7 @@ impl Supervisor {
             ready: Vec::new(),
             up: false,
             helper_waited: false,
+            beside: Vec::new(),
             rules: None,
         }
     }
@@ -603,8 +622,12 @@ impl Supervisor {
         let mut managers =
             self.svcs.iter().enumerate().filter(|(_, s)| matches!(s.origin, Origin::Own { talk: Talk::Manager, .. }));
         let managers_ready = managers.all(|(i, _)| self.ready.contains(&i));
-        let one_shot =
-            self.svcs.iter().any(|s| !matches!(s.origin, Origin::Own { .. }) && !s.restart && s.pid.is_some());
+        // Not the daemons started beside the boot (D113): they are no step of the vendor's chain, and a script
+        // may say `oneshot` of a daemon that stays (measured: the gauge's data keeper), which would hold the
+        // boot for good.
+        let one_shot = self.svcs.iter().any(|s| {
+            !matches!(s.origin, Origin::Own { .. }) && !s.restart && s.pid.is_some() && !self.beside.contains(&s.name)
+        });
         // A driver's helper that has not reported yet (D80: the driver is not ready for its clients).
         let helper = self.svcs.iter().find(|s| s.pid.is_some_and(|p| self.boot.helper_pending(&s.name, p)));
         if let Some(h) = helper.filter(|_| self.up && managers_ready && !one_shot && !self.helper_waited) {
@@ -711,7 +734,7 @@ impl Supervisor {
 
     /// Starts the vendor's userspace half of a kernel driver that waits for it (D68), from the vendor's own script.
     fn start_driver_halves(&mut self, poller: &Poller) {
-        self.start_thermal_halves(poller);
+        self.start_policy_halves(poller);
         let Some(program) = battery::driver_half(std::path::Path::new(battery::CLASS)) else { return };
         let Some((scripts, _)) = &self.vendor else { return };
         let Some(sv) = scripts.running_program(program) else {
@@ -722,20 +745,42 @@ impl Supervisor {
         self.start_vendor_own(&name, poller);
     }
 
-    /// Starts the vendor's thermal policy daemons (D113): the kernel's thermal drivers of many makers only
-    /// measure, and the limits (charging, processor, backlight) are set by a daemon of the vendor's. Which
-    /// service that is, is read from the vendor's own policy: the one allowed to write the thermal tree.
-    fn start_thermal_halves(&mut self, poller: &Poller) {
+    /// Starts the vendor's halves of the kernel's thermal and battery drivers (D113): the drivers of many
+    /// makers only measure, and the limits (charging, processor, backlight) or what the gauge learned about
+    /// the battery are kept by a daemon of the vendor's. Which service that is, is read from the vendor's own
+    /// policy: the one allowed to write what the kernel shows of that driver, by its own label.
+    fn start_policy_halves(&mut self, poller: &Poller) {
         let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return };
-        let names: Vec<String> = scripts
-            .services
-            .iter()
-            .filter(|s| rules.driver_half(s, THERMAL_TREE))
-            .filter(|s| s.argv.first().is_some_and(|a| vendorrc::elf::is_program(std::path::Path::new(a))))
-            .map(|s| s.name.clone())
-            .collect();
+        let mut names = vec![];
+        for (what, class) in KERNEL_CLASSES {
+            let types = class_labels(rules, std::path::Path::new(class));
+            let types: Vec<&str> = types.iter().map(String::as_str).collect();
+            let found = scripts.services.iter().filter(|s| rules.driver_half_of(s, &types)).filter(|s| {
+                s.argv.first().is_some_and(|a| {
+                    crate::vendorboot::vendors_program(a) && vendorrc::elf::is_program(std::path::Path::new(a))
+                })
+            });
+            for s in found {
+                if !names.contains(&s.name) {
+                    log(&format!("{what}: the vendor's half of the driver, by its own policy: {}", s.name));
+                    names.push(s.name.clone());
+                }
+            }
+        }
+        // What the vendor starts by name when the phone only charges is what its charging hardware needs with
+        // no Android running: the gauge's and the charger's own daemons (never a HAL, never a script).
+        let charging = scripts.actions.iter().flat_map(|a| a.starts_on(vendorrc::script::CHARGER));
+        for s in charging.filter_map(|n| scripts.service(n)) {
+            let program = s.argv.first().is_some_and(|a| {
+                crate::vendorboot::vendors_program(a) && vendorrc::elf::is_program(std::path::Path::new(a))
+            });
+            if program && rules.own_daemon(s).is_some() && !names.contains(&s.name) {
+                log(&format!("battery: the vendor starts it when the phone only charges: {}", s.name));
+                names.push(s.name.clone());
+            }
+        }
         for name in names {
-            log(&format!("thermal: the vendor's policy daemon, by its own policy: {name}"));
+            self.beside.push(name.clone());
             self.start_vendor_own(&name, poller);
         }
     }
