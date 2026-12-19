@@ -645,6 +645,22 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
         ),
     );
 
+    // The vendor's halves of kernel drivers (D113), told by its own policy: who may write the thermal tree.
+    if p.complete() {
+        let mut feeds: Vec<String> = scripts
+            .services
+            .iter()
+            // Not a HAL (those start on demand), not one the vendor keeps off, not a script run by a shell.
+            .filter(|s| !s.disabled && s.interfaces.is_empty() && s.registers.is_empty())
+            .filter(|s| {
+                s.argv.first().is_some_and(|a| !a.ends_with("/sh") && p.feeds(a, s.seclabel.as_deref(), THERMAL))
+            })
+            .map(|s| s.name.clone())
+            .collect();
+        feeds.sort();
+        r.put("helpers", State::Ok, format!("may write the kernel's thermal tree: [{}]", feeds.join(" ")));
+    }
+
     let apexes = files_like(&root.join("vendor/apex"), "", ".apex");
     if apexes.is_empty() {
         r.put("apex", State::Absent, "no vendor APEX files".into());
@@ -721,6 +737,9 @@ fn modules(r: &mut Report, root: &Path) {
 }
 
 /// What Lumen's readers get from the phone folder `dir`.
+/// Where the kernel's thermal framework shows itself in sysfs, as a policy's `genfscon` writes the paths.
+const THERMAL: &[&str] = &["/devices/virtual/thermal", "/class/thermal"];
+
 pub fn report(dir: &Path) -> Report {
     let mut r = Report {
         phone: dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),

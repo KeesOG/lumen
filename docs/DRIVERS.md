@@ -93,3 +93,12 @@ when everything it may write belongs to a hardware block Lumen already runs (the
 What is missing is the map from the policy's types to those blocks without naming a maker's types: through the
 paths the policy labels (`file_contexts`, `genfscon`) against kernel-standard places.
 
+
+**Tried on the corpus, 2026-12-19** (`Rules::feeds`, corpus line `helpers`): a service is a thermal helper when
+its domain may write a type the policy gives to the kernel's thermal tree itself (`/devices/virtual/thermal`,
+`/class/thermal`; a domain that may write all of sysfs is not picked), it is not a HAL and not kept off. On
+the 15 phones that ship a policy this names `thermal_manager` on the reference phone and `thermal-engine` on
+all 7 Qualcomm phones, nothing on 3 Exynos, Unisoc T612 and one Pixel (their thermal policy is a HAL or in
+the kernel). It also names what must not be started by it: Android's own `ueventd` (one phone), a power or
+health HAL that declares no interface in its script (Pixel 6, 9), the vendor's shell scripts (2 phones; not
+run under D63 anyway). So the rule is not yet enough alone; nothing is started by it on a phone yet.

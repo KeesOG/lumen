@@ -41,6 +41,10 @@ pub struct Policy {
     sets: Vec<(String, String)>,
     /// `typetransition source target process domain`.
     transitions: Vec<(String, String, String)>,
+    /// `allow source target (file (… write …))`: who may write files of which type.
+    writes: Vec<(String, String)>,
+    /// `genfscon <filesystem> <path> (… type …)`: the label of a kernel filesystem's path and all under it.
+    genfs: Vec<(String, String, String)>,
     /// Statements that could not be read.
     pub bad: usize,
 }
@@ -148,8 +152,16 @@ impl<'a> Cil<'a> {
 }
 
 /// The statements read; the rest are skipped unparsed.
-const KEPT: &[&str] =
-    &["type", "typeattribute", "typeattributeset", "typealias", "typealiasactual", "allow", "typetransition"];
+const KEPT: &[&str] = &[
+    "type",
+    "typeattribute",
+    "typeattributeset",
+    "typealias",
+    "typealiasactual",
+    "allow",
+    "typetransition",
+    "genfscon",
+];
 
 fn expr(sx: &Sx, depth: usize) -> Option<Expr> {
     if depth > MAX_NEST {
@@ -241,11 +253,19 @@ impl Policy {
             "allow" => {
                 // (allow source target (class (perms…))), or a class-permission name: only property sets kept.
                 let cp = a.get(2)?.list()?;
-                if cp.first().and_then(Sx::atom) == Some("property_service")
-                    && cp.get(1)?.list()?.iter().any(|p| p.atom() == Some("set"))
-                {
+                let class = cp.first().and_then(Sx::atom);
+                let has =
+                    |perm: &str| cp.get(1).and_then(Sx::list).is_some_and(|l| l.iter().any(|p| p.atom() == Some(perm)));
+                if class == Some("property_service") && has("set") {
                     self.sets.push((name(0)?, name(1)?));
+                } else if class == Some("file") && has("write") {
+                    self.writes.push((name(0)?, name(1)?));
                 }
+            }
+            "genfscon" => {
+                // (genfscon sysfs /devices/virtual/thermal (u object_r sysfs_therm ((s0) (s0))))
+                let ty = a.get(2)?.list()?.get(2)?.atom()?.to_string();
+                self.genfs.push((name(0)?, name(1)?, ty));
             }
             "typetransition" => {
                 // The named-file form has five arguments; programs' transitions have four, class `process`.
@@ -298,6 +318,27 @@ impl Policy {
             .iter()
             .find(|(s, t, _)| self.is(exec, t, 0) && self.is(from, s, 0))
             .map(|(_, _, d)| self.resolve(d))
+    }
+
+    /// Whether `domain` may write files of type `ty`.
+    pub fn may_write(&self, domain: &str, ty: &str) -> bool {
+        let (domain, ty) = (self.resolve(domain), self.resolve(ty));
+        self.writes.iter().any(|(s, t)| self.is(ty, t, 0) && self.is(domain, s, 0))
+    }
+
+    /// The types the policy gives to `dir` of kernel filesystem `fs` or to something under it (never one
+    /// given to a directory above it: that is not this directory's own).
+    pub fn types_under(&self, fs: &str, dir: &str) -> Vec<&str> {
+        let dir = dir.trim_end_matches('/');
+        let mut out: Vec<&str> = self
+            .genfs
+            .iter()
+            .filter(|(f, p, _)| f == fs && p.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+            .map(|(_, _, t)| self.resolve(t))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Property-set rules read (for the boot log).
@@ -597,6 +638,15 @@ impl Rules {
         self.transition(INIT_DOMAIN, path)
     }
 
+    /// Whether the program a script starts at `path` (with the script's `seclabel`) may, by the vendor's own
+    /// policy, write what the kernel shows under one of `dirs` of its `sysfs` (paths from the sysfs root, as
+    /// the policy writes them): the vendor's half of that kernel driver (D113). The label must be the
+    /// directory's own, so a domain that may write all of sysfs is not picked by it.
+    pub fn feeds(&self, path: &str, seclabel: Option<&str>, dirs: &[&str]) -> bool {
+        let Some(domain) = self.domain_of_start(path, seclabel) else { return false };
+        dirs.iter().flat_map(|d| self.policy.types_under("sysfs", d)).any(|t| self.policy.may_write(&domain, t))
+    }
+
     /// The domain a process of `from` enters when it runs the program at `path`: the policy's transition, else
     /// `from` itself.
     pub fn domain_after_exec(&self, from: &str, path: &str) -> String {
@@ -668,6 +718,30 @@ mod tests {
         assert!(!p.may_set("nobody", "other_prop"), "not a declared type: not in (all)");
         assert_eq!(p.transition("init", "wmt_launcher_exec"), Some("mtk_wmt_launcher"));
         assert_eq!(p.transition("mtk_hal_wifi", "wmt_launcher_exec"), None);
+    }
+
+    #[test]
+    fn who_may_write_a_kernel_directory_is_read_from_its_own_labels_only() {
+        let mut p = Policy::default();
+        p.read(
+            "(type heat)(type cool)(type sysfs)(type sysfs_heat)(type other)(typeattribute all_sysfs)\n\
+             (typeattributeset all_sysfs (sysfs sysfs_heat))\n\
+             (genfscon sysfs / (u object_r sysfs ((s0) (s0))))\n\
+             (genfscon sysfs /devices/virtual/thermal (u object_r sysfs_heat ((s0) (s0))))\n\
+             (genfscon sysfs /devices/virtual/thermalx (u object_r other ((s0) (s0))))\n\
+             (genfscon proc /devices/virtual/thermal/x (u object_r other ((s0) (s0))))\n\
+             (allow heat sysfs_heat (file (open write)))\n\
+             (allow cool sysfs (file (write)))\n\
+             (allow cool sysfs_heat (file (read open)))\n\
+             (allow cool other (file (write)))\n\
+             (genfscon sysfs)\n(genfscon sysfs /x (u object_r))\n(allow heat other (file))",
+        );
+        assert_eq!(p.types_under("sysfs", "/devices/virtual/thermal/"), ["sysfs_heat"]);
+        assert!(p.types_under("sysfs", "/class/thermal").is_empty());
+        assert!(p.may_write("heat", "sysfs_heat"));
+        // May write the label of all of sysfs, may only read this directory's own: not its writer.
+        assert!(!p.may_write("cool", "sysfs_heat"));
+        assert_eq!(p.bad, 2, "the two broken genfscon lines are counted and left out");
     }
 
     #[test]
