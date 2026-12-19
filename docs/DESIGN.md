@@ -162,6 +162,23 @@ key, and an update must carry it. An app may ship a small vector icon.
 post-quantum ML-DSA-87 plus Ed25519, and both must hold. Key exchange is X25519 plus ML-KEM-768. Every format
 carries an algorithm identifier, so algorithms can be replaced without a format change.
 
+**Against a quantum computer (checked 2026-12-19).** A quantum computer breaks public-key schemes built on
+factoring or elliptic curves (RSA, ECDSA, X25519 alone); it only halves the strength of symmetric ciphers and
+hashes. What Lumen uses, by that measure:
+- *Data at rest*: symmetric only. AES-256-XTS for the data, ChaCha20-Poly1305 (256-bit key) for the wrapped disk
+  key, Argon2id and HKDF-SHA-256 for deriving it. No RSA and no elliptic curve anywhere on the path from PIN to
+  data, so nothing there for such a computer to break; 256-bit keys keep 128 bits against it.
+- *Signatures* (system image, ramdisk, apps): ML-DSA-87 and Ed25519, both must hold. A broken Ed25519 alone
+  forges nothing.
+- *Vendor partitions*: opened by hash-tree roots pinned in Lumen's signed ramdisk (SHA-256). The vendor's own RSA
+  signature on its metadata is not what Lumen trusts.
+- *Not Lumen's and not post-quantum*: the bootloader's own check of what it starts (the maker's RSA, and off on
+  an unlocked phone), and Wi-Fi's handshake (WPA2/WPA3, set by the standard and the access point).
+- *Not built yet*: key exchange (X25519 + ML-KEM-768). No Lumen protocol encrypts over a network today; the first
+  one that does must use the hybrid.
+- *The weak link is not quantum*: a short PIN. Its guesses are slowed by Argon2id and bound to the phone's
+  hardware key where one answers (the phone says which it has).
+
 **Your data (D50 to D53, D56 to D61).** User data is encrypted with AES-256-XTS through the kernel, after a
 self-test proves the kernel really writes standard ciphertext under Lumen's key. The disk key is wrapped by the
 PIN together with a key that cannot leave the phone's hardware, so guessing has to happen on that phone. Where
