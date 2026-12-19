@@ -1,0 +1,178 @@
+//! Speed audit (docs/SPEED.md): times Lumen's processor-heavy parts on the machine it runs on, one line each:
+//! the best of several runs (the least disturbed one), and a rate where one makes sense. Host: `cargo run
+//! --release -p speedbench`; phone: `cargo xtask run speedbench`. Dev only.
+
+use std::hint::black_box;
+use std::time::Instant;
+
+/// Best time of `runs` runs of `f`, in milliseconds.
+fn best(runs: usize, mut f: impl FnMut()) -> f64 {
+    (0..runs)
+        .map(|_| {
+            let t = Instant::now();
+            f();
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn line(name: &str, ms: f64, note: String) {
+    println!("{name:<34} {ms:>9.3} ms  {note}");
+}
+
+/// The kernel's SHA-256 (AF_ALG "hash"): what this chip's own instructions do, as the kernel uses them.
+fn kernel_sha256(data: &[u8]) -> Option<[u8; 32]> {
+    #[repr(C)]
+    struct SockaddrAlg {
+        family: u16,
+        kind: [u8; 14],
+        feat: u32,
+        mask: u32,
+        name: [u8; 64],
+    }
+    unsafe extern "C" {
+        fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+        fn bind(fd: i32, addr: *const SockaddrAlg, len: u32) -> i32;
+        fn accept(fd: i32, addr: *mut u8, len: *mut u32) -> i32;
+        fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
+        fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+        fn close(fd: i32) -> i32;
+    }
+    const AF_ALG: i32 = 38;
+    const SOCK_SEQPACKET: i32 = 5;
+    const MSG_MORE: i32 = 0x8000;
+    let mut addr = SockaddrAlg { family: AF_ALG as u16, kind: [0; 14], feat: 0, mask: 0, name: [0; 64] };
+    addr.kind[..4].copy_from_slice(b"hash");
+    addr.name[..6].copy_from_slice(b"sha256");
+    let mut out = [0u8; 32];
+    // SAFETY: plain socket calls with a valid address structure and buffers of the stated lengths; every
+    // descriptor opened here is closed here.
+    unsafe {
+        let s = socket(AF_ALG, SOCK_SEQPACKET, 0);
+        if s < 0 {
+            return None;
+        }
+        if bind(s, &raw const addr, size_of::<SockaddrAlg>() as u32) != 0 {
+            close(s);
+            return None;
+        }
+        let op = accept(s, std::ptr::null_mut(), std::ptr::null_mut());
+        if op < 0 {
+            close(s);
+            return None;
+        }
+        let mut ok = true;
+        for (i, part) in data.chunks(64 * 1024).enumerate() {
+            let more = if (i + 1) * 64 * 1024 < data.len() { MSG_MORE } else { 0 };
+            ok &= send(op, part.as_ptr(), part.len(), more) == part.len() as isize;
+        }
+        ok &= read(op, out.as_mut_ptr().cast(), 32) == 32;
+        close(op);
+        close(s);
+        ok.then_some(out)
+    }
+}
+
+fn main() {
+    println!(
+        "speedbench on {} ({} cores)",
+        std::env::consts::ARCH,
+        std::thread::available_parallelism().map_or(0, |n| n.get())
+    );
+    let mib = 1024 * 1024;
+
+    // Memory: the floor under every copy and fill (a 720x1560 frame is 4.3 MiB).
+    let frame = 720 * 1560 * 4;
+    let src = vec![7u8; frame];
+    let mut dst = vec![0u8; frame];
+    let t = best(20, || dst.copy_from_slice(black_box(&src)));
+    line("copy one frame (4.3 MiB)", t, format!("{:.0} MiB/s", frame as f64 / mib as f64 / t * 1e3));
+    let t = best(20, || black_box(&mut dst).fill(0x20));
+    line("fill one frame", t, format!("{:.0} MiB/s", frame as f64 / mib as f64 / t * 1e3));
+
+    // Hashing: app images, the boot image and updates are checked with SHA-256.
+    let data = vec![0x5au8; 8 * mib];
+    let mut d = [0u8; 32];
+    let t = best(5, || d = crypto::sha256(black_box(&data)));
+    line("SHA-256, Lumen (libcrux), 8 MiB", t, format!("{:.0} MiB/s", 8.0 / t * 1e3));
+    let mut k = None;
+    let tk = best(5, || k = kernel_sha256(black_box(&data)));
+    match k {
+        Some(k) if k == d => {
+            line("SHA-256, the kernel's, 8 MiB", tk, format!("{:.0} MiB/s, {:.1}x", 8.0 / tk * 1e3, t / tk))
+        }
+        Some(_) => println!("SHA-256, the kernel's: a different digest"),
+        None => println!("SHA-256, the kernel's: not offered (AF_ALG)"),
+    }
+
+    // Signatures: every app install and system image is one hybrid check (D16).
+    let secret = [9u8; 32];
+    let public = crypto::ed25519_public(&secret);
+    let msg = vec![1u8; 4096];
+    if let Some(sig) = crypto::ed25519_sign(&msg, &secret) {
+        let t = best(10, || assert!(crypto::ed25519_verify(black_box(&msg), &public, &sig)));
+        line("Ed25519 verify", t, String::new());
+    }
+    let (sk, vk) = crypto::mldsa87_keypair([3u8; 32]);
+    if let Some(sig) = crypto::mldsa87_sign(&sk, &msg, b"bench", [4u8; 32]) {
+        let t = best(10, || assert!(crypto::mldsa87_verify(black_box(&vk), &msg, b"bench", &sig)));
+        line("ML-DSA-87 verify", t, format!("signature {} bytes", sig.len()));
+    }
+
+    // The PIN stretch: Argon2id on 64 MiB, one pass (the phone uses 1/16 of RAM, at most 128 MiB).
+    let m_kib = 64 * 1024;
+    if let Ok(params) = argon2::Params::new(m_kib, 1, 1, Some(32)) {
+        let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+        let mut memory = vec![argon2::Block::default(); m_kib as usize];
+        let mut out = [0u8; 32];
+        let t = best(3, || {
+            let _ = a.hash_password_into_with_memory(b"123456", b"saltsaltsaltsalt", &mut out, &mut memory);
+        });
+        line("Argon2id, 64 MiB, 1 pass", t, format!("{:.0} MiB/s", 64.0 / t * 1e3));
+    }
+
+    // Text: every glyph is drawn once per size on the processor; every string is laid out.
+    let font = text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).expect("font");
+    let chars: Vec<u16> = (' '..='~').map(|c| font.glyph(c)).collect();
+    for size in [26.0f32, 58.0] {
+        let mut px = 0usize;
+        let t = best(10, || {
+            px = chars.iter().map(|g| text::rasterize(&font, *g, size, 0.0).data.len()).sum();
+        });
+        line(
+            &format!("draw 95 glyphs at {size} px"),
+            t,
+            format!("{:.1} us a glyph, {:.0} ns a pixel", t * 1e3 / 95.0, t * 1e6 / px as f64),
+        );
+    }
+    let para = "The key to your data can be tied to a secret inside this phone's chip. A thief who copies the \
+                storage then cannot try PINs on a fast computer: every guess has to run on this phone.";
+    let t = best(50, || {
+        black_box(text::layout(&font, black_box(para), 26.0, 600.0));
+    });
+    line("lay out a paragraph (190 chars)", t, format!("{:.0} ns a character", t * 1e6 / para.len() as f64));
+    let t = best(50, || {
+        black_box(
+            text::Font::new(black_box(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec())).is_ok(),
+        );
+    });
+    line("open a font", t, String::new());
+
+    // The start-up light (init draws it on the processor, before the GPU is up): one frame, 720x1560.
+    let m = display::Mode { width: 720, height: 1560, stride: 720 * 4, format: display::PixelFormat::RGBA, buffers: 1 };
+    let mut buf = vec![0u8; m.stride * m.height as usize];
+    let (cx, cy) = (360.0, 400.0);
+    let t = best(3, || glow::still(&m, &mut buf, cx, cy));
+    line("start-up light, the whole picture", t, String::new());
+    let g = glow::Gamma::default();
+    let base = buf.clone();
+    let pose = glow::Pose::splash(0.4, true);
+    let t = best(20, || glow::light(&m, &g, black_box(&base), &mut buf, cx, cy, &pose));
+    line("start-up light, one moving frame", t, "a 60 Hz frame is 16.7 ms".into());
+
+    // A screenshot's PNG (dev tools only; here as the measure of a plain byte loop).
+    let t = best(3, || {
+        black_box(pngw::encode(720, 1560, black_box(&buf)).len());
+    });
+    line("PNG of one frame", t, String::new());
+}

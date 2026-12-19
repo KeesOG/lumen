@@ -1,0 +1,18 @@
+[package]
+name = "speedbench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dev benchmark (speed audit, docs/SPEED.md): the processor-heavy parts of Lumen timed on the phone itself, to see what assembly could gain (D5)."
+
+[dependencies]
+crypto = { path = "../crypto" }
+text = { path = "../text" }
+glow = { path = "../glow" }
+display = { path = "../display" }
+pngw = { path = "../pngw" }
+argon2 = { version = "=0.6.0", default-features = false }
+
+[lints]
+workspace = true
