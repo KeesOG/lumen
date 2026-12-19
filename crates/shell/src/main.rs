@@ -962,7 +962,23 @@ fn run(a: Args) -> Result<(), String> {
         }
     }
 
-    let mut floor = power::Floor::detect().ok();
+    // The processor's floor (docs/SPEED.md): said once, so a phone where it cannot be held is seen in the log.
+    let mut floor = match power::Floor::detect() {
+        Ok(f) => {
+            println!(
+                "cpu      {}; the top from a touch until {} ms after",
+                f.describe(),
+                power::Floor::LIFT.as_millis()
+            );
+            Some(f)
+        }
+        Err(e) => {
+            if !a.host {
+                println!("cpu      no floor ({e}): the kernel's governor alone sets the frequency");
+            }
+            None
+        }
+    };
     let mut redraw = false;
     let mut held_by: Vec<String> = vec![];
     let mut history = render::History::default();
@@ -1124,9 +1140,13 @@ fn run(a: Args) -> Result<(), String> {
                 let gap = (t - l) as f64 / 1e6;
                 intervals.push(gap);
                 if gap > 20.0 {
+                    // With the processor's state: a slow frame at a low frequency is the floor's to fix.
+                    let cpu = floor.as_ref().map_or(String::new(), |f| {
+                        format!("; cpu {} MHz, {:?}", f.running_khz().unwrap_or(0) / 1000, f.level())
+                    });
                     println!(
                         "slow     {secs:.2} s: {gap:.1} ms since the last frame (toolkit {:.1}, draw {:.1}, present {:.1} ms; \
-                         {} painted, {} composed)",
+                         {} painted, {} composed{cpu})",
                         (t0 - now) as f64 / 1e6,
                         (t1 - t0) as f64 / 1e6,
                         (t - t1) as f64 / 1e6,
@@ -1198,10 +1218,15 @@ fn run(a: Args) -> Result<(), String> {
         } else {
             // Nothing moves: sleep until input, the next minute, a shot or the end.
             last_drawn = None;
-            if let Some(f) = &mut floor {
-                let _ = f.tick(std::time::Instant::now());
-            }
             let mut wait = 1.0f64;
+            if let Some(f) = &mut floor {
+                let t = std::time::Instant::now();
+                let _ = f.tick(t);
+                // Woken when the floor has to come down: it never stays raised while the phone rests.
+                if let Some(d) = f.next_in(t) {
+                    wait = wait.min(d.as_secs_f64() + 0.001);
+                }
+            }
             if let Some(s) = shots.first() {
                 wait = wait.min(s.0 - secs);
             }
@@ -1276,6 +1301,10 @@ fn run(a: Args) -> Result<(), String> {
             };
             if let Some(b) = &mut sky {
                 b.live.touch(lsys::monotonic_ns());
+            }
+            // A finger on the screen: the cores to the top now, before the work it starts.
+            if let (Some(f), Wake::Input(input::Event::Touch { .. })) = (&mut floor, &e) {
+                let _ = f.touch(std::time::Instant::now());
             }
             if let Some(e) = route(&mut sleep, &mut screen, e, &mut redraw) {
                 feed(&mut ui, e, &seen_tx, &mut app, &mut gpu);

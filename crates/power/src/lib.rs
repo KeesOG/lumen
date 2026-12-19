@@ -97,12 +97,28 @@ pub enum Backend {
     MtkPpm(PathBuf),
 }
 
-/// A CPU floor: raised while busy, released after `linger` without a busy frame, released on drop.
+/// How high the floor is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// The kernel's governor alone decides.
+    Rest,
+    /// Frames are being made: [`Policy::busy_floor`].
+    Busy,
+    /// A finger is on the screen, or just left it: the top. What a touch starts (a page built, text laid out and
+    /// its glyphs drawn) is a burst no governor sees coming: on the reference phone every page change was one
+    /// late frame from cores resting at 900 MHz, and none at the top (docs/SPEED.md).
+    Top,
+}
+
+/// A CPU floor: at the top from a touch until [`Floor::LIFT`] after the last one, at the busy floor while frames
+/// are made and `linger` after, else released. Released on drop.
 pub struct Floor {
     policies: Vec<Policy>,
     backend: Backend,
     linger: Duration,
-    raised: Option<Instant>,
+    busy_at: Option<Instant>,
+    touch_at: Option<Instant>,
+    level: Level,
 }
 
 impl Floor {
@@ -139,7 +155,14 @@ impl Floor {
         } else {
             return Err(io::Error::other("cpufreq ignores scaling_min_freq and no other floor exists"));
         };
-        Ok(Floor { policies, backend, linger: Duration::from_millis(100), raised: None })
+        Ok(Floor {
+            policies,
+            backend,
+            linger: Duration::from_millis(100),
+            busy_at: None,
+            touch_at: None,
+            level: Level::Rest,
+        })
     }
 
     pub fn describe(&self) -> String {
@@ -147,51 +170,120 @@ impl Floor {
         format!("{:?} floor {}", self.backend, floors.join(", "))
     }
 
-    fn set(&self, busy: bool) -> io::Result<()> {
+    /// How long the top is held after the last touch event: a tap's answer (the page it opens) starts when the
+    /// finger lifts and is built within a few frames.
+    pub const LIFT: Duration = Duration::from_millis(300);
+
+    fn set(&self, level: Level) -> io::Result<()> {
         for (i, p) in self.policies.iter().enumerate() {
+            let f = match level {
+                Level::Rest => None,
+                Level::Busy => Some(p.busy_floor()),
+                Level::Top => Some(p.max()),
+            };
             match &self.backend {
-                Backend::Cpufreq => {
-                    let f = if busy { p.busy_floor() } else { p.min() };
-                    fs::write(p.dir.join("scaling_min_freq"), f.to_string())?;
-                }
-                Backend::MtkPpm(knob) => {
-                    let v = if busy { format!("{i} {}", p.busy_floor()) } else { format!("{i} -1") };
-                    fs::write(knob, v)?;
-                }
+                Backend::Cpufreq => fs::write(p.dir.join("scaling_min_freq"), f.unwrap_or(p.min()).to_string())?,
+                Backend::MtkPpm(knob) => fs::write(knob, f.map_or(format!("{i} -1"), |f| format!("{i} {f}")))?,
             }
         }
         Ok(())
     }
 
-    /// A frame is being made now: raise (once) and keep raised.
-    pub fn busy(&mut self, now: Instant) -> io::Result<()> {
-        if self.raised.is_none() {
-            self.set(true)?;
+    /// The level that holds at `now`.
+    fn want(&self, now: Instant) -> Level {
+        let within = |at: Option<Instant>, d: Duration| at.is_some_and(|t| now.saturating_duration_since(t) < d);
+        if within(self.touch_at, Self::LIFT) {
+            Level::Top
+        } else if within(self.busy_at, self.linger) {
+            Level::Busy
+        } else {
+            Level::Rest
         }
-        self.raised = Some(now);
+    }
+
+    /// Writes the level that holds now, if it changed.
+    fn apply(&mut self, now: Instant) -> io::Result<()> {
+        let want = self.want(now);
+        if want != self.level {
+            self.set(want)?;
+            self.level = want;
+        }
         Ok(())
     }
 
-    /// Call when idle (or each loop turn): releases after `linger` without `busy`.
+    /// A touch event arrived: to the top at once, before any of the work it starts.
+    pub fn touch(&mut self, now: Instant) -> io::Result<()> {
+        self.touch_at = Some(now);
+        self.apply(now)
+    }
+
+    /// A frame is being made now: at least the busy floor.
+    pub fn busy(&mut self, now: Instant) -> io::Result<()> {
+        self.busy_at = Some(now);
+        self.apply(now)
+    }
+
+    /// Call each loop turn: lowers the floor when its time has passed.
     pub fn tick(&mut self, now: Instant) -> io::Result<()> {
-        if let Some(t) = self.raised
-            && now.duration_since(t) >= self.linger
-        {
-            self.raised = None;
-            self.set(false)?;
+        self.apply(now)
+    }
+
+    /// How long until the floor has to be lowered (the loop must wake then, or it stays raised while the phone
+    /// rests); None while released.
+    pub fn next_in(&self, now: Instant) -> Option<Duration> {
+        let left = |at: Option<Instant>, d: Duration| at.and_then(|t| (t + d).checked_duration_since(now));
+        match self.level {
+            Level::Rest => None,
+            _ => Some(left(self.touch_at, Self::LIFT).max(left(self.busy_at, self.linger)).unwrap_or(Duration::ZERO)),
         }
-        Ok(())
+    }
+
+    /// The frequency the first policy runs at now, kHz (for a log line about a slow frame).
+    pub fn running_khz(&self) -> Option<u32> {
+        let p = self.policies.first()?;
+        fs::read_to_string(p.dir.join("scaling_cur_freq")).ok()?.trim().parse().ok()
+    }
+
+    pub fn level(&self) -> Level {
+        self.level
     }
 
     pub fn is_raised(&self) -> bool {
-        self.raised.is_some()
+        self.level != Level::Rest
+    }
+}
+
+/// The top held for as long as this lives: for a stretch of work with no touch to announce it (init's start-up
+/// light, drawn on the processor each frame; the PIN check). Released when dropped. Where no floor can be held it
+/// does nothing.
+pub struct TopHold(Option<Floor>);
+
+impl TopHold {
+    pub fn new() -> TopHold {
+        let mut f = Floor::detect().ok();
+        if let Some(f) = &mut f
+            && f.set(Level::Top).is_ok()
+        {
+            f.level = Level::Top;
+        }
+        TopHold(f)
+    }
+
+    pub fn held(&self) -> bool {
+        self.0.as_ref().is_some_and(Floor::is_raised)
+    }
+}
+
+impl Default for TopHold {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl Drop for Floor {
     fn drop(&mut self) {
-        if self.raised.take().is_some() {
-            let _ = self.set(false);
+        if self.level != Level::Rest {
+            let _ = self.set(Level::Rest);
         }
     }
 }
@@ -308,6 +400,40 @@ mod tests {
         assert_eq!(fs::read_to_string(p.join("scaling_min_freq")).unwrap(), "1484000");
         drop(f);
         assert_eq!(fs::read_to_string(p.join("scaling_min_freq")).unwrap(), "900000");
+    }
+
+    #[test]
+    fn a_touch_lifts_to_the_top_at_once_and_the_floor_comes_down_in_steps() {
+        let root = tmp("touch");
+        let p = fake_policy(&root, 0, 2001000);
+        let min = || fs::read_to_string(p.join("scaling_min_freq")).unwrap();
+        let mut f = Floor::detect_at(&root, &root.join("no-ppm")).unwrap();
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!((f.level(), f.next_in(t)), (Level::Rest, None));
+        // The finger comes down: the top, before any frame.
+        f.touch(t).unwrap();
+        assert_eq!((min().as_str(), f.level()), ("2001000", Level::Top));
+        // Frames while it is held change nothing; the loop is told when to look again.
+        f.busy(t + ms(50)).unwrap();
+        assert_eq!((min().as_str(), f.next_in(t + ms(50))), ("2001000", Some(ms(250))));
+        // The lift has passed and frames are still made: down to the busy floor, not to rest.
+        f.busy(t + ms(290)).unwrap();
+        f.tick(t + ms(310)).unwrap();
+        assert_eq!((min().as_str(), f.level(), f.next_in(t + ms(310))), ("1484000", Level::Busy, Some(ms(80))));
+        // No frame for the linger: released.
+        f.tick(t + ms(390)).unwrap();
+        assert_eq!((min().as_str(), f.level(), f.next_in(t + ms(390))), ("900000", Level::Rest, None));
+        // A touch that starts no frame is released after the lift alone.
+        f.touch(t + ms(1000)).unwrap();
+        f.tick(t + ms(1299)).unwrap();
+        assert_eq!(min(), "2001000");
+        f.tick(t + ms(1300)).unwrap();
+        assert_eq!(min(), "900000");
+        // Dropped while lifted: released.
+        f.touch(t + ms(2000)).unwrap();
+        drop(f);
+        assert_eq!(min(), "900000");
     }
 
     #[test]

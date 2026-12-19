@@ -123,11 +123,14 @@ impl Fact {
             Fact::Pin => "The PIN is what unlocks your data. Without one, anyone holding the phone can open it.",
             Fact::KeyHardware => {
                 "The key to your data can be tied to a secret inside this phone's chip. A thief who copies the \
-                 storage then cannot try PINs on a fast computer: every guess has to run on this phone."
+                 storage then cannot try PINs on a fast computer: every guess has to run on this phone, at this \
+                 phone's pace. It does not count guesses: that is the next line."
             }
             Fact::GuessLimit => {
                 "After wrong PINs the phone makes the next try wait, longer each time, and erases the key after \
-                 too many. That stops someone trying every PIN by hand or with a machine."
+                 too many. On some phones a separate secure chip keeps that count, and nothing can skip it. \
+                 Where the system itself keeps it, it stops someone trying PINs on the screen, but not someone \
+                 who starts their own system on the phone: only the time each guess takes slows them."
             }
             Fact::VerifiedStart => {
                 "A phone can refuse to start a system that was changed. That stops someone who had the phone in \
@@ -166,8 +169,8 @@ impl Fact {
             (Fact::KeyHardware, Has) => "The key is tied to this phone's chip",
             (Fact::KeyHardware, Weak) => "The key is guarded by the PIN alone",
             (Fact::KeyHardware, Missing) => "The key is not guarded",
-            (Fact::GuessLimit, Has) => "Wrong PINs wait, then erase the key",
-            (Fact::GuessLimit, Weak) => "Wrong PINs wait, nothing is erased",
+            (Fact::GuessLimit, Has) => "A secure chip counts wrong PINs",
+            (Fact::GuessLimit, Weak) => "Counted by the system, not by a chip",
             (Fact::GuessLimit, Missing) => "No limit: there is no PIN",
             (Fact::VerifiedStart, Has) => "Starts only a checked system",
             (Fact::VerifiedStart, Weak) => "System checked, the phone's lock is open",
@@ -195,6 +198,10 @@ impl Fact {
         match (self, l) {
             (_, Has) => None,
             (Fact::Pin, _) => Some("Set a PIN of six digits or more in Settings, Change PIN."),
+            (Fact::GuessLimit, Weak) => Some(
+                "Use a longer PIN: this phone has no chip that counts guesses, so the PIN's length is what holds \
+                 against someone with the phone and time.",
+            ),
             (Fact::GuessLimit, _) | (Fact::Encryption, _) => Some("Set a PIN: it turns this on."),
             (Fact::Bridge, Weak) => Some("Restart the phone to turn developer mode off."),
             (Fact::Bridge, Missing) => Some("This is a development system. Install a release system to close it."),
@@ -358,14 +365,25 @@ pub fn size(kib: u64) -> String {
     if mib < 1000.0 { format!("{mib:.0} MB") } else { format!("{:.1} GB", mib / 1024.0) }
 }
 
-/// A time span for people: `40 s`, `12 min`, `5 h`, `3 days`.
+/// A time span for people: `40 s`, `12 min`, `5 h`, `3 days`, `4 years`.
 pub fn span(s: u64) -> String {
     match s {
         0..60 => format!("{s} s"),
         60..3600 => format!("{} min", s / 60),
         3600..172_800 => format!("{} h", s / 3600),
-        _ => format!("{} days", s / 86_400),
+        172_800..63_072_000 => format!("{} days", s / 86_400),
+        _ => format!("{} years", s / 31_536_000),
     }
+}
+
+/// How long trying every PIN of 4, 6 and 8 digits takes at `secs` a guess (half of it on average): the plain
+/// measure of what a PIN's length is worth on this phone.
+pub fn every_pin(secs: f64) -> String {
+    let all = |digits: i32| {
+        let s = 10f64.powi(digits) * if secs > 0.0 { secs } else { 0.0 };
+        if s < 1.0 { "under a second".to_string() } else { span(s.min(1e18) as u64) }
+    };
+    format!("4 digits {}, 6 digits {}, 8 digits {}", all(4), all(6), all(8))
 }
 
 #[cfg(test)]
@@ -480,5 +498,10 @@ mod tests {
             (span(40), span(12 * 60 + 5), span(5 * 3600), span(3 * 86_400)),
             ("40 s".into(), "12 min".into(), "5 h".into(), "3 days".into())
         );
+        assert_eq!(span(4 * 31_536_000 + 5), "4 years");
+        // A second a guess on the phone; a million guesses a second on other computers.
+        assert_eq!(every_pin(1.0), "4 digits 2 h, 6 digits 11 days, 8 digits 3 years");
+        assert_eq!(every_pin(1e-6), "4 digits under a second, 6 digits 1 s, 8 digits 1 min");
+        assert_eq!(every_pin(f64::NAN), every_pin(-1.0));
     }
 }

@@ -14,6 +14,11 @@ pub struct Seen {
     pub pin: bool,
     /// Kernel switches set, not in this kernel, refused ([`crate::harden::apply`]); None: not run.
     pub switches: Option<(usize, usize, usize)>,
+    /// What one PIN guess costs an attacker in seconds, and whether guessing needs this phone
+    /// ([`crate::userdata::guess_seconds`]).
+    pub guess: Option<(f64, bool)>,
+    /// The guard's own hardware counts wrong PINs (`KeyGuard::limits_guesses`): no guard Lumen has does yet.
+    pub chip_counts: bool,
     /// A development system: the bridge is open (D42).
     pub dev_build: bool,
     /// Developer mode is on for this boot (D62).
@@ -41,23 +46,37 @@ pub fn report(s: &Seen) -> Vec<Item> {
         )),
     }
     v.push(item(Fact::Pin, if s.pin { Level::Has } else { Level::Missing }, String::new()));
+    // What a PIN's length is worth here: the time to try them all at this phone's cost of a guess.
+    let worth = s.guess.map(|(secs, here)| {
+        let all = health::every_pin(secs);
+        if here {
+            format!("Trying every PIN, on this phone only: {all}.")
+        } else {
+            format!("Trying every PIN on other computers: {all}.")
+        }
+    });
     if let Some((g, _)) = s.data {
         let (level, detail) = match g {
-            Guard::Keymaster => (Level::Has, "wrapped by a key that never leaves the phone's secure world (TEE)"),
-            Guard::Chip => (Level::Has, "wrapped under the PIN through the chip's own key engine, with Argon2id"),
-            Guard::Pin => {
-                (Level::Weak, "wrapped under the PIN with Argon2id; no hardware key Lumen can use on this phone")
-            }
-            Guard::None => (Level::Missing, "no hardware keystore and no PIN"),
+            Guard::Keymaster => (Level::Has, "Wrapped by a key that never leaves the phone's secure world (TEE)."),
+            Guard::Chip => (Level::Has, "Wrapped under the PIN through the chip's own key engine, with Argon2id."),
+            Guard::Pin => (Level::Weak, "Wrapped under the PIN with Argon2id; no hardware key Lumen can use here."),
+            Guard::None => (Level::Missing, "No hardware keystore and no PIN."),
         };
-        v.push(item(Fact::KeyHardware, level, detail.into()));
+        let worth = worth.clone().filter(|_| matches!(g, Guard::Chip | Guard::Pin));
+        let parts: Vec<String> = [Some(detail.to_string()), worth].into_iter().flatten().collect();
+        v.push(item(Fact::KeyHardware, level, parts.join(" ")));
     }
-    let limit = if s.pin {
-        (Level::Has, format!("the {}th wrong PIN in a row erases the key", crate::userdata::WIPE_AT))
-    } else {
-        (Level::Missing, String::new())
+    // The count of wrong PINs: a chip's own (nothing skips it), or the system's in the data header (D61), which
+    // holds on the screen but not against someone who starts their own system on the phone.
+    let erase = format!("The {}th wrong PIN in a row erases the key", crate::userdata::WIPE_AT);
+    let limit = match (s.pin, s.chip_counts) {
+        (false, _) => (Level::Missing, String::new()),
+        (true, true) => (Level::Has, format!("{erase}; a secure chip keeps the count.")),
+        (true, false) => {
+            (Level::Weak, format!("{erase}; the system keeps the count, no chip does. {}", worth.unwrap_or_default()))
+        }
     };
-    v.push(item(Fact::GuessLimit, limit.0, limit.1));
+    v.push(item(Fact::GuessLimit, limit.0, limit.1.trim().to_string()));
     // Fact::VerifiedStart: init does not read the bootloader's lock state yet, so it is not reported.
     v.push(item(Fact::Sandbox, Level::Has, "own user, namespaces, a system-call filter and limits per app".into()));
     v.push(item(Fact::SignedApps, Level::Has, "signature checked at install, every block checked when read".into()));
@@ -125,6 +144,8 @@ fn see() -> Seen {
     Seen {
         data,
         pin: matches!(crate::userdata::ask(), Ok(crate::userdata::Ask::Pin { .. })),
+        guess: Some(crate::userdata::guess_seconds()),
+        chip_counts: false,
         switches: crate::harden::applied(),
         dev_build: cfg!(feature = "dev"),
         developer: std::path::Path::new(lumproto::auth::DEV_DIR).exists(),
@@ -155,17 +176,19 @@ mod tests {
             kernel: "6.12.1".into(),
             ..Seen::default()
         };
-        for f in [
-            Fact::Encryption,
-            Fact::Pin,
-            Fact::KeyHardware,
-            Fact::GuessLimit,
-            Fact::Sandbox,
-            Fact::KernelSwitches,
-            Fact::Bridge,
-        ] {
+        for f in [Fact::Encryption, Fact::Pin, Fact::KeyHardware, Fact::Sandbox, Fact::KernelSwitches, Fact::Bridge] {
             assert_eq!(level(&good, f), Level::Has, "{f:?}");
         }
+        // The count of wrong PINs is "on" only where a chip keeps it; kept by the system it is weak, and the
+        // page says what the PIN's length is worth.
+        assert_eq!(level(&good, Fact::GuessLimit), Level::Weak);
+        assert_eq!(level(&Seen { chip_counts: true, ..good.clone() }, Fact::GuessLimit), Level::Has);
+        let timed = Seen { guess: Some((1.0, true)), ..good.clone() };
+        let r = Report { items: report(&timed), numbers: Numbers::default() };
+        let d = &r.item(Fact::GuessLimit).unwrap().detail;
+        assert!(d.contains("no chip does") && d.contains("on this phone only: 4 digits 2 h, 6 digits 11 days"), "{d}");
+        assert!(d.len() <= health::MAX_DETAIL && r.item(Fact::KeyHardware).unwrap().detail.len() <= health::MAX_DETAIL);
+        assert_eq!(Report::parse(&r.lines()), r, "nothing is cut on the way to the shell");
         // Never claimed: the start is not checked by init yet, and no kernel gets fixes from Lumen.
         assert_eq!((level(&good, Fact::VerifiedStart), level(&good, Fact::Kernel)), (Level::Unknown, Level::Weak));
         // A phone with no hardware key Lumen can use: said as weak, not hidden.

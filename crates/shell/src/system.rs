@@ -1082,9 +1082,15 @@ pub fn fake_health() -> health::Report {
             item(
                 Fact::KeyHardware,
                 Level::Has,
-                "wrapped under the PIN through the chip's own key engine, with Argon2id",
+                "Wrapped under the PIN through the chip's own key engine, with Argon2id. Trying every PIN, on this \
+                 phone only: 4 digits 2 h, 6 digits 11 days, 8 digits 3 years.",
             ),
-            item(Fact::GuessLimit, Level::Has, "the 20th wrong PIN in a row erases the key"),
+            item(
+                Fact::GuessLimit,
+                Level::Weak,
+                "The 20th wrong PIN in a row erases the key; the system keeps the count, no chip does. Trying \
+                 every PIN, on this phone only: 4 digits 2 h, 6 digits 11 days, 8 digits 3 years.",
+            ),
             item(Fact::Sandbox, Level::Has, "own user, namespaces, a system-call filter and limits per app"),
             item(Fact::SignedApps, Level::Has, "signature checked at install, every block checked when read"),
             item(Fact::KernelSwitches, Level::Weak, "7 set, 2 not in this kernel, 0 refused"),

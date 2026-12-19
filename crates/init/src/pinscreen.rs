@@ -541,7 +541,10 @@ pub fn run(
             paint.draw(&pad, d.back(), true);
             d.present()?;
             tries += 1;
+            // The check is work on the processor (the PIN stretch) with the owner waiting: at the top frequency.
+            let top = power::TopHold::new();
             let r = attempt(&pin);
+            drop(top);
             lsys::wipe(&mut pin);
             match r {
                 Ok(line) => {

@@ -21,10 +21,9 @@ dev only: best of several runs on the phone), `perf` on the PC. Nothing here is 
 
 ### A frame (shell)
 - At rest nothing is drawn. Moving frames: toolkit 0.2–0.4 ms, draw 0.5–2 ms of processor, the rest is the GPU.
-- A page that appears: toolkit 4.5 ms + draw 5.5 ms (12 layers painted) on a processor that sits at 900 MHz, and
-  the frame is late (33 ms). **With the processor held at 2.0 GHz (governor `performance`) the same page opens
-  with no late frame: 0 of 6 against 6 of 6**, repeated in both orders. The cause of these late frames is the
-  frequency the kernel's governor (`schedplus`) leaves the cores at when a touch arrives, not the code's speed.
+- A page that appears: toolkit 3.9–4.5 ms + draw 5.5 ms (12 layers painted), then 24 ms in present, and the
+  frame is late (33 ms), at any processor frequency (finding 1: the first reading, that frequency was the
+  cause, was wrong).
 - The first time a page's text shows, draw is 12.2 ms instead of 5.5: about 7 ms of new glyphs.
 - PC profile of the shell opening pages 30 times (`perf`, own code only): no function stands out. The largest
   are the frame loop 1.0 %, the renderer's frame 0.6 %, SipHash of the standard hash maps 0.8 %, springs 0.5 %.
@@ -47,11 +46,19 @@ dev only: best of several runs on the phone), `perf` on the PC. Nothing here is 
 
 ## 2. Findings, largest gain first
 
-1. **Processor frequency at a touch (not assembly).** One late frame at every page change comes from the cores
-   idling at 900 MHz. A short lift of the lowest frequency when a finger comes down (the kernel-standard
-   `scaling_min_freq` of each cpufreq policy, so generic, D15) removes them: measured above with the crude form
-   (always at full). Cost: power while the finger is down. **DECISION** for the maintainer: how long and how
-   high. No code speed-up comes close to this.
+1. **Processor frequency (built; the audit's first reading was wrong).** The audit first said the late frame at
+   every page change came from cores resting at 900 MHz (0 late of 6 with governor `performance`). **That did
+   not reproduce:** with the floor built (below) and the frequency logged with every slow frame, opening Phone
+   health is late in 20 of 20 tries at a confirmed 2001 MHz, under `schedplus` and under `performance` alike
+   (toolkit 3.9, draw 5.7, present 24 ms; 12 layers painted, 18 composed). The cause is the frame itself: 9.6 ms
+   of processor work and then 12 layers for the GPU in one frame. Open, with task H1 (paint the page ahead over
+   frames; the stashed renderer change is a first try, unproven).
+   What the floor does give, measured: the start-up light **7 late frames of 22 -> 2**; a new page's toolkit
+   time 4.5 -> 3.9 ms. Built: `power::Floor` has three levels (rest; the busy floor while frames are made; the
+   top from a touch until 300 ms after the last one), the loop wakes to lower it, and `power::TopHold` holds the
+   top while init's start-up light plays and while a PIN is checked. Backends as before (cpufreq's
+   `scaling_min_freq`, or the vendor's limit owner where the kernel ignores that); the shell logs which one it
+   found, or that none can be held. Proven on the reference phone only.
 2. **The shell starts after the Wi-Fi chip is ready.** In the boot log 1.4 s pass between the vendor's
    drivers being started and wifid and the shell being started, filled by the Wi-Fi chip's firmware load; the
    shell needs no Wi-Fi to draw. If the order in init is the cause (read from the log, not yet from the
@@ -93,6 +100,6 @@ dev only: best of several runs on the phone), `perf` on the PC. Nothing here is 
   audit changes it.
 
 ## 4. Order proposed
-1 (touch lift, after the decision), 2 (start order), then candidate A (start-up light in NEON, with the Rust
+1 is built; next the late frame of a new page (H1), 2 (start order), then candidate A (start-up light in NEON, with the Rust
 loop kept as the generic path and the check that both give the same picture), then B. 5 and 6 wait for a
 verified implementation.

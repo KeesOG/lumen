@@ -51,6 +51,12 @@ impl Drop for Splash {
 
 fn run(bloom: bool, stop: &AtomicBool) -> std::io::Result<String> {
     let opened = Instant::now();
+    // Every frame of the light is drawn on the processor (16 ms at the top frequency on the reference phone,
+    // docs/SPEED.md): the cores are held there while it plays.
+    let top = power::TopHold::new();
+    if !top.held() {
+        crate::log("splash: no processor floor can be held here: the governor alone sets the frequency");
+    }
     let mut d = crate::devnodes::open_display(&|| stop.load(Ordering::SeqCst))?;
     let m = d.mode();
     let g = Gamma::new();
