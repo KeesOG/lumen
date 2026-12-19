@@ -715,4 +715,13 @@ fn a_hidden_layer_waits_for_a_frame_with_room_and_is_painted_all_the_same_when_n
     let corner = [Rect::new(0.0, 0.0, 40.0, 40.0)];
     let (st, _) = draw(&ctx, &mut screen, &mut r, &s, Some(&corner));
     assert_eq!((st.painted, r.waiting().len()), (1, 0));
+    // The same quiet frame, but the toolkit has already used most of it (it built a new page): the page waits
+    // for the next frame, which paints it.
+    let third = s.add([0.0, 0.0], [w, h], card([0.0, 1.0, 1.0, 1.0]));
+    s.place(third).unwrap().opacity = 0.0;
+    r.used(9.0);
+    let (st, _) = draw(&ctx, &mut screen, &mut r, &s, Some(&corner));
+    assert_eq!((st.painted, r.waiting()), (0, &[third][..]));
+    let (st, _) = draw(&ctx, &mut screen, &mut r, &s, Some(&corner));
+    assert_eq!((st.painted, r.waiting().len()), (1, 0), "told for one frame only");
 }

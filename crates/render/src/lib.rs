@@ -685,6 +685,11 @@ pub trait Renderer {
     /// within a budget per frame (D36). What shows it (a group's fade, a colour change) starts only once it is
     /// ready (the toolkit reads this after each frame).
     fn waiting(&self) -> &[LayerId];
+
+    /// Tells the renderer how long the frame it is about to draw has already taken on the processor (the
+    /// toolkit building a new page): time the frame cannot spend painting ahead (D36). Holds for the next
+    /// [`Renderer::frame`] only.
+    fn used(&mut self, _ms: f32) {}
 }
 
 #[cfg(test)]

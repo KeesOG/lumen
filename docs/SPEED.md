@@ -51,8 +51,13 @@ dev only: best of several runs on the phone), `perf` on the PC. Nothing here is 
    not reproduce:** with the floor built (below) and the frequency logged with every slow frame, opening Phone
    health is late in 20 of 20 tries at a confirmed 2001 MHz, under `schedplus` and under `performance` alike
    (toolkit 3.9, draw 5.7, present 24 ms; 12 layers painted, 18 composed). The cause is the frame itself: 9.6 ms
-   of processor work and then 12 layers for the GPU in one frame. Open, with task H1 (paint the page ahead over
-   frames; the stashed renderer change is a first try, unproven).
+   of processor work and then 12 layers for the GPU in one frame. **Fixed in the renderer:** its room for
+   painting ahead (D36) counted GPU work only, so the frame in which the toolkit built the page also painted the
+   page's hidden layers. Processor time the frame has already used (told by the shell, `Renderer::used`, plus
+   the renderer's own) now comes off that room; the layers are painted in the next frames, as meant. On the
+   reference phone: opening Phone health **0 late in 8** (before: 8 in 8); over 21 more changes (protection
+   pages, Settings and Hello opened and closed) 1 late frame (a page of long text shown the first time: 1
+   layer painted, draw 6.4 ms; open).
    What the floor does give, measured: the start-up light **7 late frames of 22 -> 2**; a new page's toolkit
    time 4.5 -> 3.9 ms. Built: `power::Floor` has three levels (rest; the busy floor while frames are made; the
    top from a touch until 300 ms after the last one), the loop wakes to lower it, and `power::TopHold` holds the

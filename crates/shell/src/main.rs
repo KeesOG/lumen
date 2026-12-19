@@ -1120,6 +1120,7 @@ fn run(a: Args) -> Result<(), String> {
             redraw = false;
             let fbo = screen.target(&ctx);
             let t0 = lsys::monotonic_ns();
+            r.used(t0.saturating_sub(now) as f32 / 1e6);
             let st = r.frame(&ui.scene, fbo, [mode.width, mode.height], screen.bgr(), clip.as_deref())?;
             ui.waiting(r.waiting());
             if a.finish {

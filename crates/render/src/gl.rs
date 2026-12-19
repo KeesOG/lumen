@@ -335,6 +335,8 @@ pub struct Gles {
     waiting: Vec<LayerId>,
     /// Frames in a row that had layers to paint ahead and no room for any ([`PATIENCE`]).
     starved: u32,
+    /// Processor time the frame to come has used before the renderer ([`Renderer::used`]), ms.
+    used: f32,
 }
 
 /// What a frame can do and still be on time (D36), in screens of fresh painting: layers that don't show yet are
@@ -349,6 +351,13 @@ const EACH: f32 = 0.045;
 /// Frames a layer painted ahead waits for a frame with room before it is painted all the same (so it always gets
 /// there, under something that never stops moving): half a second at 60 Hz, the style's longest spring.
 const PATIENCE: u32 = 30;
+/// Processor time a frame may have used before its painting is decided and still have all of [`CAPACITY`], ms:
+/// what a moving frame takes on that phone (toolkit 0.2–0.4 ms, the renderer's own start under 2). Time beyond
+/// it comes off what is painted ahead at [`SCREEN_MS`]: the frame in which the toolkit builds a new page (4 ms
+/// there) painted twelve of its hidden layers as well and was late, every time (docs/SPEED.md).
+const FREE_MS: f32 = 2.0;
+/// What painting one screen takes on that phone, ms ([`CAPACITY`]): turns processor time into screens.
+const SCREEN_MS: f32 = 8.0;
 
 impl Gles {
     pub fn new(ctx: &Context) -> Result<Gles, String> {
@@ -467,6 +476,7 @@ impl Gles {
             pages: vec![],
             waiting: vec![],
             starved: 0,
+            used: 0.0,
         })
     }
 
@@ -994,6 +1004,10 @@ impl Renderer for Gles {
         &self.waiting
     }
 
+    fn used(&mut self, ms: f32) {
+        self.used = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+    }
+
     fn frame(
         &mut self,
         scene: &Scene,
@@ -1003,6 +1017,7 @@ impl Renderer for Gles {
         clip: Option<&[Rect]>,
     ) -> Result<FrameStats, String> {
         let mut stats = FrameStats::default();
+        let (began, before) = (std::time::Instant::now(), std::mem::take(&mut self.used));
         // Caches of removed layers go.
         let gl = self.gl;
         let gone: Vec<LayerId> = self.cache.keys().filter(|id| scene.get(**id).is_none()).copied().collect();
@@ -1068,6 +1083,9 @@ impl Renderer for Gles {
         }
         // Hidden layers this frame has no room for: they wait, and so does what shows them (a colour change).
         // One that has waited out its patience is painted all the same, alone.
+        // The processor time this frame has used so far comes off the room for them.
+        let late = before + began.elapsed().as_secs_f32() * 1000.0;
+        spent += (late - FREE_MS).max(0.0) / SCREEN_MS;
         let mut left = vec![];
         let mut got = 0;
         for (n, &i) in ahead.iter().enumerate() {
