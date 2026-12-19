@@ -278,6 +278,60 @@ impl Hashtree {
     }
 
     /// The sectors (512 bytes) dm-verity serves: the data part only.
+    /// The hash tree over `data` (a whole number of 4096-byte blocks) as the kernel's dm-verity reads it
+    /// (version 1, SHA-256, salt in front of every block): the values for `partition` and the tree's bytes, to
+    /// be written right after the data. Levels top first, each level's last block filled with zeros. For
+    /// Lumen's own images (D103); `sha256` is the caller's (D16: no hash of ours). None for data that is not whole
+    /// blocks, or under two of them.
+    pub fn build(
+        partition: &str,
+        data: &[u8],
+        salt: &[u8],
+        sha256: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Option<(Hashtree, Vec<u8>)> {
+        const BLOCK: usize = 4096;
+        if data.is_empty() || !data.len().is_multiple_of(BLOCK) {
+            return None;
+        }
+        let hash_blocks = |blocks: &[u8]| -> Vec<u8> {
+            let mut level = Vec::new();
+            let mut salted = salt.to_vec();
+            for b in blocks.chunks(BLOCK) {
+                salted.truncate(salt.len());
+                salted.extend_from_slice(b);
+                level.extend_from_slice(&sha256(&salted));
+            }
+            level.resize(level.len().div_ceil(BLOCK).saturating_mul(BLOCK), 0);
+            level
+        };
+        // As the kernel counts: a level per factor of 128 blocks, none for a single block (whose own hash would
+        // be the root, with no tree to read: not built here).
+        let mut levels: Vec<Vec<u8>> = Vec::new();
+        while levels.last().map_or(data.len(), Vec::len) > BLOCK {
+            let next = hash_blocks(levels.last().map_or(data, Vec::as_slice));
+            levels.push(next);
+        }
+        let mut salted = salt.to_vec();
+        salted.extend_from_slice(levels.last()?);
+        let root = sha256(&salted).to_vec();
+        let tree: Vec<u8> = levels.iter().rev().flatten().copied().collect();
+        let size = u64::try_from(data.len()).ok()?;
+        let values = Hashtree {
+            partition: partition.to_string(),
+            version: 1,
+            image_size: size,
+            tree_offset: size,
+            data_block: 4096,
+            hash_block: 4096,
+            fec_roots: 0,
+            fec_offset: 0,
+            algorithm: "sha256".into(),
+            salt: salt.to_vec(),
+            root,
+        };
+        Some((values, tree))
+    }
+
     /// Whether a partition of `size` bytes can be the image these values describe: the data, its hash tree and
     /// its error-correction data all lie inside it. False for a partition that was replaced by a smaller image
     /// since the values were made (D47 (3)).
@@ -365,6 +419,42 @@ mod tests {
         h.resize(HEADER + auth + 16, 0);
         h.extend(desc);
         h
+    }
+
+    /// Roots and trees made by `veritysetup format --hash sha256 --salt 0102aabb --data-block-size 4096
+    /// --hash-block-size 4096 --no-superblock` (cryptsetup 2.x) over the same bytes: two and three levels.
+    #[test]
+    fn a_built_tree_is_the_one_the_standard_tool_makes() {
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let data = |blocks: usize| (0..blocks * 4096).map(|i| ((i * 7) ^ (i >> 8)) as u8).collect::<Vec<u8>>();
+        let salt = [0x01, 0x02, 0xaa, 0xbb];
+        for (blocks, root, tree_sha, tree_len) in [
+            (
+                129,
+                "e7b02ed76b7c3ed6c19220e6bb07e928c2e7ec2aa4a227da44d351c10a58c99e",
+                "02840150e2a3dded6edb4f56f83903d08bfab857bb3ebe68f42fa37799bec540",
+                12288,
+            ),
+            (
+                128 * 128 + 1,
+                "916566cd950113b13dfe7fa57047d1cd6c8b5bba23a222ece3818d0f88fc42be",
+                "b93559036588da2c0b0570c6aa1669ec9fb5c37a9f1e7475abb614d1b23af624",
+                540672,
+            ),
+        ] {
+            let d = data(blocks);
+            let (t, tree) = Hashtree::build("lumen", &d, &salt, crypto::sha256).unwrap();
+            assert_eq!(hex(&t.root), root);
+            assert_eq!((tree.len(), hex(&crypto::sha256(&tree)).as_str()), (tree_len, tree_sha));
+            // What init checks before it maps the partition, and the line the ramdisk carries.
+            assert_eq!(t.top_matches(&tree[..4096], crypto::sha256), Some(true));
+            assert!(t.fits((d.len() + tree.len()) as u64) && !t.fits(d.len() as u64 - 1));
+            assert_eq!(Hashtree::from_pin_line(&t.pin_line()).unwrap().root, t.root);
+        }
+        // Not whole blocks, nothing, one block: no tree.
+        assert!(Hashtree::build("x", &[0; 4097], &salt, crypto::sha256).is_none());
+        assert!(Hashtree::build("x", &[], &salt, crypto::sha256).is_none());
+        assert!(Hashtree::build("x", &[0; 4096], &salt, crypto::sha256).is_none());
     }
 
     #[test]

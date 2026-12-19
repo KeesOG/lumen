@@ -107,6 +107,8 @@ impl Pins {
         }
         match (self.signed.get(at), self.phone.get(at)) {
             (Some(r), _) => pick(r),
+            // Lumen's own programs: never on the installer's word (D103, D104 (2)).
+            (None, _) if at == PROGRAMS => Pin::None,
             (None, Some(Ok(t))) if !t.fits(size) => Pin::Replaced,
             (None, Some(r)) => pick(r),
             (None, None) => Pin::None,
@@ -162,7 +164,13 @@ fn super_node(boot: &props::Boot) -> Option<String> {
 const STORAGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The partitions a phone without `super` keeps its system and vendor files on (Treble's names), in mount order.
-const PLAIN: [&str; 5] = ["system", "vendor", "odm", "product", "system_ext"];
+const PLAIN: [&str; 6] = ["system", "vendor", "odm", "product", "system_ext", PROGRAMS];
+
+/// The partition that holds Lumen's programs (D103), a logical one in `super` or a plain one by that name. It
+/// is opened only through dm-verity with the root from the signed ramdisk, and mounted where the ramdisk would
+/// otherwise carry the programs itself.
+pub const PROGRAMS: &str = "lumen";
+const PROGRAMS_AT: &str = "/lumen/bin";
 
 /// The nodes to try for the plain partition `name`: the booted slot's first, then the unslotted one (a phone with
 /// slots may keep `odm` in one copy).
@@ -272,7 +280,13 @@ fn mount_at(
     pins: &Pins,
 ) -> io::Result<String> {
     let size = File::open(&node).and_then(|mut f| f.seek(io::SeekFrom::End(0)))?;
-    let (verity, major, minor) = match pins.choose(at, size) {
+    let pin = pins.choose(at, size);
+    if at == PROGRAMS && !matches!(pin, Pin::Values(_)) {
+        return Err(other(
+            "Lumen's programs are opened only with the root the signed ramdisk carries: not mounted".into(),
+        ));
+    }
+    let (verity, major, minor) = match pin {
         Pin::None => ("unverified", major, minor),
         Pin::Replaced => ("unverified (not the image the phone's values describe: replaced)", major, minor),
         Pin::Broken(e) => return Err(other(format!("pinned values do not read ({e}): not mounted"))),
@@ -312,7 +326,11 @@ fn mount_at(
         }
     };
     let fs_type = fs_type(&read_head(&node, 2048)?).ok_or_else(|| other("unknown filesystem".into()))?;
-    let target = if at == "system" { "/system_root".to_string() } else { format!("/{at}") };
+    let target = match at {
+        "system" => "/system_root".to_string(),
+        PROGRAMS => PROGRAMS_AT.to_string(),
+        _ => format!("/{at}"),
+    };
     // The partition table names its partitions and is not verified yet (D19): one called "dev", "proc" or "lumen"
     // must not be mounted over ours. A mount point is a directory with nothing in it.
     fs::create_dir_all(&target)?;
@@ -383,6 +401,10 @@ mod tests {
         assert_eq!(pins.choose("system", 1 << 20), Pin::None);
         // The signed file's values are not second-guessed by size (the kernel refuses a wrong map).
         assert_eq!(root(pins.choose("vendor", 16)), Some(0xab));
+        // Lumen's own programs are never opened on the installer's word.
+        let conf = format!("verity={}\n", pin(PROGRAMS, "aa"));
+        assert_eq!(Pins::new("", &conf).choose(PROGRAMS, 1 << 20), Pin::None);
+        assert_eq!(root(Pins::new(&pin(PROGRAMS, "bb"), &conf).choose(PROGRAMS, 1 << 20)), Some(0xbb));
         // Nothing in the file: only the signed values.
         assert_eq!(Pins::new(&signed, "").choose("product", 417792), Pin::None);
     }

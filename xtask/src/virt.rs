@@ -40,6 +40,8 @@ enum Disk {
     WithCard,
     /// The virtio disk, started the way the installer's `try` starts a phone.
     Try,
+    /// The virtio disk after someone changed one byte of the hash tree of Lumen's programs partition (D103).
+    Tampered,
 }
 /// How long the virtual phone gets (the CPU is emulated: a start takes about half a minute).
 const LIMIT: Duration = Duration::from_secs(240);
@@ -116,7 +118,7 @@ fn sh(cmd: &mut Command) -> R<String> {
 }
 
 /// A disk with a GPT and ext4 partitions made from small trees; each tree's `build.prop` names its partition.
-fn disk(dir: &Path) -> R<PathBuf> {
+fn disk(dir: &Path, programs: &[u8]) -> R<(PathBuf, u64)> {
     let path = dir.join("disk.img");
     let _ = fs::remove_file(&path);
     sh(Command::new("truncate").arg("-s").arg("160M").arg(&path))?;
@@ -125,7 +127,7 @@ fn disk(dir: &Path) -> R<PathBuf> {
     let table: String = parts
         .iter()
         .map(|p| format!("name={p}, size=32M\n"))
-        .chain(["name=userdata, size=16M\n".to_string()])
+        .chain(["name=userdata, size=16M\n".to_string(), "name=lumen, size=8M\n".to_string()])
         .collect();
     let mut sfdisk = Command::new("sfdisk")
         .arg("-q")
@@ -174,7 +176,17 @@ fn disk(dir: &Path) -> R<PathBuf> {
     let mut f = fs::OpenOptions::new().write(true).open(&path).map_err(|e| e.to_string())?;
     f.seek(SeekFrom::Start(start * 512)).map_err(|e| e.to_string())?;
     f.write_all(&b"another system's data ".repeat(190_000)).map_err(|e| e.to_string())?;
-    Ok(path)
+    // Lumen's programs partition (D103): the image with its hash tree, as set-up mode will write it.
+    let line = dump.lines().find(|l| l.contains("name=\"lumen\"")).ok_or("sfdisk -d: lumen")?;
+    let at: u64 = line
+        .split("start=")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.trim().parse().ok())
+        .ok_or("sfdisk -d: start of lumen")?;
+    f.seek(SeekFrom::Start(at * 512)).map_err(|e| e.to_string())?;
+    f.write_all(programs).map_err(|e| e.to_string())?;
+    Ok((path, at * 512))
 }
 
 pub fn run(device: &str) -> R<()> {
@@ -241,7 +253,11 @@ pub fn run(device: &str) -> R<()> {
     let init = build_as(device, "lumen-init", true)?;
     a.file("init", 0o755, &fs::read(&init).map_err(|e| format!("{}: {e}", init.display()))?);
     a.file("lumen/boot.conf", 0o644, b"# written by `cargo xtask virt`\nbuild=dev\n");
-    a.file("lumen/verity", 0o644, b"");
+    // D103: a programs partition with one file in it, its root in the signed pin file.
+    let hello = ("lumen/bin/hello".to_string(), b"a program of Lumen's, read through dm-verity\n".to_vec());
+    let (programs, values) = crate::programs_image(&[hello])?;
+    a.dir("lumen/bin");
+    a.file("lumen/verity", 0o644, format!("{}\n", values.pin_line()).as_bytes());
     let archive = a.finish();
     let vendor = bootimg::gki::VendorBoot::parse(&vendor_boot)?;
     let old = bootimg::gki::Boot::parse(&init_boot)?;
@@ -276,7 +292,7 @@ pub fn run(device: &str) -> R<()> {
     initrd.extend_from_slice(&tried[bootimg::gki::Boot::parse(&tried)?.ramdisk]);
     initrd.extend_from_slice(&bootconfig_trailer(initrd.len(), &config));
     fs::write(dir.join("initrd-try"), &initrd).map_err(|e| e.to_string())?;
-    let disk = disk(&dir)?;
+    let (disk, programs_at) = disk(&dir, &programs)?;
     println!(
         "virt: kernel {} MiB (from boot v4), vendor ramdisk {} KiB + Lumen's {} KiB as {packing:?} (init_boot v4), \
          bootconfig {} bytes",
@@ -286,15 +302,25 @@ pub fn run(device: &str) -> R<()> {
         config.len()
     );
 
-    // Step 3: the phone, three times.
+    // Step 3: the phone, once per case.
     let runs = [
         ("virtio disk", Disk::Virtio),
         ("USB disk, plugged in late", Disk::LateUsb),
         ("a card with the same partition names", Disk::WithCard),
         ("try mode: started once from memory on a phone with another system's data", Disk::Try),
+        ("one byte of the programs partition's hash tree changed", Disk::Tampered),
     ];
     for (name, kind) in runs {
         let start = Instant::now();
+        if kind == Disk::Tampered {
+            use std::io::{Read, Seek, SeekFrom, Write};
+            let at = programs_at + values.tree_offset + 100;
+            let mut f = fs::OpenOptions::new().read(true).write(true).open(&disk).map_err(|e| e.to_string())?;
+            let mut b = [0u8; 1];
+            f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut b)).map_err(|e| e.to_string())?;
+            b[0] ^= 1;
+            f.seek(SeekFrom::Start(at)).and_then(|_| f.write_all(&b)).map_err(|e| e.to_string())?;
+        }
         let before = crate::sha256_file(&disk)?;
         let mut proof = phone(&dir, &qemu, &local, &disk, kind)?;
         // The whole disk, byte for byte: a try may not change one of them.
@@ -473,6 +499,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         Disk::LateUsb => "virt-usb.log",
         Disk::WithCard => "virt-card.log",
         Disk::Try => "virt-try.log",
+        Disk::Tampered => "virt-tampered.log",
     };
     fs::write(logs.join(file), log.join("\n") + "\n").map_err(|e| e.to_string())?;
 
@@ -509,6 +536,17 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     proof.push(line("the plain layout", &["storage: no super partition"])?);
     proof.push(line("system of slot a", &["storage: system_a", "-> /system_root"])?);
     proof.push(line("vendor of slot a", &["storage: vendor_a", "-> /vendor"])?);
+    if kind == Disk::Tampered {
+        proof.push(line(
+            "the changed programs partition refused",
+            &["storage: lumen: the partition's hash tree does not match the pinned root", "not mounted"],
+        )?);
+        if ours.iter().any(|l| l.contains("-> /lumen/bin")) {
+            return Err("virt: a changed programs partition was mounted".into());
+        }
+    } else {
+        proof.push(line("Lumen's programs through dm-verity", &["storage: lumen ext4", "verity -> /lumen/bin"])?);
+    }
     let modules = proof.get(1).and_then(|l| l.split(": ").nth(2)?.split(' ').next()?.parse::<u32>().ok());
     if modules.is_none_or(|n| n == 0) {
         return Err(format!("virt: no module was loaded: {:?}", proof.get(1)));
@@ -521,12 +559,12 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         // The disk and its five partitions, each read back from the kernel as read-only.
         let locked = ours.iter().rev().find(|l| l.contains("storage devices held read-only by the kernel"));
         let count = locked.and_then(|l| l.split("try mode: ").nth(1)?.split(' ').next()?.parse::<u32>().ok());
-        if count != Some(6) {
+        if count != Some(7) {
             return Err(format!(
-                "virt: try mode held {count:?} storage devices read-only, not the disk and its 5 partitions"
+                "virt: try mode held {count:?} storage devices read-only, not the disk and its 6 partitions"
             ));
         }
-        proof.push(line("the storage held read-only", &["try mode: 6 storage devices held read-only by the kernel"])?);
+        proof.push(line("the storage held read-only", &["try mode: 7 storage devices held read-only by the kernel"])?);
         proof.push(line("data in memory, the data partition not opened", &["data: try mode: /data in memory"])?);
         proof.push(line("the try ending by itself", &["time limit reached"])?);
         if ours.iter().any(|l| l.contains("NOT locked")) {

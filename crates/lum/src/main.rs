@@ -223,7 +223,7 @@ fn send(w: &Out, kind: Kind, stream: u32, payload: &[u8]) -> io::Result<()> {
 }
 
 /// The phone's Wi-Fi service binary; its client commands ask the running service.
-const WIFID: &str = "/lumen/wifid";
+const WIFID: &str = "/lumen/bin/wifid";
 
 /// A Wi-Fi password: typed at the terminal without echo, or the first line of piped input.
 fn wifi_password() -> Result<String, String> {
@@ -388,7 +388,12 @@ fn main() {
             let tmp = "/tmp/lum-install.lum";
             let mut s = call(&mut connect(tcp.clone()), &["push", tmp, "600"], Some(Box::new(f)), &mut io::sink());
             if s == 0 {
-                s = call(&mut connect(tcp.clone()), &["run", "/lumen/appd", "install", tmp], None, &mut io::stdout());
+                s = call(
+                    &mut connect(tcp.clone()),
+                    &["run", "/lumen/bin/appd", "install", tmp],
+                    None,
+                    &mut io::stdout(),
+                );
                 let _ = call(&mut connect(tcp), &["run", "rm", tmp], None, &mut io::sink());
             }
             s

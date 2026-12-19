@@ -69,6 +69,10 @@ fn main() -> ExitCode {
             while let Some(c) = take_opt(&mut args, "--conf") {
                 extra.conf.push(c);
             }
+            if let Some(i) = args.iter().position(|a| a == "--split") {
+                args.remove(i);
+                extra.split = true;
+            }
             if let Some(i) = args.iter().position(|a| a == "--phone-values") {
                 args.remove(i);
                 extra.phone_values = true;
@@ -385,6 +389,9 @@ struct Extra {
     /// The image as the installer makes it for a phone (D104): no dm-verity values in the signed archive; the
     /// factory's values (from the stock backup's vbmeta images, unfiltered) in the installer's part in front.
     phone_values: bool,
+    /// D103: the programs of `/lumen/bin` go into an image of their own (`lumen-system.img`, for the partition
+    /// `lumen`) with a hash tree; the ramdisk carries its root in the signed pin file and an empty `/lumen/bin`.
+    split: bool,
 }
 
 /// What a release image must not contain (D42): the open bridge (its dev build logs this line) and the
@@ -515,6 +522,68 @@ fn stock_lp_sizes(device: &str) -> R<HashMap<String, u64>> {
     lp_sizes(&head)
 }
 
+/// Where Lumen's programs are in the ramdisk, and where the partition `lumen` is mounted when they are not (D103).
+const PROGRAMS_DIR: &str = "lumen/bin/";
+
+fn hex8(b: &[u8]) -> String {
+    b.iter().take(8).map(|x| format!("{x:02x}")).collect()
+}
+
+/// `debugfs` lines that set every time of `path` to one fixed second: the image must not carry the build's clock.
+fn fixed_times(path: &str) -> String {
+    ["atime", "ctime", "mtime", "crtime"].iter().map(|t| format!("sif {path} {t} 1\n")).collect()
+}
+
+/// D103: the programs as a read-only ext4 image (made by the PC's `mke2fs`, every file root's and 0755, no
+/// journal, fixed ids and times so the same programs give the same image) with its dm-verity hash tree behind
+/// it, and the values init opens it with.
+pub(crate) fn programs_image(files: &[(String, Vec<u8>)]) -> R<(Vec<u8>, avb::Hashtree)> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = root().join(".private/boot/programs");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut owners = String::new();
+    let mut bytes = 0usize;
+    for (path, data) in files {
+        let name = path
+            .strip_prefix(PROGRAMS_DIR)
+            .filter(|n| !n.is_empty() && !n.contains('/'))
+            .ok_or(format!("{path}: not a program of {PROGRAMS_DIR}"))?;
+        let to = dir.join(name);
+        fs::write(&to, data).map_err(|e| format!("{}: {e}", to.display()))?;
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        owners += &format!("sif /{name} uid 0\nsif /{name} gid 0\n{}", fixed_times(&format!("/{name}")));
+        bytes += data.len().div_ceil(4096) * 4096;
+    }
+    // Room for the filesystem's own tables: an eighth, and 1 MiB.
+    let blocks = (bytes + bytes / 8 + (1 << 20)) / 4096;
+    let img = root().join(".private/boot/programs.ext4");
+    let _ = fs::remove_file(&img);
+    const ID: &str = "4c756d65-6e00-4000-8000-70726f677261";
+    quiet(
+        "mke2fs",
+        Command::new("mke2fs")
+            .env("E2FSPROGS_FAKE_TIME", "1")
+            .args(["-q", "-t", "ext4", "-b", "4096", "-m", "0", "-L", "lumen", "-U", ID])
+            .args(["-O", "^has_journal,^resize_inode", "-E", &format!("root_owner=0:0,hash_seed={ID}")])
+            .arg("-d")
+            .arg(&dir)
+            .arg(&img)
+            .arg(blocks.to_string()),
+    )?;
+    owners += &fixed_times("/");
+    owners += &fixed_times("/lost+found");
+    let cmds = root().join(".private/boot/programs.debugfs");
+    fs::write(&cmds, owners).map_err(|e| e.to_string())?;
+    quiet("debugfs", Command::new("debugfs").env("E2FSPROGS_FAKE_TIME", "1").arg("-w").arg("-f").arg(&cmds).arg(&img))?;
+    let mut data = fs::read(&img).map_err(|e| format!("{}: {e}", img.display()))?;
+    let salt = crypto::sha256(&data);
+    let (values, tree) =
+        avb::Hashtree::build("lumen", &data, &salt, crypto::sha256).ok_or("programs image: not whole blocks")?;
+    data.extend_from_slice(&tree);
+    Ok((data, values))
+}
+
 /// What an installer has for a phone (D104): every hash-tree line of the factory's vbmeta images, as they are.
 /// Whether a partition still is that image is init's call on the phone.
 fn factory_pin_lines(device: &str) -> R<Vec<String>> {
@@ -595,10 +664,10 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
     let mut files = vec![("init".to_string(), read(build_as(device, "lumen-init", dev)?)?)];
     // The bridge: open in a dev image (D42); in a release image only for approved computers in developer mode (D62).
     files.push(("lumen/lumd".into(), read(build_as(device, "lumd", dev)?)?));
-    files.push(("lumen/hwsm".into(), read(build(device, "hwsm")?)?));
-    files.push(("lumen/sm".into(), read(build(device, "sm")?)?));
-    files.push(("lumen/appd".into(), read(build(device, "appd")?)?));
-    files.push(("lumen/wifid".into(), read(build(device, "wifid")?)?));
+    files.push(("lumen/bin/hwsm".into(), read(build(device, "hwsm")?)?));
+    files.push(("lumen/bin/sm".into(), read(build(device, "sm")?)?));
+    files.push(("lumen/bin/appd".into(), read(build(device, "appd")?)?));
+    files.push(("lumen/bin/wifid".into(), read(build(device, "wifid")?)?));
     // The shell (D83) links the vendor's GPU and composer libraries: /lumen/bin is the vendor linker namespace for
     // Lumen's programs. A test image without it (to run a pushed one): `--conf shell=`.
     files.push(("lumen/bin/shell".into(), read(build(device, "shell")?)?));
@@ -649,6 +718,23 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
         a.dir(d);
     }
     a.char_dev("dev/console", 0o600, 5, 1);
+    let mut programs_pin = String::new();
+    if extra.split {
+        let (inside, kept): (Vec<_>, Vec<_>) = files.into_iter().partition(|(p, _)| p.starts_with(PROGRAMS_DIR));
+        files = kept;
+        let (image, values) = programs_image(&inside)?;
+        let to = root().join(".private/boot/lumen-system.img");
+        fs::create_dir_all(root().join(".private/boot")).map_err(|e| e.to_string())?;
+        fs::write(&to, &image).map_err(|e| format!("{}: {e}", to.display()))?;
+        println!(
+            "programs {} ({} KiB, {} programs, root {})",
+            to.display(),
+            image.len() >> 10,
+            inside.len(),
+            hex8(&values.root)
+        );
+        programs_pin = values.pin_line() + "\n";
+    }
     for (path, bytes) in &files {
         a.file(path, 0o755, bytes);
     }
@@ -656,7 +742,7 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
         a.file(path, 0o644, bytes);
     }
     a.file("lumen/boot.conf", 0o644, conf.as_bytes());
-    let signed_pins = if extra.phone_values { String::new() } else { pins(device)? };
+    let signed_pins = if extra.phone_values { String::new() } else { pins(device)? } + &programs_pin;
     a.file("lumen/verity", 0o644, signed_pins.as_bytes());
     // D48: the key images are signed with, for the updater that will check the next one on the phone.
     let (secret, public) = image_key()?;

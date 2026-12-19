@@ -265,7 +265,7 @@ pub const TABLE: &[Spec] = &[
     Spec {
         name: "hwservicemanager",
         conf: "hwservicemanager",
-        argv: &["/lumen/hwsm"],
+        argv: &["/lumen/bin/hwsm"],
         stage: Stage::Vendor,
         talk: Talk::Manager,
         limits: Some(Limits {
@@ -280,7 +280,7 @@ pub const TABLE: &[Spec] = &[
     Spec {
         name: "servicemanager",
         conf: "servicemanager",
-        argv: &["/lumen/sm"],
+        argv: &["/lumen/bin/sm"],
         stage: Stage::Vendor,
         talk: Talk::Manager,
         limits: Some(Limits {
@@ -295,7 +295,7 @@ pub const TABLE: &[Spec] = &[
     Spec {
         name: "vndservicemanager",
         conf: "vndservicemanager",
-        argv: &["/lumen/sm", "--dev", "/dev/vndbinder"],
+        argv: &["/lumen/bin/sm", "--dev", "/dev/vndbinder"],
         stage: Stage::Vendor,
         talk: Talk::Manager,
         limits: Some(Limits {
@@ -310,7 +310,7 @@ pub const TABLE: &[Spec] = &[
     Spec {
         name: "appd",
         conf: "appd",
-        argv: &["/lumen/appd"],
+        argv: &["/lumen/bin/appd"],
         stage: Stage::Vendor,
         talk: Talk::Nothing,
         limits: Some(Limits {
@@ -325,7 +325,7 @@ pub const TABLE: &[Spec] = &[
     Spec {
         name: "wifid",
         conf: "wifid",
-        argv: &["/lumen/wifid", "serve"],
+        argv: &["/lumen/bin/wifid", "serve"],
         stage: Stage::Settled,
         talk: Talk::Nothing,
         limits: Some(Limits {

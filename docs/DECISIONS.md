@@ -705,3 +705,13 @@ factory) count as none, and that is said. Attacker stopped: one who edits the un
 execution and cannot widen what init accepts. Not chosen: a per-phone key made by the installer (protects only
 where the bootloader can be locked again with an own key); a project-signed file per model (a phone would work
 only after its model was submitted, against D15).
+
+**D105 · 2026-12-19 · The programs image arrives through Lumen's own set-up mode (D103).** A bootloader's flashing
+mode cannot write inside `super` on most phones. (1) When init finds no programs image that matches the signed
+root, it starts set-up mode instead of the system: a screen that says so, and one receiver that takes the image
+from `lumen-install` over USB. (2) The receiver makes room for a logical partition in `super` (or uses the place
+D103 names), writes the image, reads it back against the signed root, and only then restarts into the system.
+(3) It accepts nothing but an image whose hash tree ends in the root the signed ramdisk carries: the PC and the
+cable are not trusted. Attacker stopped: one at the USB port during set-up cannot plant programs. (4) Updates
+use the same path. Not chosen: flashing a whole new `super` from the PC (needs every maker's full factory
+download, rewrites the maker's partitions); the maker's recovery tools (Android programs, D63; differ per maker).
