@@ -85,9 +85,9 @@ shared code for a week because no second kind of phone ever ran it.
   `bootimg/gzip.rs`, total on broken input; until then such a phone gets an error at image build, never a
   phone that starts the wrong system. GitHub issue 3.
 - **U10 · The ramdisk holds all of Lumen** (7.4 MiB; Galaxy A21s has 1.6 MiB to spare, Pixel 9's `init_boot`
-  3.6): every new program makes the boot image larger, and some phones' partitions are nearly full. DECISION:
-  where Lumen's programs live when they leave the ramdisk (a partition of its own in `super`, or an image on
-  the data partition), and how init proves them before running them.
+  3.6): every new program makes the boot image larger, and some phones' partitions are nearly full. Decided
+  (D103): a read-only image on the system area, opened through dm-verity with the root from the signed ramdisk.
+  Not built yet.
 - **U11 · `lum` killed in the middle of a request left the bridge deaf**: fixed (F54, three causes). Open: the same test
   on a second USB controller (only MediaTek's so far); `lum logs` still never ends by itself; a greeting after a
   killed `lum` can cost 1.5 s (a link reset the phone's controller survives would make it free).
@@ -100,7 +100,8 @@ shared code for a week because no second kind of phone ever ran it.
 - **U14 · One ramdisk for every phone** (D102 says the release file is the same for all): today the ramdisk
   carries the reference phone's verity values (`lumen/verity`), its restart-flag partition (`bcb=`) and Lumen's
   kernel modules built for its kernel. These have to come from the phone (read at install, or put in front of
-  the signed archive the way the try settings are). DECISION when it is built: who may add what.
+  the signed archive the way the try settings are). Decided (D104): the installer adds plain values only,
+  never code. Not built yet.
 - **S12 CRITICAL → F25 (step 1 built; step 2 = TEE guards, U5) · The disk key is stored in the clear on every phone without HACC.** `userdata::NoGuard::wrap`
   returns the key itself; it is the guard whenever `/dev/lumen-hacc` is absent. D56 decided that such phones wrap
   the key under an Argon2id stretch of the PIN and ask for the PIN before /data opens: not built. On any Qualcomm,

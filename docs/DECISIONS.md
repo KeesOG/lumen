@@ -683,3 +683,23 @@ hybrid signature (D48); release files are signed on the maintainer's machine, ne
 the bootloader stays the user's own explicit step: the installer explains it and what it erases. Not chosen: a
 web page that flashes from the browser (WebUSB: a second code base in a language D2 excludes, and Chromium only);
 prebuilt full images per model (would redistribute makers' kernels and need a build per model, against D15).
+
+**D103 · 2026-12-19 · Lumen's programs live on the system partition, proven block by block (AUDIT U10).** The boot
+image cannot hold all of Lumen on every phone (7.4 MiB today; some phones have under 2 MiB spare). (1) The
+ramdisk keeps `lumen-init` and what it needs to reach storage. (2) Everything else is one read-only image on the
+phone's system area: a logical partition in `super`, or the `system` partition on phones without `super`. (3) Init
+opens it only through dm-verity with the root hash from the signed ramdisk (D48), before any program in it runs;
+a block that does not match is an I/O error, never executed. Attacker stopped: one who can write the system area
+but not forge the project's signature. (4) It is there before the PIN is typed. Not chosen: an image file on the
+data partition (locked until the PIN, gone with a data wipe); both ways at once (two paths to keep secure).
+
+**D104 · 2026-12-19 · Per-phone parts of the boot image: plain values from the installer, never code (AUDIT U14).**
+One release file serves every phone (D102), so what differs per phone is read from the phone by the installer and
+put in front of the signed archive (as the try settings are, D102). (1) Init takes from there only a short fixed
+list of plain values (today: the hash-tree values of the maker's partitions, the restart-flag partition's name);
+every other line is ignored. (2) Nothing executable comes from there: programs and kernel modules run only from
+project-signed archives or the image of D103. (3) A missing or cut-short front part is the safe case: no maker
+partition is mounted without its values. Attacker stopped: one who edits the unsigned part gains no code
+execution and cannot widen what init accepts. Not chosen: a per-phone key made by the installer (protects only
+where the bootloader can be locked again with an own key); a project-signed file per model (a phone would work
+only after its model was submitted, against D15).
