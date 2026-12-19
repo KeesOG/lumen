@@ -41,6 +41,7 @@ type R<T> = Result<T, String>;
 
 mod kmod;
 mod logo;
+mod private;
 mod schema;
 mod virt;
 
@@ -149,6 +150,13 @@ fn generate(write: bool) -> R<()> {
 
 fn check() -> R<()> {
     generate(false)?;
+    let personal = private::scan(&root())?;
+    if !personal.is_empty() {
+        return Err(format!(
+            "nothing personal goes into the repository (CONTRIBUTING.md):\n  {}",
+            personal.join("\n  ")
+        ));
+    }
     quiet("fmt", Command::new("cargo").args(["fmt", "--all", "--check"]))?;
     // Both shapes (D42): release (no features) and dev (the bridge and its program directory compiled in).
     for (log, features) in [("clippy", None), ("clippy-dev", Some("--all-features"))] {
