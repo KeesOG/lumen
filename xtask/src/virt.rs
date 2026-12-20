@@ -648,7 +648,12 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     if kind == Disk::WithCard {
         // The card was there first (its node is logged) and has the names; the phone's own disk (virtio: block
         // major 253 here, USB disks are 8) is the one mounted.
-        proof.push(line("the card seen", &["/dev/sda3 added"])?);
+        // A card the kernel found before init's first look at /dev gets its node there, with no line of its own:
+        // then the kernel's line of its partitions is the proof that it was in the phone.
+        match log.iter().find(|l| l.contains(" sda: ") && l.contains("sda3")) {
+            Some(kernel) => proof.push(kernel.split("] ").last().unwrap_or(kernel).trim().to_string()),
+            None => proof.push(line("the card seen", &["/dev/sda3 added"])?),
+        }
         if !proof.iter().any(|l| l.contains("vendor_a ext4 dev 253:")) {
             return Err("virt: vendor was not mounted from the phone's own disk".into());
         }

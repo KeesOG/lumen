@@ -218,18 +218,33 @@ const HALO_STEP: f32 = 16.0;
 /// in the others the halo is read from a table (an `exp` for each of a million pixels took the first picture
 /// of every start 118 ms on the reference phone, docs/SPEED.md).
 pub fn base(m: &Mode, g: &Gamma, buf: &mut [u8], cx: f32, cy: f32) {
+    base_with(m, g, buf, cx, cy, true);
+}
+
+/// [`base`] with the halo's rows worked out by the reference loop only (`fast` false): for the test that holds
+/// the NEON loop to it, and the speed audit.
+#[doc(hidden)]
+pub fn base_with(m: &Mode, g: &Gamma, buf: &mut [u8], cx: f32, cy: f32, fast: bool) {
     let (h, u) = (m.height as f32, unit(m));
     let table = halo_table();
     let reach2 = (table.len() - 2) as f32 * HALO_STEP;
-    let scale = 1.0 / (u * u * HALO_STEP);
+    let f = m.format;
+    let mut halo = Halo {
+        table: &table,
+        g,
+        shifts: [f.r, f.g, f.b],
+        alpha: f.a.map_or(0, |a| 0xffu32 << a),
+        scale: 1.0 / (u * u * HALO_STEP),
+        sky: [0.0; 3],
+    };
     for y in 0..m.height as usize {
         let t = y as f32 / h;
         let top = [0.035f32, 0.05, 0.13];
         let bot = [0.10f32, 0.06, 0.24];
-        let sky = zip3(top, bot, |a, b| (a + (b - a) * t).powf(2.2));
+        halo.sky = zip3(top, bot, |a, b| (a + (b - a) * t).powf(2.2));
         let Some(row) = buf.get_mut(y * m.stride..y * m.stride + m.width as usize * 4) else { return };
         let row = row.as_chunks_mut::<4>().0;
-        row.fill(pack(m, g, sky));
+        row.fill(pack(m, g, halo.sky));
         let dy = y as f32 - cy;
         let half = (reach2 * u * u - dy * dy).max(0.0).sqrt();
         if half <= 0.0 {
@@ -238,13 +253,156 @@ pub fn base(m: &Mode, g: &Gamma, buf: &mut [u8], cx: f32, cy: f32) {
         let col = |v: f32| v.clamp(0.0, m.width as f32) as usize;
         let (a, b) = (col(cx - half), col(cx + half + 1.0));
         let Some(part) = row.get_mut(a..b) else { continue };
+        if fast {
+            halo.draw(part, a, cx, dy);
+        } else {
+            halo.draw_ref(part, a, cx, dy);
+        }
+    }
+}
+
+/// What the rows of the sky's halo share: the halo by squared distance (table steps), the output table, where
+/// the channels sit in a pixel, table steps per squared pixel, and the row's sky colour (linear).
+struct Halo<'a> {
+    table: &'a [f32],
+    g: &'a Gamma,
+    shifts: [u32; 3],
+    alpha: u32,
+    scale: f32,
+    sky: [f32; 3],
+}
+
+impl Halo<'_> {
+    /// The table step of the pixel in column `x`, `dy` rows from the centre.
+    fn step(&self, x: usize, cx: f32, dy: f32) -> f32 {
+        let dx = x as f32 - cx;
+        (dx * dx + dy * dy) * self.scale
+    }
+
+    /// The sky with the halo into `part`, a row's pixels from column `a` on: NEON on arm64 (D129), else
+    /// [`Halo::draw_ref`]. Pixels past the table's end keep what they hold (the sky), as in the reference.
+    fn draw(&self, part: &mut [[u8; 4]], a: usize, cx: f32, dy: f32) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // The pixels whose step and the one after it are in the table: one run (the distance has no
+            // maximum between a row's ends), found from both ends.
+            let inside = |x: usize| {
+                let d = self.step(x, cx, dy);
+                d.is_finite() && (d as usize).saturating_add(2) <= self.table.len()
+            };
+            let (mut from, mut to) = (0usize, part.len());
+            while from < to && !inside(a.saturating_add(from)) {
+                from += 1;
+            }
+            while to > from && !inside(a.saturating_add(to - 1)) {
+                to -= 1;
+            }
+            let ok = self.shifts.iter().all(|s| *s <= 24) && self.g.to_srgb.len() == SRGB_STEPS;
+            if let Some(run) = part.get_mut(from..to).filter(|r| ok && !r.is_empty()) {
+                // SAFETY: `run` holds `run.len()` pixels of 4 bytes; every pixel's table step is at most
+                // that of the run's first or last pixel, both checked to leave the next step in the table;
+                // `to_srgb` has 4096 entries for an index clamped to 0..=4095.
+                unsafe { self.draw_neon(run.as_mut_ptr().cast(), run.len(), a.saturating_add(from), cx, dy) };
+                return;
+            }
+        }
+        self.draw_ref(part, a, cx, dy);
+    }
+
+    /// The reference for [`Halo::draw`]: one pixel at a time.
+    fn draw_ref(&self, part: &mut [[u8; 4]], a: usize, cx: f32, dy: f32) {
+        let (g, [sr, sg, sb]) = (self.g, self.shifts);
         for (x, px) in part.iter_mut().enumerate() {
-            let dx = (a + x) as f32 - cx;
-            let d = (dx * dx + dy * dy) * scale;
+            let d = self.step(a + x, cx, dy);
             let (i, f) = (d as usize, d.fract());
-            let (Some(p), Some(q)) = (table.get(i), table.get(i + 1)) else { continue };
+            let (Some(p), Some(q)) = (self.table.get(i), self.table.get(i + 1)) else { continue };
             let halo = p + (q - p) * f;
-            *px = pack(m, g, zip3(sky, LIGHT, |s, l| s + l * halo));
+            let [r, gr, b] = zip3(self.sky, LIGHT, |s, l| s + l * halo);
+            *px = (g.srgb(r) << sr | g.srgb(gr) << sg | g.srgb(b) << sb | self.alpha).to_le_bytes();
+        }
+    }
+
+    /// One pixel a step, its three channels in the lanes of a vector; the operations and their order are the
+    /// reference's, so the bytes are too.
+    ///
+    /// # Safety
+    /// `n` > 0; `dst` writable for `n` pixels (4 bytes each); for every column `x` in `a..a + n` the table step
+    /// `((x - cx)^2 + dy^2) * scale`, truncated, is at most `table.len() - 2`; the channel shifts are at most
+    /// 24; `to_srgb` holds 4096 bytes.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn draw_neon(&self, dst: *mut u8, n: usize, a: usize, cx: f32, dy: f32) {
+        let [lr, lg, lb] = LIGHT;
+        let [kr, kg, kb] = self.sky;
+        let consts = [lr, lg, lb, 0.0f32, kr, kg, kb, 0.0];
+        let [sr, sg, sb] = self.shifts;
+        // SAFETY: the caller's contract; see the bounds named there for every load and store below.
+        unsafe {
+            core::arch::asm!(
+                "ld1 {{v20.4s, v21.4s}}, [{consts}]", // the light's colour, the row's sky
+                "fmul s17, s17, s17",                 // dy * dy
+                "fmov v22.4s, #1.0",
+                "movi v23.4s, #0",
+                "mov {t:w}, #0xf000",                 // 4095.0 = 0x457ff000
+                "movk {t:w}, #0x457f, lsl #16",
+                "dup v24.4s, {t:w}",
+                "2:",
+                "ucvtf s0, {x}",
+                "add {x}, {x}, #1",
+                "fsub s0, s0, s16",              // dx
+                "fmul s0, s0, s0",
+                "fadd s0, s0, s17",
+                "fmul s0, s0, s18",              // the table step
+                "fcvtzu {i:w}, s0",
+                "frintz s1, s0",
+                "fsub s1, s0, s1",               // the share of the next step
+                "add {i}, {table}, {i}, lsl #2",
+                "ldp s2, s3, [{i}]",
+                "fsub s3, s3, s2",
+                "fmul s3, s3, s1",
+                "fadd s2, s2, s3",               // the halo here
+                "dup v2.4s, v2.s[0]",
+                "fmul v2.4s, v20.4s, v2.4s",
+                "fadd v2.4s, v21.4s, v2.4s",     // sky + light * halo
+                "fminnm v2.4s, v2.4s, v22.4s",
+                "fmaxnm v2.4s, v2.4s, v23.4s",
+                "fmul v2.4s, v2.4s, v24.4s",
+                "fcvtzu v2.4s, v2.4s",           // 0..=4095
+                "umov {c:w}, v2.s[0]",
+                "ldrb {c:w}, [{srgb}, {c}]",
+                "lsl {px:w}, {c:w}, {sr:w}",
+                "umov {c:w}, v2.s[1]",
+                "ldrb {c:w}, [{srgb}, {c}]",
+                "lsl {c:w}, {c:w}, {sg:w}",
+                "orr {px:w}, {px:w}, {c:w}",
+                "umov {c:w}, v2.s[2]",
+                "ldrb {c:w}, [{srgb}, {c}]",
+                "lsl {c:w}, {c:w}, {sb:w}",
+                "orr {px:w}, {px:w}, {c:w}",
+                "orr {px:w}, {px:w}, {alpha:w}",
+                "str {px:w}, [{dst}], #4",
+                "subs {n}, {n}, #1",
+                "b.ne 2b",
+                consts = in(reg) consts.as_ptr(),
+                table = in(reg) self.table.as_ptr(),
+                srgb = in(reg) self.g.to_srgb.as_ptr(),
+                dst = inout(reg) dst => _,
+                n = inout(reg) n => _,
+                x = inout(reg) a => _,
+                sr = in(reg) sr,
+                sg = in(reg) sg,
+                sb = in(reg) sb,
+                alpha = in(reg) self.alpha,
+                t = out(reg) _,
+                i = out(reg) _,
+                c = out(reg) _,
+                px = out(reg) _,
+                in("v16") cx,
+                inout("v17") dy => _,
+                in("v18") self.scale,
+                out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                out("v20") _, out("v21") _, out("v22") _, out("v23") _, out("v24") _,
+                options(nostack),
+            );
         }
     }
 }
@@ -264,14 +422,22 @@ const ADDS: f32 = 0.5 / SRGB_STEPS as f32;
 /// base's, with the pixels the light reaches worked out: on the processor this is every frame of the start-up
 /// light, and most of the box is beyond the light's reach in most poses (docs/SPEED.md).
 pub fn light(m: &Mode, g: &Gamma, base: &[u8], buf: &mut [u8], cx: f32, cy: f32, pose: &Pose) {
+    light_with(m, g, base, buf, cx, cy, pose, true);
+}
+
+/// [`light`] with the rows worked out by the reference loop only (`fast` false): for the test that holds the
+/// NEON loop to it, and the speed audit.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn light_with(m: &Mode, g: &Gamma, base: &[u8], buf: &mut [u8], cx: f32, cy: f32, pose: &Pose, fast: bool) {
     let u = unit(m);
     let n = (BOX * 1.5 * STEPS) as usize + 2;
-    let table: Vec<(f32, f32)> = (0..n).map(|i| inner(i as f32 / STEPS, pose)).collect();
+    let table: Vec<[f32; 2]> = (0..n).map(|i| inner(i as f32 / STEPS, pose)).map(|(c, w)| [c, w]).collect();
     // How far the light reaches, pixels.
-    let reach = table.iter().rposition(|&(c, w)| c > ADDS || w > ADDS).map_or(0.0, |i| (i + 2) as f32 / STEPS * u);
+    let reach = table.iter().rposition(|&[c, w]| c > ADDS || w > ADDS).map_or(0.0, |i| (i + 2) as f32 / STEPS * u);
     let (x0, y0, x1, y1) = light_box(m, cx, cy);
     let (f, scale) = (m.format, STEPS / u);
-    let alpha = f.a.map_or(0, |a| 0xffu32 << a);
+    let row = Row { table: &table, g, shifts: [f.r, f.g, f.b], alpha: f.a.map_or(0, |a| 0xffu32 << a), scale };
     for y in y0..y1 {
         let (from, to) = (y * m.stride + x0 * 4, y * m.stride + x1 * 4);
         let (Some(src), Some(dst)) = (base.get(from..to), buf.get_mut(from..to)) else { continue };
@@ -285,18 +451,165 @@ pub fn light(m: &Mode, g: &Gamma, base: &[u8], buf: &mut [u8], cx: f32, cy: f32,
         let col = |v: f32| (v.clamp(x0 as f32, x1 as f32) as usize).saturating_sub(x0);
         let (a, b) = (col(cx - half - 0.5), col(cx + half + 1.5));
         let (Some(src), Some(dst)) = (src.get(a * 4..b * 4), dst.get_mut(a * 4..b * 4)) else { continue };
-        let (dy, mut dx) = (dy * scale, ((x0 + a) as f32 + 0.5 - cx) * scale);
+        let (dy, dx) = (dy * scale, ((x0 + a) as f32 + 0.5 - cx) * scale);
+        if fast {
+            row.draw(src, dst, dx, dy);
+        } else {
+            row.draw_ref(src, dst, dx, dy);
+        }
+    }
+}
+
+/// What every row of one frame of the light shares: the radial table (coloured, white by distance in table
+/// steps), the gamma tables, where the channels sit in a pixel and the table steps per pixel.
+struct Row<'a> {
+    table: &'a [[f32; 2]],
+    g: &'a Gamma,
+    shifts: [u32; 3],
+    alpha: u32,
+    scale: f32,
+}
+
+impl Row<'_> {
+    /// The light added to the pixels of `src` into `dst` (as long), the first pixel `dx`, `dy` table steps from
+    /// the light's centre: NEON on arm64 (D129), else [`Row::draw_ref`].
+    fn draw(&self, src: &[u8], dst: &mut [u8], dx: f32, dy: f32) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            let n = (src.len().min(dst.len())) / 4;
+            // The farthest pixel of the row is its first or its last: both must lie inside the table (with the
+            // step after them), every channel shift inside the pixel, and the output table whole.
+            let far = |dx: f32| (dx * dx + dy * dy).sqrt();
+            let last = dx + self.scale * n.saturating_sub(1) as f32;
+            let reach = far(dx).max(far(last));
+            let inside = reach.is_finite() && (reach as usize).saturating_add(2) <= self.table.len();
+            if n > 0 && inside && self.shifts.iter().all(|s| *s <= 24) && self.g.to_srgb.len() == SRGB_STEPS {
+                // SAFETY: `src` and `dst` hold `n` pixels of 4 bytes; every distance in the row is at most
+                // `reach` (a row's distance from the centre has no maximum between its ends), so the loop
+                // reads table steps `i` and `i + 1` with `i + 1 < table.len()`; `to_lin` has 256 entries for
+                // a byte, `to_srgb` 4096 for an index clamped to 0..=4095 (checked above).
+                unsafe { self.draw_neon(src.as_ptr(), dst.as_mut_ptr(), n, dx, dy) };
+                return;
+            }
+        }
+        self.draw_ref(src, dst, dx, dy);
+    }
+
+    /// The reference for [`Row::draw`]: one pixel at a time.
+    fn draw_ref(&self, src: &[u8], dst: &mut [u8], mut dx: f32, dy: f32) {
+        let (g, [sr, sg, sb]) = (self.g, self.shifts);
         for (s, d) in src.as_chunks::<4>().0.iter().zip(d_chunks(dst)) {
             let r = (dx * dx + dy * dy).sqrt();
-            dx += scale;
+            dx += self.scale;
             // Linear between table steps: no rings from the steps.
             let (i, t) = (r as usize, r.fract());
-            let (Some(p), Some(q)) = (table.get(i), table.get(i + 1)) else { continue };
-            let (c, w) = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+            let (Some(p), Some(q)) = (self.table.get(i), self.table.get(i + 1)) else { continue };
+            let [(p0, p1), (q0, q1)] = [p, q].map(|v| (v[0], v[1]));
+            let (c, w) = (p0 + (q0 - p0) * t, p1 + (q1 - p1) * t);
             let px = u32::from_le_bytes(*s);
             let [lr, lg, lb] = LIGHT;
             let ch = |shift: u32, l: f32| g.srgb((g.lin((px >> shift) as u8) + l * c + w).min(1.0)) << shift;
-            *d = (ch(f.r, lr) | ch(f.g, lg) | ch(f.b, lb) | alpha).to_le_bytes();
+            *d = (ch(sr, lr) | ch(sg, lg) | ch(sb, lb) | self.alpha).to_le_bytes();
+        }
+    }
+
+    /// One pixel a step, its three channels in the lanes of a vector: the distance (square root), the table
+    /// step and the share between it and the next (one load of both steps, one multiply-add for coloured and
+    /// white together), the three channels read through the linear table, light added, clamped, and read back
+    /// through the output table. The operations and their order are the reference's: the same bytes.
+    ///
+    /// # Safety
+    /// `n` > 0; `src` readable and `dst` writable for `n` pixels (4 bytes each); every pixel's distance
+    /// `sqrt((dx + k * scale)^2 + dy^2)`, truncated, is at most `table.len() - 2`; the channel shifts are at
+    /// most 24; `to_srgb` holds 4096 bytes.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn draw_neon(&self, src: *const u8, dst: *mut u8, n: usize, dx: f32, dy: f32) {
+        let [lr, lg, lb] = LIGHT;
+        let light = [lr, lg, lb, 0.0f32];
+        let [sr, sg, sb] = self.shifts;
+        // SAFETY: the caller's contract; see the bounds named there for every load below.
+        unsafe {
+            core::arch::asm!(
+                "ld1 {{v20.4s}}, [{light}]",     // the light's colour per channel lane
+                "fmul s17, s17, s17",            // dy * dy
+                "fmov v21.4s, #1.0",
+                "movi v22.4s, #0",
+                "mov {t:w}, #0xf000",            // 4095.0 = 0x457ff000
+                "movk {t:w}, #0x457f, lsl #16",
+                "dup v23.4s, {t:w}",
+                "2:",
+                "fmul s0, s16, s16",
+                "fadd s0, s0, s17",
+                "fsqrt s0, s0",                  // r
+                "fadd s16, s16, s18",            // dx += scale
+                "fcvtzu {i:w}, s0",              // the table step
+                "frintz s1, s0",
+                "fsub s1, s0, s1",               // the share of the next step
+                "add {i}, {table}, {i}, lsl #3",
+                "ldr q2, [{i}]",                 // [c0, w0, c1, w1]
+                "ext v3.16b, v2.16b, v2.16b, #8",
+                "fsub v3.4s, v3.4s, v2.4s",
+                "dup v1.4s, v1.s[0]",
+                "fmul v3.4s, v3.4s, v1.4s",
+                "fadd v2.4s, v2.4s, v3.4s",      // [c, w, ..]
+                "ldr {px:w}, [{src}], #4",
+                "lsr {a:w}, {px:w}, {sr:w}",
+                "and {a}, {a}, #0xff",
+                "ldr s4, [{lin}, {a}, lsl #2]",  // red, linear (the other lanes zero)
+                "lsr {a:w}, {px:w}, {sg:w}",
+                "and {a}, {a}, #0xff",
+                "add {a}, {lin}, {a}, lsl #2",
+                "ld1 {{v4.s}}[1], [{a}]",
+                "lsr {a:w}, {px:w}, {sb:w}",
+                "and {a}, {a}, #0xff",
+                "add {a}, {lin}, {a}, lsl #2",
+                "ld1 {{v4.s}}[2], [{a}]",
+                "dup v5.4s, v2.s[0]",
+                "fmul v5.4s, v5.4s, v20.4s",     // l * c
+                "fadd v4.4s, v4.4s, v5.4s",
+                "dup v6.4s, v2.s[1]",
+                "fadd v4.4s, v4.4s, v6.4s",      // + w
+                "fminnm v4.4s, v4.4s, v21.4s",
+                "fmaxnm v4.4s, v4.4s, v22.4s",
+                "fmul v4.4s, v4.4s, v23.4s",
+                "fcvtzu v4.4s, v4.4s",           // 0..=4095
+                "umov {a:w}, v4.s[0]",
+                "ldrb {a:w}, [{srgb}, {a}]",
+                "lsl {px:w}, {a:w}, {sr:w}",
+                "umov {a:w}, v4.s[1]",
+                "ldrb {a:w}, [{srgb}, {a}]",
+                "lsl {a:w}, {a:w}, {sg:w}",
+                "orr {px:w}, {px:w}, {a:w}",
+                "umov {a:w}, v4.s[2]",
+                "ldrb {a:w}, [{srgb}, {a}]",
+                "lsl {a:w}, {a:w}, {sb:w}",
+                "orr {px:w}, {px:w}, {a:w}",
+                "orr {px:w}, {px:w}, {alpha:w}",
+                "str {px:w}, [{dst}], #4",
+                "subs {n}, {n}, #1",
+                "b.ne 2b",
+                light = in(reg) light.as_ptr(),
+                table = in(reg) self.table.as_ptr(),
+                lin = in(reg) self.g.to_lin.as_ptr(),
+                srgb = in(reg) self.g.to_srgb.as_ptr(),
+                src = inout(reg) src => _,
+                dst = inout(reg) dst => _,
+                n = inout(reg) n => _,
+                sr = in(reg) sr,
+                sg = in(reg) sg,
+                sb = in(reg) sb,
+                alpha = in(reg) self.alpha,
+                t = out(reg) _,
+                i = out(reg) _,
+                a = out(reg) _,
+                px = out(reg) _,
+                inout("v16") dx => _,
+                inout("v17") dy => _,
+                in("v18") self.scale,
+                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                options(nostack),
+            );
         }
     }
 }
@@ -423,6 +736,60 @@ mod tests {
                     g,
                     std::array::from_fn(|k| (s[k] + LIGHT[k] * c + w).min(1.0)),
                 ));
+            }
+        }
+    }
+
+    /// D129: the sky's halo in NEON gives the reference's bytes, on every size, centre and pixel layout.
+    #[test]
+    fn the_sky_in_neon_is_the_reference_byte_for_byte() {
+        use display::PixelFormat;
+        let bgrx = PixelFormat { r: 16, g: 8, b: 0, a: None };
+        for (w, h, cx, cy, format) in [
+            (360, 780, 180.0, 108.0, PixelFormat::RGBA),
+            (720, 1560, 360.0, 888.0, bgrx),
+            (1080, 2400, 20.5, 2390.0, PixelFormat::RGBA),
+            (97, 61, -40.0, 30.25, bgrx),
+            (64, 64, 1e9, 3.0, PixelFormat::RGBA),
+        ] {
+            let mut m = display::Memory::new(w, h).mode();
+            m.format = format;
+            let g = Gamma::new();
+            let (mut fast, mut slow) = (vec![3u8; m.stride * h as usize], vec![3u8; m.stride * h as usize]);
+            base_with(&m, &g, &mut fast, cx, cy, true);
+            base_with(&m, &g, &mut slow, cx, cy, false);
+            assert!(fast == slow, "{w}x{h} at {cx},{cy} {format:?}");
+        }
+    }
+
+    /// D129: the NEON row gives the reference's bytes, for every pose, pixel layout, row length and start.
+    #[test]
+    fn the_light_in_neon_is_the_reference_byte_for_byte() {
+        use display::PixelFormat;
+        let bgrx = PixelFormat { r: 16, g: 8, b: 0, a: None };
+        for (w, h, cx, cy, format) in [
+            (360, 780, 180.0, 300.0, PixelFormat::RGBA),
+            (720, 1560, 360.0, 888.0, bgrx),
+            (360, 780, 3.3, 5.7, PixelFormat::RGBA),
+            (97, 61, 90.1, 2.0, bgrx),
+        ] {
+            let mut m = display::Memory::new(w, h).mode();
+            m.format = format;
+            let g = Gamma::new();
+            // A base of every byte value, not only the sky's.
+            let mut seed = 0x9e37_79b9u32;
+            let b: Vec<u8> = (0..m.stride * m.height as usize)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 24) as u8
+                })
+                .collect();
+            for i in 0..60 {
+                let p = if i % 2 == 0 { Pose::splash(i as f32 * 0.07, true) } else { Pose::charging(i as f32 * 0.05) };
+                let (mut fast, mut slow) = (vec![1u8; b.len()], vec![1u8; b.len()]);
+                light_with(&m, &g, &b, &mut fast, cx, cy, &p, true);
+                light_with(&m, &g, &b, &mut slow, cx, cy, &p, false);
+                assert!(fast == slow, "{p:?} at {w}x{h} {format:?}");
             }
         }
     }

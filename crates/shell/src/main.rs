@@ -1138,6 +1138,20 @@ fn run(a: Args) -> Result<(), String> {
     let mut intervals: Vec<f64> = vec![];
     let mut draws: Vec<(f64, u32, u32, bool)> = vec![];
     let mut last_drawn: Option<u64> = None;
+    let mut run = shell::frames::Run::default();
+    let mut touch_at: Option<u64> = None;
+    // Touch at the frame's time (D27), and each frame started as late as its measured cost allows (X1).
+    let mut resample = input::resample::Resampler::default();
+    let mut pacer = screen::pace::Pacer::default();
+    pacer.reset();
+    // A frame held back by the pacer starts at this time (monotonic ns).
+    let mut hold_until: Option<u64> = None;
+    // Frames drawn one after another, this one included.
+    let mut stream = 0u32;
+    // What handling the last round's events took (ns): a slow frame says so.
+    let mut fed_ns = 0u64;
+    // How long the pacer held the frame back (ns).
+    let mut held_ns = 0u64;
     let mut minute = String::new();
     // The input stack says when it has opened the script's touchscreen; the script starts touching after that.
     let (seen_tx, seen_rx) = channel::<()>();
@@ -1238,6 +1252,10 @@ fn run(a: Args) -> Result<(), String> {
                 ask_pin(f, r, a.host, &mut fake_dev, (&ask_tx, &mut sources));
             }
         }
+        // The fingers where they are at this frame's time, between or a little past the panel's own samples.
+        if let Some((t, points)) = resample.frame(now) {
+            ui.touch(t, &points);
+        }
         let mut changed = ui.frame(now);
         // The live sky (D74): moves while the phone is used and it is seen, and only once the UI has been still for
         // two frames with nothing left to paint ahead: its step recomposes the whole screen, and on top of the UI's
@@ -1318,7 +1336,8 @@ fn run(a: Args) -> Result<(), String> {
                 }
                 screen.present(&ctx)?;
                 // D121: the glass the GPU has room for, from the GPU time of frames that drew glass.
-                if let (Some(gpu), Some(period)) = (screen.gpu_ns(), screen.period_ns())
+                let frame_gpu = screen.gpu_ns();
+                if let (Some(gpu), Some(period)) = (frame_gpu, screen.period_ns())
                     && st.glass > 0
                     && let Some(lite) = glass_tier.frame(gpu, period)
                 {
@@ -1335,8 +1354,49 @@ fn run(a: Args) -> Result<(), String> {
                     p.apply(shell::sleep::Change::Bright, &mut screen);
                 }
                 let t = lsys::monotonic_ns();
+                let frame_glass = screen.glass_ns();
+                run.frame(
+                    shell::frames::Frame {
+                        shown: t,
+                        toolkit: t0.saturating_sub(now),
+                        draw: t1.saturating_sub(t0),
+                        present: t.saturating_sub(t1),
+                        gpu: frame_gpu,
+                        touch: touch_at.take(),
+                        painted: st.painted,
+                        glass: frame_glass,
+                        held: held_ns,
+                    },
+                    screen.period_ns().unwrap_or(0),
+                );
+                // The next frame starts as late as this one's kind allows; not while layers wait to be painted
+                // ahead (that work takes the frame's spare time).
+                let period = screen.period_ns().unwrap_or(0);
+                pacer.frame(t1.saturating_sub(now), frame_gpu);
+                // Late or on time is judged only inside a stream of frames: this frame's news is of the frame
+                // before it, which counts when it had a frame before it too (a lone frame, a sky step or the
+                // first after a pause, is sent at any moment of a period and says nothing about the pace).
+                stream = if last_drawn.is_some() { stream + 1 } else { 1 };
+                if let Some((sent, on)) = frame_glass.filter(|_| stream >= 3) {
+                    pacer.shown(on.saturating_sub(sent) > period + period / 2, period);
+                }
+                // The vsync the next frame is sent on: a period after the frame before this one reached the glass
+                // (the kernel's time of its present fence, just waited for). The composer's own vsync times
+                // are a second choice: they need not be in step with the glass.
+                let next_vsync = frame_glass
+                    .map(|(_, on)| (on + period).saturating_sub(t))
+                    .filter(|to| *to > 0 && *to <= period)
+                    .or_else(|| screen.to_next_vsync());
+                if let Some(to_vsync) = next_vsync.filter(|_| r.waiting().is_empty() && !a.finish) {
+                    let wait = pacer.wait_ns(to_vsync, period);
+                    hold_until = (wait >= 1_000_000).then(|| t + wait);
+                }
                 if let Some(l) = last_drawn {
                     let gap = (t - l) as f64 / 1e6;
+                    // The last ten minutes of moving frames at most: the shell runs for weeks.
+                    if intervals.len() >= 36_000 {
+                        intervals.clear();
+                    }
                     intervals.push(gap);
                     if gap > 20.0 {
                         // With the processor's state: a slow frame at a low frequency is the floor's to fix.
@@ -1344,8 +1404,9 @@ fn run(a: Args) -> Result<(), String> {
                             format!("; cpu {} MHz, {:?}", f.running_khz().unwrap_or(0) / 1000, f.level())
                         });
                         println!(
-                            "slow     {secs:.2} s: {gap:.1} ms since the last frame (toolkit {:.1}, draw {:.1} [sort {:.1}, \
+                            "slow     {secs:.2} s: {gap:.1} ms since the last frame (events {:.1}, toolkit {:.1}, draw {:.1} [sort {:.1}, \
                          paint {:.1}, glass {:.1}, compose {:.1}], present {:.1} ms; {} painted, {} composed, {} backdrops{cpu})",
+                            fed_ns as f64 / 1e6,
                             (t0 - now) as f64 / 1e6,
                             (t1 - t0) as f64 / 1e6,
                             st.cpu_us[0] as f64 / 1e3,
@@ -1424,6 +1485,9 @@ fn run(a: Args) -> Result<(), String> {
         } else {
             // Nothing moves: sleep until input, the next minute, a shot or the end.
             last_drawn = None;
+            if let Some(line) = run.end() {
+                println!("{line}; pace: {}", pacer.describe());
+            }
             let mut wait = 1.0f64;
             if let Some(f) = &mut floor {
                 let t = std::time::Instant::now();
@@ -1467,8 +1531,27 @@ fn run(a: Args) -> Result<(), String> {
             idle = Duration::from_secs_f64(wait.max(0.0));
         }
         // The loop's one wait (FL3): for as long as nothing moves, not at all while frames are drawn.
+        let held_from = lsys::monotonic_ns();
+        if let Some(at) = hold_until {
+            idle = Duration::from_nanos(at.saturating_sub(held_from));
+        }
         sources.wait(std::mem::take(&mut idle), &mut woke)?;
+        // A frame held back: what comes meanwhile waits with it (touches: it takes the fingers at its own
+        // time). Only a socket the loop itself has yet to read starts it now: it stays readable, and waiting
+        // on would spin. Under a millisecond left: it starts (the wait counts in milliseconds).
+        while let Some(at) = hold_until.take() {
+            let left = at.saturating_sub(lsys::monotonic_ns());
+            if left < 1_000_000 || woke.iter().any(|w| matches!(w, Wake::AppSocket | Wake::Appd)) {
+                break;
+            }
+            hold_until = Some(at);
+            let mut more = VecDeque::new();
+            sources.wait(Duration::from_nanos(left), &mut more)?;
+            woke.extend(more);
+        }
+        held_ns = if last_drawn.is_some() { lsys::monotonic_ns().saturating_sub(held_from) } else { 0 };
         woke.extend(rx.try_iter());
+        let fed_from = lsys::monotonic_ns();
         while let Some(e) = woke.pop_front() {
             let e = match e {
                 Wake::Shot(s) => {
@@ -1521,13 +1604,33 @@ fn run(a: Args) -> Result<(), String> {
                 b.live.touch(lsys::monotonic_ns());
             }
             // A finger on the screen: the cores to the top now, before the work it starts.
-            if let (Some(f), Wake::Input(input::Event::Touch { .. })) = (&mut floor, &e) {
-                let _ = f.touch(std::time::Instant::now());
+            if let Wake::Input(input::Event::Touch { time_ns, .. }) = &e {
+                touch_at = Some(*time_ns);
+                if let Some(f) = &mut floor {
+                    let _ = f.touch(std::time::Instant::now());
+                }
             }
-            if let Some(e) = route(&mut sleep, &mut screen, e, &mut redraw) {
-                feed(&mut ui, e, &seen_tx, &mut app, &mut gpu);
+            match route(&mut sleep, &mut screen, e, &mut redraw) {
+                // A move of the fingers that are down waits for the frame, which takes them at its own time
+                // (D27); a finger going down or lifting is given as it is, after the last move.
+                Some(Wake::Input(input::Event::Touch { time_ns, points, .. })) => {
+                    if resample.same_fingers(&points) {
+                        resample.push(time_ns, points);
+                    } else {
+                        if let Some((t, last)) = resample.flush() {
+                            ui.touch(t, &last);
+                        }
+                        ui.touch(time_ns, &points);
+                        if !points.is_empty() {
+                            resample.start(time_ns, points);
+                        }
+                    }
+                }
+                Some(e) => feed(&mut ui, e, &seen_tx, &mut app, &mut gpu),
+                None => {}
             }
         }
+        fed_ns = lsys::monotonic_ns().saturating_sub(fed_from);
         if a.script
             && (a.play.is_some() || !a.apps.is_empty())
             && let Ok(mut m) = nodes.lock()
@@ -1763,7 +1866,6 @@ const LIGHT_SOCKET: &str = "/dev/lumen/sensors/light";
 
 fn feed(ui: &mut Ui<Home>, e: Wake, script_seen: &Sender<()>, app: &mut Option<Running>, gpu: &mut Surfacer) {
     match e {
-        Wake::Input(input::Event::Touch { time_ns, points, .. }) => ui.touch(time_ns, &points),
         Wake::Input(input::Event::Added { name, .. }) if name == SCRIPT_TOUCH => {
             let _ = script_seen.send(());
         }

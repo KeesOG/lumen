@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D131
+**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D132
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -13,8 +13,8 @@
   Today card, search, app library, all glass (V1 step 4 first half); quick settings pulled from the top (D131):
   Wi-Fi on/off + list, look, lock, Settings, brightness (all on the phone 12-20).
 ## Next, in order
-1. **X1 first** (docs/tasks/X1.md): audit of all UI and SDK work (speed, ergonomics, style) and the D129 NEON
-   backlog (1 rewrite done of many), by a stronger model. Code audit AUDIT.md: A1–A36 fixed; open O5, O8.
+1. **X1** (docs/tasks/X1.md, findings written): the felt lag was latency; frames now start late and touch is
+   resampled: touch to glass 36.5 → 29–32 ms, 0 late in panel pulls. Open: toolkit items, icon NEON, slider.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
    apps comes with the SDK (step 5). Next: cards (step 4 rest), steps 2, 3, 5-8 (step 8: README + hero).
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
@@ -22,7 +22,7 @@
    ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. D129 audit: panel 19.3 → 12.8 ms GPU, home 12.4 → 10.2, NEON glyphs 2.3x, glass blur clean, touch starts on time.
+5. D129: NEON glyphs 2.3x, start-up light 1.3x, sky 1.2x; the assembly is tested as arm64 (QEMU) in the check.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
@@ -30,7 +30,7 @@
 - Init does not accept service paths under `/system/vendor/`.
 - `xtask run shell` beside the installed shell gets no composer (error 6): fbdev path; GPU time compares, pacing not.
 ## How to test
-- `cargo xtask check` must print `check: ok` (read its exit status, never through a pipe).
+- `cargo xtask check` must print `check: ok` (read its exit status, never through a pipe). `cargo xtask home`.
 - Promote: `cargo xtask install` (writes `boot`, keeps a backup, restarts the phone). Then `lum pin`,
   unless the phone runs without one. Over Wi-Fi: set `LUM_NET` (address in `.private/phone-ip`).
 - Test slot: `cargo xtask image && cargo xtask flash-recovery --boot`. Way back: Vol Up + Power → fastboot.

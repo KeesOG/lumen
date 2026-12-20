@@ -2431,8 +2431,12 @@ dependencies = [
  "crypto",
  "display",
  "glow",
+ "lumicon",
  "pngw",
+ "render",
+ "shell",
  "text",
+ "ui",
 ]
 
 [[package]]

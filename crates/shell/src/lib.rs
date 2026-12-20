@@ -3,6 +3,7 @@
 
 pub mod appdlink;
 pub mod budget;
+pub mod frames;
 pub mod home;
 pub mod keyboard;
 pub mod quick;

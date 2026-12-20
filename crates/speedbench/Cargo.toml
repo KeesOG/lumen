@@ -12,6 +12,10 @@ text = { path = "../text" }
 glow = { path = "../glow" }
 display = { path = "../display" }
 pngw = { path = "../pngw" }
+shell = { path = "../shell" }
+ui = { path = "../ui" }
+render = { path = "../render" }
+lumicon = { path = "../lumicon" }
 argon2 = { version = "=0.6.0", default-features = false }
 
 [lints]

@@ -8,6 +8,8 @@
 //!
 //! On the host (`memory`) the readback path draws into memory. lumen-init's splash stays on fbdev itself: it runs
 //! before the vendor's services and is static.
+pub mod pace;
+
 use display::{Display, Memory, Mode, PixelFormat};
 use gles::{Context, GLuint, c};
 
@@ -412,6 +414,15 @@ impl Screen {
     pub fn gpu_ns(&mut self) -> Option<u64> {
         match &mut self.path {
             Path::Composer(h) => h.gpu.take(),
+            _ => None,
+        }
+    }
+
+    /// The frame sent before the last one, once per frame: (sent, on the glass), monotonic ns; None where the
+    /// display does not tell (only the composer path does).
+    pub fn glass_ns(&mut self) -> Option<(u64, u64)> {
+        match &mut self.path {
+            Path::Composer(h) => h.presenter.glass(),
             _ => None,
         }
     }

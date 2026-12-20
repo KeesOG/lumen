@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools the tests compare against
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq lz4 gzip
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lz4 gzip qemu-user-static   # qemu: the NEON code runs as arm64 (D129)
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
       - uses: actions/cache@v4

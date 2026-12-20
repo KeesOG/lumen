@@ -9,6 +9,14 @@ use std::process::{Command, ExitCode, Stdio};
 
 const HELP: &str = "\
 cargo xtask <cmd>
+Start here (no phone needed):
+  home [args]           the home screen in a window on this PC (args go to the shell: --light, --show settings,
+                        --seconds N)
+  check                 everything that must pass before a change is sent (prints `check: ok`)
+  phone add|ask|report|list  test a phone model from its firmware, or ask a phone in fastboot mode what it
+                        is; nothing is written to a phone (`cargo xtask phone`, docs/PHONES.md)
+  virt                  start Lumen on a virtual phone (QEMU)
+All commands:
   check                 generated code up to date + fmt + clippy + host tests + the virtual phone where its
                         parts were fetched (prints `check: ok`)
   gen                   write the app protocol's Rust and C from schema/app.schema (D40, D49)
@@ -57,6 +65,7 @@ fn main() -> ExitCode {
         take_opt(&mut args, "--device").or_else(|| env::var("LUMEN_DEVICE").ok()).unwrap_or_else(|| "s25clone".into());
     let res = match args.first().map(String::as_str) {
         Some("check") => check(),
+        Some("home") => home(args.get(1..).unwrap_or(&[])),
         Some("gen") => generate(true),
         Some("sdk-c") => sdk_c(&device, args.get(1).map(String::as_str)).map(|p| println!("built {}", p.display())),
         Some("repro") => repro(&device),
@@ -120,6 +129,18 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The home screen in a window on this PC: the shell with its host backend, as the phone runs it.
+fn home(extra: &[String]) -> R<()> {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root()).args(["run", "-q", "-p", "shell", "--features", "dev", "--", "--host"]).args(extra);
+    let status = cmd.status().map_err(|e| format!("cargo: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the home screen did not start: `./setup.sh` lists what this PC lacks".into())
     }
 }
 
@@ -194,6 +215,21 @@ fn check() -> R<()> {
     }
     quiet("test", Command::new("cargo").args(["test", "--workspace", "-q"]))?;
     quiet("test-dev", Command::new("cargo").args(["test", "--workspace", "-q", "--all-features"]))?;
+    // Hand-written assembly (D129) is arm64 only: the crates that hold it run their tests as arm64 programs too,
+    // under qemu's user mode where that is installed (the PC's own tests reach only the Rust reference).
+    match arm64_runner() {
+        Some(runner) => {
+            let mut c = Command::new("cargo");
+            c.args(["test", "-q", "--target", ARM64_TEST_TARGET]).args(ASM_CRATES.iter().flat_map(|k| ["-p", k]));
+            c.env("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER", runner);
+            c.env("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld");
+            quiet("test-arm64", &mut c)?;
+        }
+        None => println!(
+            "check: the assembly was not tested (no qemu-aarch64 or qemu-aarch64-static: tests of {} as arm64)",
+            ASM_CRATES.join(", ")
+        ),
+    }
     // The virtual phone (AUDIT U12): the generic-kernel path, where its kernel and modules were fetched.
     if virt::parts_present() {
         let me = env::current_exe().map_err(|e| e.to_string())?;
@@ -203,6 +239,18 @@ fn check() -> R<()> {
     }
     println!("check: ok");
     Ok(())
+}
+
+/// Crates with hand-written arm64 assembly (D129): each keeps its Rust loop as the reference and a test that
+/// holds the assembly to it.
+const ASM_CRATES: [&str; 2] = ["text", "glow"];
+const ARM64_TEST_TARGET: &str = "aarch64-unknown-linux-musl";
+
+/// qemu's user-mode emulator for arm64 programs, if this PC has one.
+fn arm64_runner() -> Option<&'static str> {
+    ["qemu-aarch64", "qemu-aarch64-static"].into_iter().find(|q| {
+        Command::new(q).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    })
 }
 
 /// Device profile: the flat `[section] key = value` subset of TOML that device.toml uses, as "section.key".

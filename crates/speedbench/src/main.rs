@@ -152,6 +152,29 @@ fn main() {
     let fast = best(200, || text::raster::coverage_for_bench(black_box(&acc), &mut cov, true));
     line("glyph coverage sum, 64x64, Rust", slow, String::new());
     line("glyph coverage sum, 64x64, NEON", fast, format!("{:.1}x", slow / fast));
+    // Where a glyph's time goes: reading the outline from the font, and adding its edges to the cells.
+    struct Count(usize);
+    impl text::Outline for Count {
+        fn move_to(&mut self, _: f32, _: f32) {
+            self.0 += 1;
+        }
+        fn line_to(&mut self, _: f32, _: f32) {
+            self.0 += 1;
+        }
+        fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+            self.0 += 1;
+        }
+        fn close(&mut self) {}
+    }
+    let mut segs = 0;
+    let t = best(20, || {
+        let mut c = Count(0);
+        for g in &chars {
+            font.outline(*g, &mut c);
+        }
+        segs = c.0;
+    });
+    line("read 95 outlines from the font", t, format!("{segs} segments, {:.0} ns each", t * 1e6 / segs.max(1) as f64));
     let para = "The key to your data can be tied to a secret inside this phone's chip. A thief who copies the \
                 storage then cannot try PINs on a fast computer: every guess has to run on this phone.";
     let t = best(50, || {
@@ -172,14 +195,73 @@ fn main() {
     let t = best(3, || glow::still(&m, &mut buf, cx, cy));
     line("start-up light, the whole picture", t, String::new());
     let g = glow::Gamma::default();
+    // The sky with its halo alone (the first picture's larger part), the reference loop and the NEON one.
+    let slow = best(5, || glow::base_with(&m, &g, black_box(&mut buf), cx, cy, false));
+    let fast = best(5, || glow::base_with(&m, &g, black_box(&mut buf), cx, cy, true));
+    line("sky with halo, Rust", slow, String::new());
+    line("sky with halo, NEON", fast, format!("{:.1}x", slow / fast));
+    glow::still(&m, &mut buf, cx, cy);
     let base = buf.clone();
-    let pose = glow::Pose::splash(0.4, true);
-    let t = best(20, || glow::light(&m, &g, black_box(&base), &mut buf, cx, cy, &pose));
-    line("start-up light, one moving frame", t, "a 60 Hz frame is 16.7 ms".into());
-    // The widest it gets: the ripple at its farthest.
-    let pose = glow::Pose::splash(glow::BLOOM + 2.6, true);
-    let t = best(20, || glow::light(&m, &g, black_box(&base), &mut buf, cx, cy, &pose));
-    line("start-up light, a frame with the ripple far out", t, String::new());
+    // One frame of the light, the reference loop and the NEON one (D129): blooming, and the ripple far out
+    // (the widest it gets).
+    for (name, pose) in
+        [("blooming", glow::Pose::splash(0.4, true)), ("ripple far out", glow::Pose::splash(glow::BLOOM + 2.6, true))]
+    {
+        let slow = best(20, || glow::light_with(&m, &g, black_box(&base), &mut buf, cx, cy, &pose, false));
+        let fast = best(20, || glow::light_with(&m, &g, black_box(&base), &mut buf, cx, cy, &pose, true));
+        line(&format!("start-up light, {name}, Rust"), slow, "a 60 Hz frame is 16.7 ms".into());
+        line(&format!("start-up light, {name}, NEON"), fast, format!("{:.1}x", slow / fast));
+    }
+
+    // The toolkit (X1): the home screen's view built, laid out and diffed after a change of state; a frame in
+    // which only springs move; the quick panel following a finger (a rebuild every frame).
+    if let Ok(mut ui) = shell::new_ui(720.0, 1560.0, 2.0, render::Mode::Beautiful) {
+        use shell::home::Msg;
+        let mut now = 1_000_000_000u64;
+        let mut step = |ui: &mut ui::Ui<shell::home::Home>| {
+            now += 16_666_667;
+            ui.frame(now)
+        };
+        step(&mut ui);
+        let t = best(50, || {
+            ui.with(|_| {});
+            step(&mut ui);
+        });
+        line("toolkit: home rebuilt, nothing changed", t, format!("{} layers", ui.scene.layers().count()));
+        ui.send(Msg::SettingsOpen);
+        let t = best(1, || {
+            step(&mut ui);
+        });
+        line("toolkit: Settings opens (first frame)", t, format!("{} layers", ui.scene.layers().count()));
+        let t = best(30, || {
+            step(&mut ui);
+        });
+        line("toolkit: a frame of its springs", t, String::new());
+        for _ in 0..120 {
+            step(&mut ui);
+        }
+        let t = best(50, || {
+            ui.with(|_| {});
+            step(&mut ui);
+        });
+        line("toolkit: Settings rebuilt, nothing changed", t, String::new());
+        let mut hist = render::History::default();
+        let screen = render::Rect::new(0.0, 0.0, 720.0, 1560.0);
+        let t = best(50, || {
+            black_box(hist.clip(&ui.scene, screen, 1));
+        });
+        line("renderer: what changed (record + damage)", t, String::new());
+    }
+
+    // An app icon drawn at a tile's size (D86): once per icon at the shell's start.
+    let icon = "lumen-icon 1\nback 34c759 1f9e48\nfill ffffffcc\ncircle 24 24 10\nring 24 24 16 3\n\
+        rect 10 12 28 20 6\nline 12 12 36 36 4\npath M 10 10 L 20 10 Q 30 10 30 20 C 30 30 20 38 10 38 Z\n";
+    if let Ok(icon) = lumicon::Icon::parse(icon.as_bytes()) {
+        let t = best(10, || {
+            black_box(lumicon::draw(&icon, 104, 11.0, [40, 40, 40, 255]));
+        });
+        line("draw an app icon, 104 px, 6 shapes", t, String::new());
+    }
 
     // A screenshot's PNG (dev tools only; here as the measure of a plain byte loop).
     let t = best(3, || {

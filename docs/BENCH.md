@@ -382,3 +382,50 @@ So ~2.5 ms is the frame's own write-out, ~2 ms the sky scaled up to full size, ~
 sky's painting; making backdrops costs almost nothing. With panes over the sky, leaving the sky out saved nothing
 (8.3 ms): handing the sky to a display plane (D30's later fast path) would not pay here.
 
+
+## X1 audit: the felt lag was latency, not frame rate (2026-12-20, reference phone, installed shell, composer path)
+A per-gesture trace in the shell (`shell/src/frames.rs`, one `frames` line a run of 8+ frames in the kernel log)
+times each frame from the touch sample it shows to the glass (the kernel time of its present fence). Script:
+quick-panel pulls and pushes (`lum swipe`, 900 ms and 150 ms), Settings open and close. Before: frames were on
+time (gap 16.8 ms, 0–1 late a run), but each finished frame then sat 13.5–15 ms in `present` waiting for the frame
+before it to reach the glass: the picture was built from a finger position a whole frame older than needed.
+
+| run (ms, mean / max) | held before start | wait in present | touch to glass | late |
+|---|---|---|---|---|
+| before: pull down, 67 frames | 0 | 14.0 | 36.5 / 45.5 | 0–1 |
+| late start + resampled touch: pull down, 55 frames | 5.0 / 10.9 | 8.2 | 31.9 / 36.8 | 0 |
+| same: push up, 76 frames | 8.9 | 5.6 | 28.8 / 33.9 | 0 |
+| same: fast pull (150 ms), 12 frames | | | 33.5 | 0 |
+| same: Settings opens, 29 frames | | | 30.4 (before 26–29 from the tap) | 1 (32.0 ms gap) |
+
+- **Late start (`screen/src/pace.rs`).** A frame starts so that its processor part ends 2 ms before the vsync it is
+  sent on and its GPU part 4 ms before the vsync it is shown on, from the largest of the last 12 frames (×1.25
+  for the processor part); a late frame adds 2 ms of room, given back 5 µs a frame. The next vsync is the kernel
+  time of the last frame's present fence plus a period: the composer's vsync callback times are not in phase
+  with the glass on this phone. Lone frames (a sky step, the first after a pause) are not judged late.
+- **Touch at frame time (D27, `input/src/resample.rs`).** The shell had the resampler but gave the toolkit raw
+  samples. Moves now go through it: the position at the frame's time, at most 8 ms past the newest sample.
+- Floor on this phone: a frame sent at a vsync is on the glass a period later (sent to glass 16.7 ms), the GPU
+  needs 9–11 ms of the period before that. 28–32 ms is ~5 ms above that floor; the margins are the rest.
+
+### NEON, second and third pass: the start-up light and the sky (D129, `glow`, `speedbench` on the phone)
+| | Rust | NEON | gain |
+|---|---|---|---|
+| start-up light, one frame, blooming | 8.17 ms | 6.37 ms | 1.3x |
+| start-up light, one frame, ripple far out | 10.99 ms | 8.53 ms | 1.3x |
+| sky with halo, the whole picture (once a start) | 38.6 ms | 31.5 ms | 1.2x |
+Byte for byte the reference's picture (tests run as arm64 under QEMU in `cargo xtask check`). Under D129's 2x
+bar: each pixel reads five table entries one at a time, which NEON on an A53 cannot gather faster. Kept because
+both run in the first process's start-up frames; a 2x there needs the tables gone (a closed form), not assembly.
+
+### What the toolkit and first paints cost (`speedbench` on the phone, one A53 core)
+| | ms |
+|---|---|
+| home rebuilt, nothing changed (view + layout + diff, 73 layers) | 0.49 |
+| Settings opens, first frame (96 layers) | 1.32 |
+| Settings rebuilt, nothing changed | 0.20 |
+| a frame of its springs | 0.04 |
+| renderer: what changed (record + damage) | 0.01 |
+| read 95 glyph outlines from the font | 0.38 |
+| draw 95 glyphs at 26 px / 58 px | 1.13 / 2.01 |
+| draw an app icon, 104 px, 6 shapes | 1.12 |

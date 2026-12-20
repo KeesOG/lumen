@@ -8,6 +8,7 @@ use ui::{Cross, Main, Phase, Size, Spring, View, column, row, spacer, text};
 
 pub const QUICK: u64 = 4400;
 pub const QUICK_PANEL: u64 = 4401;
+pub const QUICK_SHADE: u64 = 4402;
 pub const QUICK_TILE: u64 = 4410;
 pub const QUICK_BRIGHT: u64 = 4420;
 pub const QUICK_BRIGHT_FILL: u64 = 4421;
@@ -253,16 +254,21 @@ impl Home {
         } else {
             ((q.pull - HEIGHT).min(0.0), (q.pull / HEIGHT).min(1.0))
         };
-        let shade = column(vec![panel.offset(0.0, y), spacer().grow(1.0)])
+        // The shade under the panel: one colour whose opacity follows the pull, so the background darkens with
+        // the finger. (Its colour changed with the pull before: every step was a new paint, made ready behind
+        // the old one and shown only once the finger stopped: the dark came all at once.)
+        let shade =
+            spacer().grow(1.0).fill(n.color(Role::Scrim), 0.0, 0.0).opacity(shown.clamp(0.0, 1.0)).key(QUICK_SHADE);
+        let over = column(vec![panel.offset(0.0, y), spacer().grow(1.0)])
             .cross(Cross::Stretch)
             .padding_each(10.0, 8.0, 10.0, 0.0)
             .grow(1.0)
-            .fill(n.color_at(Role::Scrim, shown.clamp(0.0, 1.0)), 0.0, 0.0)
             .on_tap(Msg::QuickClose)
             .on_drag(Msg::QuickPush)
             .key(QUICK);
+        let all = ui::stack(vec![shade, over]).grow(1.0);
         // Under the finger the panel and its shade follow it exactly; let go, they settle on the usual spring.
-        if q.held { shade.spring(Spring::NONE) } else { shade }
+        if q.held { all.spring(Spring::NONE) } else { all }
     }
 }
 

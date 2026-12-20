@@ -40,6 +40,9 @@ pub struct Presenter {
     waited_at: Option<u64>,
     /// The display's refresh period (ns), as the composer reports it.
     period_ns: u64,
+    /// When the frame in `on_glass` was sent, and the last frame seen on the glass: (sent, on the glass), ns.
+    sent_at: u64,
+    glass: Option<(u64, u64)>,
     pub presents: u64,
     /// Frames presented without a validate round trip.
     pub skipped_validate: u64,
@@ -74,6 +77,8 @@ impl Presenter {
             on_glass: -1,
             waited_at: None,
             period_ns,
+            sent_at: 0,
+            glass: None,
             presents: 0,
             skipped_validate: 0,
             client_frames: 0,
@@ -83,6 +88,12 @@ impl Presenter {
     /// The display's refresh period (ns), as the composer reports it (0: unknown).
     pub fn period_ns(&self) -> u64 {
         self.period_ns
+    }
+
+    /// The frame before the last one sent, once per frame: when it was sent and when it was on the glass (the
+    /// kernel's time of its present fence; monotonic ns). None where that was not seen.
+    pub fn glass(&mut self) -> Option<(u64, u64)> {
+        self.glass.take()
     }
 
     /// Nanoseconds to the next vsync; None before the composer reported one.
@@ -107,7 +118,11 @@ impl Presenter {
         let shown = lsys::fence_wait(self.on_glass, 0);
         let paused = shown && is_pause(self.waited_at, lsys::monotonic_ns(), self.period_ns);
         lsys::fence_wait(self.on_glass, 50);
+        if let Some(at) = lsys::fence_signalled_ns(self.on_glass) {
+            self.glass = Some((self.sent_at, at));
+        }
         lsys::close_fd(std::mem::replace(&mut self.on_glass, -1));
+        self.sent_at = lsys::monotonic_ns();
         let r = self.submit(buf, acquire);
         lsys::close_fd(acquire);
         let (present, release) = r?;
