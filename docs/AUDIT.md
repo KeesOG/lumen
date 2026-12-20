@@ -122,6 +122,10 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - **A31 A maker script's `writepid` paths were opened by init with a waiting open**: a pipe at such a path
   (where a maker's program can write) held init for ever at the next start of that service. Opened without
   waiting now, and only a plain file is kept. Test with a pipe nobody reads.
+- **A32 A glyph asked for at an absurd size overflowed the sums for its bitmap's edges** (an app's text may
+  ask for any size; the shell clamps what apps send, so this was not reachable from an app today). The sums
+  now stop at the ends of the number range and such a glyph is not drawn. Test with huge, infinite and
+  not-a-number sizes, for the rasteriser and the layout.
 
 ## Read and found sound
 - S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and
@@ -140,6 +144,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   call returns a reply or an error). The rest index Lumen's own tables.
 - S6 Partition-table and verified-boot readers (`lp`, `avb`), the disk-key reader and header code in init:
   no unchecked sum on a number from the disk; a zero group size is refused before it divides.
+- S7 Text (`text`): the rasteriser clamps every edge onto its bitmap before indexing and keeps two spare
+  cells for the right border; a bitmap is at most 4096 x 4096; shaping indexes lists it built itself. The
+  font is Lumen's own (from the signed image), not an app's.
 
 ## Open (found, not fixed yet)
 - **O8 Wi-Fi and sleep (needs a design, ask first).** With the screen off and no cable the phone sleeps and
@@ -150,8 +157,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   counted across sleep. Until then a debug image stays awake while its network bridge listens.
 - O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's
   contract in this audit.
-- O3 `text` and `glow` (init draws its PIN screen and splash with them) are not under the no-panic lints: 51
-  spots, all on Lumen's own font and pixel data.
+- O3 `text` and `glow` are read (S7) but not under the no-panic lints: their index spots are in the inner
+  drawing loops, on buffers whose bounds are argued in place (coordinates clamped onto the bitmap, two spare
+  cells). Moving them to checked access is a speed question to measure first (D2).
 - O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
 - O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
   such writes. The tool should ask init's property socket.

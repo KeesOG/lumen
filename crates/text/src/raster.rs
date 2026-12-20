@@ -155,12 +155,14 @@ pub fn rasterize(font: &Font, glyph: u16, size: f32, x_frac: f32) -> Bitmap {
     let Some([x0, y0, x1, y1]) = font.bounds(glyph) else { return Bitmap::default() };
     let scale = size / font.metrics.units_per_em as f32;
     // One spare pixel each side: antialiasing and composite parts may poke past the stated box.
-    let left = (x0 as f32 * scale + x_frac).floor() as i32 - 1;
-    let right = (x1 as f32 * scale + x_frac).ceil() as i32 + 1;
-    let top = (-(y1 as f32) * scale).floor() as i32 - 1;
-    let bottom = (-(y0 as f32) * scale).ceil() as i32 + 1;
-    let (w, h) = ((right - left).max(0) as usize, (bottom - top).max(0) as usize);
-    if w == 0 || h == 0 || w * h > 4096 * 4096 {
+    let left = ((x0 as f32 * scale + x_frac).floor() as i32).saturating_sub(1);
+    let right = ((x1 as f32 * scale + x_frac).ceil() as i32).saturating_add(1);
+    let top = ((-(y1 as f32) * scale).floor() as i32).saturating_sub(1);
+    let bottom = ((-(y0 as f32) * scale).ceil() as i32).saturating_add(1);
+    // The size is the caller's (an app's text may ask for any): the casts above stop at the ends of i32, so the
+    // differences are taken without overflow, and a bitmap past the limit is not made.
+    let (w, h) = (right.saturating_sub(left).max(0) as usize, bottom.saturating_sub(top).max(0) as usize);
+    if w == 0 || h == 0 || w.saturating_mul(h) > 4096 * 4096 {
         return Bitmap::default();
     }
     let mut r = Raster::new(w, h);

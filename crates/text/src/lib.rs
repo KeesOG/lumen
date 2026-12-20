@@ -19,6 +19,23 @@ mod tests {
         Font::new(std::fs::read(p).unwrap()).unwrap()
     }
 
+    /// Sizes no screen has (an app's text may ask for any): nothing drawn, no overflow, no memory taken.
+    #[test]
+    fn an_absurd_size_gives_no_bitmap() {
+        let f = inter();
+        for size in [1e9, 1e30, f32::MAX, f32::INFINITY, f32::NAN, -1e30, f32::NEG_INFINITY] {
+            for frac in [0.0, f32::NAN, f32::INFINITY] {
+                // Nothing, or (not a number) the two spare pixels alone.
+                let b = rasterize(&f, f.glyph('o'), size, frac);
+                assert!(b.data.len() <= 4 && b.data.iter().all(|p| *p == 0), "{size} {frac}: {}", b.data.len());
+            }
+        }
+        // And the layout of text at such sizes does not fail either.
+        for size in [0.0, 1e30, f32::NAN] {
+            let _ = layout(&f, "an app's text\nof any size", size, 100.0);
+        }
+    }
+
     #[test]
     fn inter_reads() {
         let f = inter();
