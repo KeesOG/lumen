@@ -168,7 +168,7 @@ impl Screen {
             buffers.describe()
         );
         let hal = Hal { comp, buffers, presenter, bufs, targets, release: vec![-1; 3], shown: None };
-        let dpi = (m.dpi_x > 0.0).then_some(m.dpi_x);
+        let dpi = display::plausible_dpi(m.dpi_x);
         Ok(Screen { path: Path::Composer(Box::new(hal)), mode, what, dpi, frames: 0, carried: vec![] })
     }
 

@@ -383,7 +383,7 @@ impl Display for Kms {
         self.show(1usize.saturating_sub(self.shown))
     }
     fn dpi(&self) -> Option<f32> {
-        (self.target.mm_width > 0).then(|| self.mode.width as f32 * 25.4 / self.target.mm_width as f32)
+        crate::dpi_of(self.mode.width, self.target.mm_width)
     }
 }
 

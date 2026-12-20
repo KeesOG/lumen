@@ -241,3 +241,20 @@ Shell CPU over 20 s with Settings open and the screen on (`/proc/<pid>/stat` uti
 |---|---|---|
 | before (I8) | 118 | 179 and 386 |
 | after | 14 | 1 |
+
+## V1 step 1: living glass (D121) (2026-12-20, reference phone, GE8320, dma-buf path)
+Home with the try notice as one glass pane (600×120 px, blur 18 units, bend 10) over the moving sky: every sky step
+(20 a second) changes what lies behind the pane, so its backdrop is made again each step (the layers under it
+composed at 1/4 size, then two blur passes). GPU time per sky step with `--finish`
+(`cargo xtask run shell -- --finish --awake --seconds 12 --show try`), same scene, the pane as glass or as a fill:
+
+| notice | GPU per sky step | frames while moving |
+|---|---|---|
+| plain translucent fill | 6.2–6.8 ms | p50 16.55 ms, 1 over 20 ms (the first) |
+| living glass | 8.9–9.2 ms | p50 16.54 ms, 1 over 20 ms (the first) + the screenshot's |
+
+One pane costs 2.5 ms a step while the sky moves; when the sky rests the backdrop is kept and the pane costs what
+any composed layer does. Proof: `docs/screenshots/v1-glass-phone.png`, the frosted notice with its lit rim, taken in the
+shell on the phone (cropped below the status bar). Open: more panes at once and the cheaper tier chosen by measured
+GPU time (V1 step 1).
+

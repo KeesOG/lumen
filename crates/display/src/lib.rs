@@ -43,6 +43,21 @@ pub struct Mode {
     pub buffers: u32,
 }
 
+/// Pixels per inch from a width in pixels and the panel width a driver or HAL reported, if that width is a real
+/// one. Drivers say "unknown" in their own ways: 0, or -1 read as an unsigned number (fbdev's `width` in
+/// `fb_var_screeninfo`; seen on the MT6765's mtkfb), so a density outside what any screen has is no answer.
+pub fn dpi_of(px: u32, mm: u32) -> Option<f32> {
+    if mm == 0 {
+        return None;
+    }
+    plausible_dpi(px as f32 * 25.4 / mm as f32)
+}
+
+/// A density only if a screen can have it (a wall display ≈ 20, the densest phone panels ≈ 800).
+pub fn plausible_dpi(d: f32) -> Option<f32> {
+    (20.0..=2000.0).contains(&d).then_some(d)
+}
+
 /// A screen. The CPU-buffer form used by fbdev and the host; GPU-buffer backends (composer, KMS) extend it.
 pub trait Display {
     fn name(&self) -> &str;
@@ -112,4 +127,21 @@ pub fn open() -> io::Result<Box<dyn Display>> {
 pub fn size() -> io::Result<(u32, u32)> {
     fbdev::size()
         .or_else(|fb| kms::size().map_err(|kms| io::Error::new(kms.kind(), format!("fbdev: {fb}; kms: {kms}"))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_panel_width_gives_no_density() {
+        // 720 px across 68 mm: a phone.
+        assert!(dpi_of(720, 68).is_some_and(|d| (d - 268.9).abs() < 0.1));
+        assert_eq!(dpi_of(720, 0), None);
+        // fbdev's -1, read as unsigned.
+        assert_eq!(dpi_of(720, u32::MAX), None);
+        assert_eq!(dpi_of(720, 1), None);
+        assert_eq!(plausible_dpi(f32::NAN), None);
+        assert_eq!(plausible_dpi(-1.0), None);
+    }
 }

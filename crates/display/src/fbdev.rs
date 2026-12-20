@@ -222,7 +222,7 @@ impl Display for Fbdev {
         self.mode
     }
     fn dpi(&self) -> Option<f32> {
-        (self.var.width_mm > 0).then(|| self.var.xres as f32 * 25.4 / self.var.width_mm as f32)
+        crate::dpi_of(self.var.xres, self.var.width_mm)
     }
     fn back(&mut self) -> &mut [u8] {
         let idx = if self.mode.buffers > 1 { (self.shown + 1) % self.mode.buffers } else { 0 };
