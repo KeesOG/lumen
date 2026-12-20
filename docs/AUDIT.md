@@ -156,6 +156,13 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   descriptor, so none can be planted in init; every variadic call's arguments (five passed 32-bit literals
   where the C library reads a whole word: made whole words, no fault seen); shared-memory slices are used
   only where this process is the writer, or for one copy.
+- S10 The sandbox (`lsys/sandbox.rs`) and the kernel-crypto socket code (closes O2). The filter, jump by
+  jump: a call from another instruction set ends the thread; `clone` runs only without any namespace flag
+  and, for all but the app daemon, only to make a thread; each listed call jumps to the allow, everything
+  else traps. The base list is 24 calls; an app gets 17 more (its connection and files under its own
+  handles): no socket, no ioctl, no ptrace, no mount, no unshare, no clone3. The order on entry (bounding
+  set, user, no-new-privileges, filter last) is right. The crypto code sends one message and refuses a
+  short answer.
 
 ## Open (found, not fixed yet)
 - O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
@@ -166,8 +173,6 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's
   wake-on-wireless interface first, a maker's driver command where a phone has only that), the lease clock
   counted across sleep. Until then a debug image stays awake while its network bridge listens.
-- O2 `lsys`, what is left after S9: the sandbox's filter program and signal handler, and the kernel-crypto
-  socket code (`kcrypt.rs`), read for argument types only, not for their logic.
 - O3 `text` and `glow` are read (S7) but not under the no-panic lints: their index spots are in the inner
   drawing loops, on buffers whose bounds are argued in place (coordinates clamped onto the bitmap, two spare
   cells). Moving them to checked access is a speed question to measure first (D2).

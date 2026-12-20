@@ -19,8 +19,8 @@
   approved key signed into it. Commands, files, screenshots and `cargo xtask install` run over it.
 - A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
-1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A32 fixed, S1 to S8 read and found sound.
-   Left: the unsafe blocks of `lsys` (O2), glow, the app client library, the installer; O5, O6, O9.
+1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A32 fixed.
+   S1 to S10 in all. Left: glow, the app client library, the installer; O3, O5, O6, O9.
 2. Wi-Fi and sleep (AUDIT O8, ask first): asleep the phone is woken by every broadcast and loses its link.
    A debug image stays awake while its network bridge listens. Then: speed items, text shaping (D31 (3)).
 ## Watch (seen, cause not found)
