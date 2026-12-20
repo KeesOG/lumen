@@ -388,13 +388,20 @@ fn send_programs(mut phone: lumlink::Conn, image: &str) -> Result<(), String> {
     println!("Sending Lumen's programs ({} KiB); the phone checks them.", size >> 10);
     let mut said = Vec::new();
     let status = lumlink::try_call(&mut phone, &["system-image"], Some(Box::new(file)), &mut io::sink(), &mut said)?;
-    let said = String::from_utf8_lossy(&said).replace("lum: ", "");
+    let said = shown(&said);
     let said = said.trim();
     if status != 0 {
         return Err(format!("the phone did not keep the programs: {said}"));
     }
     println!("The phone says: {said}");
     Ok(())
+}
+
+/// What the phone said, as text that is safe on a terminal: whatever answers on USB may claim to be a phone, so
+/// its words lose every control character (an escape sequence could rewrite what the person reads, or set the
+/// terminal's title and clipboard) but line breaks.
+fn shown(said: &[u8]) -> String {
+    String::from_utf8_lossy(said).replace("lum: ", "").chars().filter(|c| *c == '\n' || !c.is_control()).collect()
 }
 
 /// The bootloader's facts, with the sizes of the start-up partitions asked one by one where `getvar all` did not
@@ -1013,6 +1020,11 @@ mod tests {
         assert_eq!(dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()), Some("lumen-install"));
         assert_eq!(keep_dir(Some("/x/y"), &f), std::path::PathBuf::from("/x/y"));
         assert_eq!(keep_dir(None, &Facts::default()).file_name().and_then(|n| n.to_str()), Some("phone"));
+    }
+
+    #[test]
+    fn the_phones_words_reach_the_terminal_without_control_characters() {
+        assert_eq!(shown(b"lum: kept\x1b]52;c;aGk=\x07, \x1b[2Jdone\r\n\xff"), "kept]52;c;aGk=, [2Jdone\n\u{fffd}");
     }
 
     #[test]

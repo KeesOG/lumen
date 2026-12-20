@@ -18,8 +18,8 @@
   A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
 1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A33 fixed.
-   S1 to S13 read and found sound; A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints.
-   Left: the installer (on the computer); open O5.
+   S1 to S14 read and found sound (S14: the installer); A34–A36: `glow`, `render`, `ui`, `text` under the
+   no-panic lints. Open: O5, O8.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
    down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger, second phone.
 ## Watch (seen, cause not found)

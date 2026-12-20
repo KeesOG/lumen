@@ -202,6 +202,17 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   output (2200 lines, same coverage checksum), layout 69–72 µs a paragraph (80–85 before), rasterizing
   35.6–36.0 ms (36.1–37.3 before). Phone (installed on `boot`): it starts; Phone health's text drawn as
   before. Tests: text's own.
+- S14 The installer (`installer`, `usbhost`; runs on the computer, read 12-20). No index, unwrap or plain
+  arithmetic on what a device sends: the bootloader's words come through `fastboot` (bounded, control
+  characters removed, under the strict lints since F48); sizes through its checked number reader. Only
+  `init_boot`/`boot` (with a slot letter) can be the target: the names come from the bootloader but are
+  matched against those words, so a bootloader cannot steer a write elsewhere, nor out of the folder the
+  phone's own image is kept in (product and serial are cut to letters, digits, `-`, `_`). The ramdisk is
+  read once and its signature checked on that copy before the phone is asked anything. One fix: the
+  phone's answer to `programs` reached the terminal as sent; anything answering on USB as a phone could
+  write escape sequences (rewrite what the person reads, set the terminal's title or clipboard). Now cut to
+  text and line breaks (test). Known limit, kept: a bootloader that tells no serial number shares the
+  kept-image folder with other phones of its model; every bootloader asked so far tells one.
 
 ## Open (found, not fixed yet)
 - **O8 Wi-Fi and sleep (decided: D120, task W2; first part built, see the task).** With the screen off and no cable the phone sleeps and
@@ -216,7 +227,6 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   partitions Lumen must not write). So nothing hangs but Wi-Fi stays without calibration on such a phone.
   The cure would be reading the factory copy from the read-only backup partition; it cannot be proven on
   the reference phone (its calibration folder may not be wiped). Left open, not a start-up fault.
-- Not read yet: the installer (runs on the computer).
 
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
 
