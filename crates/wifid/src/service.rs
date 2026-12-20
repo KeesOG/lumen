@@ -45,6 +45,14 @@ pub fn run() -> Result<(), String> {
         held: None,
         bssid: String::new(),
         asleep: false,
+        lease_timer: match lsys::event::Timer::across_sleep() {
+            Ok((t, wakes)) => {
+                let how = if wakes { "wakes the phone when due" } else { "kept at the next wake (no wake alarm here)" };
+                println!("wifid: lease renewal across sleep: {how}");
+                Some(t)
+            }
+            Err(e) => return Err(format!("lease timer: {e}")),
+        },
     };
     s.publish();
     match Radio::start(&mut s.saved) {
@@ -74,6 +82,8 @@ struct Service {
     bssid: String,
     /// The shell said the phone is going to sleep (W2): the radio passes on only what is for this phone.
     asleep: bool,
+    /// Fires when the lease is due for renewal, sleep counted.
+    lease_timer: Option<lsys::event::Timer>,
 }
 
 /// A request answered when something happens.
@@ -88,25 +98,26 @@ enum Wait {
     Join(Vec<u8>),
 }
 
-/// The lease we hold and when to renew it.
+/// The lease we hold and when to renew it. Times are since boot with sleep counted ([`lsys::boottime`]): the
+/// server counts real seconds, asleep or not (W2).
 struct Held {
     lease: dhcp::Lease,
-    got: Instant,
-    renew_at: Option<Instant>,
+    got: Duration,
+    renew_at: Option<Duration>,
 }
 
 impl Held {
-    fn new(lease: dhcp::Lease, now: Instant) -> Held {
+    fn new(lease: dhcp::Lease, now: Duration) -> Held {
         // 0 or all ones: no end (RFC 2132: 0xffffffff is "infinity").
         let renew_at = (lease.seconds != 0 && lease.seconds != u32::MAX)
             // Never sooner than a retry would be: a server that hands out a lease of seconds cannot keep this
             // daemon asking without pause.
-            .then(|| now + Duration::from_secs(u64::from(lease.seconds / 2)).max(MIN_RETRY));
+            .then(|| now.saturating_add(Duration::from_secs(u64::from(lease.seconds / 2)).max(MIN_RETRY)));
         Held { lease, got: now, renew_at }
     }
 
-    fn expires(&self) -> Option<Instant> {
-        self.renew_at.map(|_| self.got + Duration::from_secs(u64::from(self.lease.seconds)))
+    fn expires(&self) -> Option<Duration> {
+        self.renew_at.map(|_| self.got.saturating_add(Duration::from_secs(u64::from(self.lease.seconds))))
     }
 }
 
@@ -188,7 +199,14 @@ fn value<'a>(v: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 impl Service {
     fn turn(&mut self) -> Result<(), String> {
-        let next = self.pending.iter().map(|p| p.until).chain(self.held.as_ref().and_then(|h| h.renew_at)).min();
+        let next = self.pending.iter().map(|p| p.until).min();
+        // The lease has its own timer, which counts sleep (and wakes the phone where it may).
+        let renew_in = self.held.as_ref().and_then(|h| h.renew_at).map(|t| t.saturating_sub(lsys::boottime()));
+        if let Some(t) = &self.lease_timer
+            && let Err(e) = t.set(renew_in)
+        {
+            return Err(format!("lease timer: {e}"));
+        }
         let timeout = next.map_or(-1, |t| {
             let ms = t.saturating_duration_since(Instant::now()).as_millis().saturating_add(1);
             i32::try_from(ms).unwrap_or(i32::MAX)
@@ -196,6 +214,10 @@ impl Service {
         let mut fds = vec![lsys::PollFd { fd: self.listener.as_raw_fd(), events: lsys::POLLIN, revents: 0 }];
         if let Some(r) = &self.radio {
             fds.push(lsys::PollFd { fd: r.events.fd(), events: lsys::POLLIN, revents: 0 });
+        }
+        // Last, so the two above keep their places.
+        if let Some(t) = &self.lease_timer {
+            fds.push(lsys::PollFd { fd: t.as_raw_fd(), events: lsys::POLLIN, revents: 0 });
         }
         match lsys::poll(&mut fds, timeout) {
             Ok(_) => {}
@@ -210,6 +232,9 @@ impl Service {
             for e in events {
                 self.event(&e);
             }
+        }
+        if let Some(t) = &self.lease_timer {
+            t.fired();
         }
         self.expire(Instant::now());
         Ok(())
@@ -257,8 +282,6 @@ impl Service {
             ["asleep"] => answer(stream, self.sleep_filter(true)),
             ["awake"] => {
                 let r = self.sleep_filter(false);
-                // Time passed that this daemon's timers did not see: a lease may be due.
-                self.expire(Instant::now());
                 answer(stream, r)
             }
             ["scan"] => self.scan(stream),
@@ -464,7 +487,7 @@ impl Service {
         write_dns(&lease.dns);
         let a = format!("{}/{}", lease.address, lease.prefix);
         let at = a.clone();
-        self.held = Some(Held::new(lease, Instant::now()));
+        self.held = Some(Held::new(lease, lsys::boottime()));
         self.set(|s| {
             s.state = State::Online;
             s.address = Some(at);
@@ -535,6 +558,7 @@ impl Service {
             };
             answer(p.stream, Err(why.into()));
         }
+        let now = lsys::boottime();
         if self.held.as_ref().and_then(|h| h.renew_at).is_some_and(|t| t <= now) {
             self.renew(now);
         }
@@ -542,7 +566,7 @@ impl Service {
 
     /// RFC 2131 renewal: an answer extends the lease; a refusal or the end of the lease takes the address away and
     /// asks for a new one; no answer tries again at half the time left.
-    fn renew(&mut self, now: Instant) {
+    fn renew(&mut self, now: Duration) {
         let (Some(h), Some(r)) = (&self.held, &self.radio) else { return };
         let (iface, index, mac, address, expires) = (r.iface.clone(), r.index, r.mac, h.lease.address, h.expires());
         let fresh = match dhcp::renew(&iface, mac, address) {
@@ -550,10 +574,10 @@ impl Service {
             Ok(None) => true,
             Err(_) if expires.is_some_and(|e| e <= now) => true,
             Err(e) => {
-                let left = expires.map_or(MIN_RETRY, |x| x.saturating_duration_since(now) / 2).max(MIN_RETRY);
+                let left = expires.map_or(MIN_RETRY, |x| x.saturating_sub(now) / 2).max(MIN_RETRY);
                 println!("wifid: lease renewal: {e}; again in {} s", left.as_secs());
                 if let Some(h) = &mut self.held {
-                    h.renew_at = Some(now + left);
+                    h.renew_at = Some(now.saturating_add(left));
                 }
                 false
             }
@@ -662,7 +686,8 @@ mod tests {
             server: Ipv4Addr::new(10, 0, 0, 1),
             seconds: s,
         };
-        let now = Instant::now();
+        // A phone that slept: the clock is far past what `Instant` would say; times are plain sums on it.
+        let now = Duration::from_secs(86_400);
         let h = Held::new(l(3600), now);
         assert_eq!(h.renew_at, Some(now + Duration::from_secs(1800)));
         assert_eq!(h.expires(), Some(now + Duration::from_secs(3600)));

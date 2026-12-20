@@ -165,8 +165,9 @@ const APPD_CALLS: &[u32] = {
 const APPD_CAPS: u64 = 1 | 1 << 1 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 18 | 1 << 21 | 1 << 27;
 
 /// Capabilities wifid keeps: its address, route and interface (NET_ADMIN), DHCP's port 68 (NET_BIND_SERVICE) on the
-/// Wi-Fi interface only (SO_BINDTODEVICE: NET_RAW).
-const WIFID_CAPS: u64 = 1 << 10 | 1 << 12 | 1 << 13;
+/// Wi-Fi interface only (SO_BINDTODEVICE: NET_RAW); waking the phone when its address lease is due for renewal
+/// (WAKE_ALARM, bit 35: once per half lease, W2).
+const WIFID_CAPS: u64 = 1 << 10 | 1 << 12 | 1 << 13 | 1 << 35;
 
 /// wifid: hwbinder (the HAL, the supplicant's start), the supplicant's datagram sockets, its own socket and poll loop,
 /// UDP for DHCP and DNS, routing netlink, its files. Measured with `systrace` on the phone (2026-12-17: start, the
@@ -175,9 +176,34 @@ const WIFID_CAPS: u64 = 1 << 10 | 1 << 12 | 1 << 13;
 const WIFID_CALLS: &[u32] = {
     use lsys::sandbox::nr::*;
     &[
-        OPENAT, FSTAT, NEWFSTATAT, FCNTL, GETDENTS64, IOCTL, PPOLL, LSEEK, FSYNC, MKDIRAT, UNLINKAT, RENAMEAT,
-        FCHMODAT, FCHOWNAT, FCHOWN, SOCKET, BIND, LISTEN, CONNECT, ACCEPT4, SETSOCKOPT, GETSOCKOPT, SENDTO, RECVFROM,
-        SENDMSG, RECVMSG,
+        OPENAT,
+        FSTAT,
+        NEWFSTATAT,
+        FCNTL,
+        GETDENTS64,
+        IOCTL,
+        PPOLL,
+        LSEEK,
+        FSYNC,
+        MKDIRAT,
+        UNLINKAT,
+        RENAMEAT,
+        FCHMODAT,
+        FCHOWNAT,
+        FCHOWN,
+        SOCKET,
+        BIND,
+        LISTEN,
+        CONNECT,
+        ACCEPT4,
+        SETSOCKOPT,
+        GETSOCKOPT,
+        SENDTO,
+        RECVFROM,
+        SENDMSG,
+        RECVMSG,
+        TIMERFD_CREATE,
+        TIMERFD_SETTIME,
     ]
 };
 

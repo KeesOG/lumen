@@ -224,6 +224,20 @@ impl Timer {
         Ok(Timer { fd: owned(unsafe { timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC) })? })
     }
 
+    /// A timer that counts the time the phone sleeps too, and wakes it when due where this program may do that
+    /// (CLOCK_BOOTTIME_ALARM: needs CAP_WAKE_ALARM and a clock chip that can wake the phone). The bool says
+    /// whether it wakes the phone; if not it fires at the first moment the phone is awake after its time.
+    pub fn across_sleep() -> io::Result<(Timer, bool)> {
+        const CLOCK_BOOTTIME: i32 = 7;
+        const CLOCK_BOOTTIME_ALARM: i32 = 9;
+        // SAFETY: plain syscall.
+        if let Ok(fd) = owned(unsafe { timerfd_create(CLOCK_BOOTTIME_ALARM, TFD_NONBLOCK | TFD_CLOEXEC) }) {
+            return Ok((Timer { fd }, true));
+        }
+        // SAFETY: plain syscall.
+        Ok((Timer { fd: owned(unsafe { timerfd_create(CLOCK_BOOTTIME, TFD_NONBLOCK | TFD_CLOEXEC) })? }, false))
+    }
+
     /// Fires once after `after` (None: disarmed). Setting it again replaces the earlier time.
     pub fn set(&self, after: Option<Duration>) -> io::Result<()> {
         // A zero time disarms a timerfd, so "now" is one nanosecond.

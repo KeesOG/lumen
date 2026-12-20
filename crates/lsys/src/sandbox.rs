@@ -28,6 +28,8 @@ pub mod nr {
     pub const EXIT_GROUP: u32 = 94;
     pub const SET_TID_ADDRESS: u32 = 96;
     pub const FUTEX: u32 = 98;
+    pub const TIMERFD_CREATE: u32 = 85;
+    pub const TIMERFD_SETTIME: u32 = 86;
     pub const CLOCK_GETTIME: u32 = 113;
     pub const TGKILL: u32 = 131;
     pub const SIGALTSTACK: u32 = 132;

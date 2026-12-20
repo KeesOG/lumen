@@ -905,6 +905,16 @@ unsafe extern "C" {
     fn clock_gettime(clock: i32, ts: *mut [i64; 2]) -> i32;
 }
 
+/// Time since boot that also counts the time the phone slept (CLOCK_BOOTTIME): for anything agreed with another
+/// machine in real seconds, like a network lease. `Instant` stops while the phone sleeps.
+pub fn boottime() -> std::time::Duration {
+    let mut ts = [0i64; 2];
+    // SAFETY: valid out pointer; CLOCK_BOOTTIME (7) exists since Linux 2.6.39.
+    unsafe { clock_gettime(7, &mut ts) };
+    let [secs, nanos] = ts;
+    std::time::Duration::new(u64::try_from(secs).unwrap_or(0), u32::try_from(nanos).unwrap_or(0))
+}
+
 /// CLOCK_MONOTONIC in nanoseconds since boot: the clock evdev stamps events with after EVIOCSCLOCKID, and the one
 /// frame times are compared against.
 pub fn monotonic_ns() -> u64 {
