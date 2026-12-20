@@ -726,9 +726,24 @@ mod session_tests {
         }
         let buf = Shared::default();
         run(Box::new(io::Cursor::new(input)), Box::new(buf.clone()), false, open, None);
-        let all = buf.0.lock().unwrap().clone();
-        let mut r = &all[..];
-        std::iter::from_fn(|| read_frame(&mut r).ok()).collect()
+        // The session ends with its input; a stream's own thread may still be answering (on a busy machine it
+        // may not even have started). Wait for what is known to come: an EXIT for every stream that was opened.
+        let opened: std::collections::HashSet<u32> =
+            frames.iter().filter(|(k, ..)| *k == Kind::Open).map(|(_, id, _)| *id).collect();
+        let read = || {
+            let all = buf.0.lock().unwrap().clone();
+            let mut r = &all[..];
+            std::iter::from_fn(|| read_frame(&mut r).ok()).collect::<Vec<Frame>>()
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let out = read();
+            let ended = |id: &u32| out.iter().any(|f| f.kind == Kind::Exit && f.stream == *id);
+            if opened.iter().all(ended) || std::time::Instant::now() > until {
+                return out;
+            }
+            thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 
     #[test]

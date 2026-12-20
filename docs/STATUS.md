@@ -19,7 +19,7 @@
    apps comes with the SDK (step 5). Next: cards (step 4 rest), steps 2, 3, 5-8 (step 8: README + hero).
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
-   ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
+   ARP) for 8+ min, until the power key; `wifid events` records it. A phone being debugged stays awake (D135).
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
 5. D134: NEON glyphs 2.3x, icons 1.4x, light 1.3x, sky 1.2x, tested as arm64; security-audited (1 bound fixed).

@@ -827,7 +827,7 @@ impl Home {
             }
             Page::Developer => {
                 items.push(
-                    text("On until the phone restarts.", &self.regular, size(TextRole::Label))
+                    text("On until the phone restarts. The phone stays awake.", &self.regular, size(TextRole::Label))
                         .color(sky_dim)
                         .key(SETTINGS + 3),
                 );

@@ -961,3 +961,11 @@ broken input that runs as arm64 in the check, a BENCH line. From the security au
 Rust code that decides a row may go to the assembly proves every load and store with the same arithmetic the
 loop does (a bound from one multiplication is not a bound on a loop that adds), leaves spare where rounding can
 differ, treats NaN as outside, and has a test that walks the loop's own indices. Never for crypto (D16).
+
+**D135 · 2026-12-21 · A phone being debugged stays awake.** Maintainer: the phone must stay reachable over Wi-Fi
+with the cable off, "when developer mode is on for example". With its screen off such a phone does not suspend and
+its radio is not set to sleep (D120): the screen and backlight still turn off. Being debugged means: developer
+mode is on (D62, until restart; Settings says "The phone stays awake"), or the build is a development one, whose
+bridge is open from the start (a debug phone without a PIN, D118, cannot turn developer mode on). A development
+shell sleeps as a phone in use does when started with `--sleeps` or `--wake-after` (the sleep tests, W2). A
+phone that ships with developer mode off sleeps exactly as before. Cost: the battery, on the owner's own choice.

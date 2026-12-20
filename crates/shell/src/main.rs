@@ -70,6 +70,8 @@ struct Args {
     /// Dev: an RTC alarm wakes the phone this many seconds into each suspend and turns the screen on, as the
     /// power key would (tests without a finger).
     wake_after: Option<u64>,
+    /// Dev: sleep with the screen off as a phone in use does (D135: a phone being debugged stays awake).
+    sleeps: bool,
     /// Dev: while the screen is off, log the kernel wakeup sources that hold off suspend (debugfs mounted).
     wakeups: bool,
 }
@@ -97,6 +99,12 @@ struct Power {
     asleep: Arc<Asleep>,
     /// The power key was held: the menu opens on the next frame (D71).
     menu: bool,
+    /// The phone is being debugged (D135): a development build not told to sleep, or developer mode on. Its
+    /// screen turns off as always, but it does not suspend and its radio is not set to sleep, so the computer
+    /// debugging it keeps reaching it.
+    debugged: bool,
+    /// A development build told to sleep as a phone in use does (`--sleeps`, or a wake alarm asked for).
+    sleeps: bool,
 }
 
 /// What the main loop and the suspend thread share (D70). The suspend handshake runs on its own thread, the one
@@ -214,6 +222,8 @@ impl Power {
             wake_after: a.wake_after,
             light_after_frame: false,
             menu: false,
+            debugged: false,
+            sleeps: a.sleeps || a.wake_after.is_some(),
             asleep: Arc::default(),
         })
     }
@@ -245,8 +255,12 @@ impl Power {
                 if let Err(e) = screen.set_power(false) {
                     slog!("panel off: {e}");
                 }
-                self.asleep.want(true);
-                slog!("screen off");
+                if self.debugged {
+                    slog!("screen off; the phone stays awake: it is being debugged (D135)");
+                } else {
+                    self.asleep.want(true);
+                    slog!("screen off");
+                }
             }
             Change::On => {
                 self.asleep.want(false);
@@ -284,6 +298,12 @@ fn power_menu(ui: &mut Ui<Home>, power: Option<&mut Power>, off: bool) {
         Ok(()) => slog!("power: asked init: {choice:?}"),
         Err(e) => slog!("power: {choice:?}: init did not take it ({e})"),
     }
+}
+
+/// Whether the phone stays awake with its screen off (D135): it is being debugged. A development build has the
+/// bridge open from its start; any other build only once the owner turned developer mode on with the PIN.
+fn stays_awake(dev_build: bool, sleeps: bool, state: Option<&pinproto::State>) -> bool {
+    (dev_build && !sleeps) || state.is_some_and(|s| s.developer)
 }
 
 /// Input through the sleep state first (D70): the power key is the screen's; touches while it is off are dropped.
@@ -818,6 +838,7 @@ fn args() -> Result<Args, String> {
         screen_off: 60,
         awake: false,
         wake_after: None,
+        sleeps: false,
         wakeups: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
@@ -866,6 +887,7 @@ fn args() -> Result<Args, String> {
                 i += 1;
             }
             "--awake" => a.awake = true,
+            "--sleeps" => a.sleeps = true,
             "--wakeups" => a.wakeups = true,
             "--screen-off" => {
                 a.screen_off = next()?.parse().map_err(|_| "--screen-off SECONDS")?;
@@ -1222,6 +1244,7 @@ fn run(a: Args) -> Result<(), String> {
         // A try's countdown (task I8): the notice changes once a second, nothing else is drawn for it.
         let try_next = shell::tick_try(&mut ui, now);
         if let Some(p) = &mut sleep {
+            p.debugged = stays_awake(cfg!(feature = "dev"), p.sleeps, ui.app().pin_state.as_ref());
             let c = p.sleep.tick(now);
             redraw |= p.apply(c, &mut screen);
         }
@@ -2501,4 +2524,22 @@ fn play(
         std::thread::sleep(ms(1500));
         Ok(())
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stays_awake;
+
+    #[test]
+    fn a_phone_being_debugged_stays_awake_and_any_other_sleeps() {
+        let state = |developer| pinproto::State { developer, ..Default::default() };
+        // The phone that ships: asleep with its screen off, until its owner turns developer mode on.
+        assert!(!stays_awake(false, false, None));
+        assert!(!stays_awake(false, false, Some(&state(false))));
+        assert!(stays_awake(false, false, Some(&state(true))));
+        // A development build: awake, unless told to sleep as a phone in use does (sleep tests).
+        assert!(stays_awake(true, false, None));
+        assert!(!stays_awake(true, true, Some(&state(false))));
+        assert!(stays_awake(true, true, Some(&state(true))));
+    }
 }

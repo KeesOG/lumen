@@ -384,6 +384,11 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// The app's state, to read.
+    pub fn app(&self) -> &A {
+        &self.app
+    }
+
     /// Changes the app's state from outside (a clock ticking); the view is rebuilt on the next frame.
     pub fn with(&mut self, f: impl FnOnce(&mut A)) {
         f(&mut self.app);
