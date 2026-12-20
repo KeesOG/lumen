@@ -14,7 +14,7 @@
   Wi-Fi on/off + list, look, lock, Settings, brightness (all on the phone 12-20).
 ## Next, in order
 1. **X1** (docs/tasks/X1.md, findings written): the felt lag was latency; frames now start late and touch is
-   resampled: touch to glass 36.5 → 29–32 ms, 0 late in panel pulls. Open: toolkit items, icon NEON, slider.
+   resampled: touch to glass 36.5 → 29–34 ms. Open: the late first frame of a panel pull (paints 24 caches).
 2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
    apps comes with the SDK (step 5). Next: cards (step 4 rest), steps 2, 3, 5-8 (step 8: README + hero).
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi

@@ -227,7 +227,13 @@ impl Home {
         // The slider: a track with its lit part, dragged sideways from wherever the finger lands on it.
         let track = self.quick_track();
         let lit = (track * self.brightness.clamp(BRIGHT_MIN, 1.0)).max(44.0);
-        let fill = row(vec![]).size(lit, 44.0).fill(n.color_at(Role::OnGlass, 0.85), n.radius(Radius::Full), 0.0);
+        // The lit part is a soft glow with a solid knob at its end: the knob is what the eye and the finger find.
+        let knob = row(vec![]).size(36.0, 36.0).fill(n.color(Role::OnGlass), n.radius(Radius::Full), 0.0);
+        let fill = row(vec![spacer().grow(1.0), knob]).cross(Cross::Center).padding(4.0).size(lit, 44.0).fill(
+            n.color_at(Role::OnGlass, 0.32),
+            n.radius(Radius::Full),
+            0.0,
+        );
         let slider = glass(row(vec![fill.key(QUICK_BRIGHT_FILL), spacer().grow(1.0)]), Radius::Full, false)
             .height(Size::Fixed(44.0))
             .key(QUICK_BRIGHT)
