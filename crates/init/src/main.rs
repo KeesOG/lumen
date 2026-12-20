@@ -53,6 +53,8 @@ const LIMIT: u64 = 4;
 const POWER: u64 = 5;
 const STOP: u64 = 6;
 const PROPS: u64 = 7;
+/// The supervisor's timer: a service in a crash loop is due to start (D119).
+const AGAIN: u64 = 8;
 const SERVICES: u64 = 16;
 /// Property connections still sending their request (FL10): far above any service's token.
 const PROP_CONNS: u64 = 1 << 40;
@@ -278,6 +280,9 @@ fn main() {
         watch("property socket", poller.add(p, PROPS));
     }
     let mut prop_conns = propsvc::Pending::new(PROP_CONNS);
+    if let Some(t) = services.restart_timer() {
+        watch("restart timer", poller.add(t, AGAIN));
+    }
     let stop_timer = Timer::new().map_err(|e| log(&format!("shutdown timer: {e}"))).ok();
     if let Some(t) = &stop_timer {
         watch("shutdown timer", poller.add(t, STOP));
@@ -379,6 +384,7 @@ fn main() {
                         logsink::ready(l, log);
                     }
                 }
+                AGAIN => services.start_due(&poller),
                 LIMIT => {
                     if let Ok(t) = &timer {
                         let _ = t.fired();

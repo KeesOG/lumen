@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D118
+**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D119
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -21,7 +21,7 @@
 ## Next, in order
 1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): init and what it links are read, 20 findings
    fixed, the Wi-Fi daemon too. Next to read: render/gles, shell/ui, bootimg/installer, the rest of the
-   PIN and disk-key code. Open question O7 there (the crash-loop rule).
+   PIN and disk-key code.
 2. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart.

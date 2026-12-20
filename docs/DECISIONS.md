@@ -840,3 +840,11 @@ must sign in with an approved key, in dev images too; the signature is tied to t
 someone in the middle cannot pass it along. Dev images do not ask for the developer switch at each start on a
 network session (their USB bridge is open anyway); release images do. Not built: a key of the phone's own, so the
 computer does not yet know which phone answered.
+
+**D119 · 2026-12-20 · A program in a crash loop is started again after a growing wait, never left stopped.**
+Asked after the audit (O7): D39 stopped a service that ended 5 times within 60 s until the next start of the
+phone; for the shell or the bridge that is a phone that shows nothing or cannot be reached. Chosen: from the
+fifth such end on, init starts it after a wait of 1 s, 2 s, 4 s … up to 60 s, for Lumen's own programs and the
+maker's alike, each time with a log line naming the ends; the waits go back to none once a run lasts 60 s. No
+busy loop (D18: the wait is not a retry of a call, it is the rule for a program that keeps ending), no dead
+phone. Replaces D39's "a crash loop stops".

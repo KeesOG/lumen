@@ -97,6 +97,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   that can write the calibration folder could put a link in a folder's place and lead init to another file.
   The path is now walked from the mount point down, each folder opened as a folder that is no link
   (`lsys::open_plain_under`). Test with links in a folder's and the file's place.
+- **A26 A program that ended 5 times in 60 s stayed stopped until the next start of the phone** (the shell or
+  the bridge: a dead phone). Asked, decided D119: started again after a wait that doubles from 1 s to 60 s,
+  logged each time. Tests.
 
 ## Read and found sound
 - S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and
@@ -109,9 +112,6 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   check, the key is erased at the 20th.
 
 ## Open (found, not fixed yet)
-- **O7 DECISION: a program that ends 5 times in 60 s is not started again until the next start of the
-  phone.** For the shell or the bridge that is a dead phone. A growing wait between starts would keep the
-  phone usable; that changes D39's rule, so it is the maintainer's to decide.
 - O1 `services.rs` (1,590 lines): restart rules, output handling and the HAL-on-demand path not read line by
   line in this audit.
 - O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's

@@ -5,7 +5,9 @@
 //!
 //! A service that ends is logged with its status and started again: Lumen's always, a vendor service unless its
 //! script says `oneshot` (read from what the vendor ships, as Android's init does). One that ends `CRASH_LOOP.0`
-//! times within `CRASH_LOOP.1` is stopped and reported (no silent retry, D18). A service manager that ends takes
+//! times within `CRASH_LOOP.1` is reported and from then on started after a wait that doubles each time, up
+//! to [`WAIT_MOST`] (D119: never a busy loop, never a phone left without its shell or bridge until the next
+//! start), until a run lasts a whole window again. A service manager that ends takes
 //! the vendor services it started with it: they registered with the old one. They are not started again at once
 //! (they would come up before the new manager is ready); the new manager asks for them as clients want them.
 //!
@@ -18,7 +20,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use lsys::event::Poller;
+use lsys::event::{Poller, Timer};
 
 /// When a service may start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -432,8 +434,16 @@ fn make_dirs(l: &Limits) -> Result<(), String> {
     Ok(())
 }
 
-/// A service that ends this many times within this long is stopped.
+/// A service that ends this many times within this long is started after a growing wait from then on (D119).
 pub const CRASH_LOOP: (usize, Duration) = (5, Duration::from_secs(60));
+/// The longest such wait.
+pub const WAIT_MOST: Duration = Duration::from_secs(60);
+
+/// The wait before the start that follows `waits` delayed starts in a row: 1 s, 2 s, 4 s … [`WAIT_MOST`].
+fn wait_before(waits: u32) -> Duration {
+    let secs = 1u64.checked_shl(waits).unwrap_or(u64::MAX);
+    Duration::from_secs(secs).min(WAIT_MOST)
+}
 
 /// Longest line a manager may print; a longer one is dropped.
 const MAX_LINE: usize = 4096;
@@ -457,7 +467,7 @@ enum Origin {
 struct Svc {
     name: String,
     origin: Origin,
-    /// Started again when it ends (unless it crash-loops or init ended it).
+    /// Started again when it ends (unless init ended it).
     restart: bool,
     pid: Option<i32>,
     started: Instant,
@@ -465,7 +475,10 @@ struct Svc {
     wanted: bool,
     /// Ends within the crash-loop window, with their statuses.
     ends: VecDeque<(Instant, i32)>,
-    stopped: bool,
+    /// In a crash loop: not started before this time (D119).
+    due: Option<Instant>,
+    /// Delayed starts in a row (zero again once a run lasted a whole crash-loop window).
+    waits: u32,
     out: Option<(ChildStdout, Vec<u8>)>,
     /// A manager's stdin, for answers (non-blocking: init never waits on a service).
     inp: Option<ChildStdin>,
@@ -482,6 +495,8 @@ pub struct Supervisor {
     clash: Option<String>,
     /// Poller token of `svcs[i]`'s stdout: `token_base + i`.
     token_base: u64,
+    /// Fires at the earliest delayed start of a service in a crash loop (D119).
+    again: Option<Timer>,
     /// The vendor's boot and its properties (the vendor edge, D78).
     boot: crate::vendorboot::VendorBoot,
     /// Indexes of the service managers that have said `ready` this boot.
@@ -606,7 +621,8 @@ impl Supervisor {
                 started: Instant::now(),
                 wanted: false,
                 ends: VecDeque::new(),
-                stopped: false,
+                due: None,
+                waits: 0,
                 out: None,
                 inp: None,
                 exe: None,
@@ -618,6 +634,7 @@ impl Supervisor {
             vendor: None,
             clash: None,
             token_base,
+            again: Timer::new().map_err(|e| log(&format!("restart timer: {e}"))).ok(),
             boot: crate::vendorboot::VendorBoot::new(),
             ready: Vec::new(),
             up: false,
@@ -662,7 +679,7 @@ impl Supervisor {
                 _ => false,
             };
             let waiting = due && s.pid.is_none() && !s.wanted;
-            if waiting && s.restart && !s.stopped {
+            if waiting && s.restart && s.due.is_none() {
                 self.start(i, poller);
             }
         }
@@ -952,7 +969,8 @@ impl Supervisor {
             started: Instant::now(),
             wanted: false,
             ends: VecDeque::new(),
-            stopped: false,
+            due: None,
+            waits: 0,
             out: None,
             inp: None,
             exe: None,
@@ -1191,7 +1209,8 @@ impl Supervisor {
                     started: Instant::now(),
                     wanted: false,
                     ends: VecDeque::new(),
-                    stopped: false,
+                    due: None,
+                    waits: 0,
                     out: None,
                     inp: None,
                     exe: None,
@@ -1201,8 +1220,8 @@ impl Supervisor {
             }
         };
         let Some(svc) = self.svcs.get_mut(i) else { return };
-        if svc.pid.is_some() || svc.stopped {
-            return; // running (not registered yet), or stopped after a crash loop (reported then)
+        if svc.pid.is_some() || svc.due.is_some() {
+            return; // running (not registered yet), or waiting after a crash loop (reported then)
         }
         if let Origin::Vendor { by: b } = &mut svc.origin {
             *b = by;
@@ -1250,19 +1269,71 @@ impl Supervisor {
             self.drop_vendor_services_of(i);
         }
         let Some(svc) = self.svcs.get_mut(i) else { return };
-        if svc.ends.len() >= CRASH_LOOP.0 {
-            svc.stopped = true;
+        if svc.started.elapsed() >= CRASH_LOOP.1 {
+            svc.waits = 0; // it stayed up a whole window: whatever made it end before is over
+        }
+        if svc.ends.len() >= CRASH_LOOP.0 || svc.waits > 0 {
+            // A crash loop (D119): not at once again (a busy loop), and not never (a phone without its shell or
+            // bridge until the next start). The same wait holds back a start a manager asks for.
+            let wait = wait_before(svc.waits);
+            svc.waits = svc.waits.saturating_add(1);
+            svc.due = now.checked_add(wait);
             let all: Vec<String> = svc.ends.iter().map(|(_, s)| status_text(*s)).collect();
-            return log(&format!(
-                "{name} STOPPED: ended {} times within {} s ({}); not started again this boot",
+            log(&format!(
+                "{name} CRASH LOOP: ended {} times within {} s ({}); {} in {} s",
                 svc.ends.len(),
                 CRASH_LOOP.1.as_secs(),
-                all.join(", ")
+                all.join(", "),
+                if svc.restart { "started again" } else { "may be started again" },
+                wait.as_secs()
             ));
+            return self.arm();
         }
         if svc.restart {
             log(&format!("{name}: starting again"));
             self.start(i, poller);
+        }
+    }
+
+    /// The timer of the delayed starts, for the loop to watch; when it fires: [`Supervisor::start_due`].
+    pub fn restart_timer(&self) -> Option<&Timer> {
+        self.again.as_ref()
+    }
+
+    /// Starts what waited out its crash-loop wait, and sets the timer for the next one.
+    pub fn start_due(&mut self, poller: &Poller) {
+        if let Some(t) = &self.again {
+            let _ = t.fired();
+        }
+        let now = Instant::now();
+        for i in 0..self.svcs.len() {
+            let Some(svc) = self.svcs.get_mut(i) else { continue };
+            if !svc.due.is_some_and(|d| d <= now) {
+                continue;
+            }
+            svc.due = None;
+            if svc.restart && svc.wanted && svc.pid.is_none() {
+                log(&format!("{}: starting again after its wait", svc.name));
+                self.start(i, poller);
+            }
+        }
+        self.arm();
+    }
+
+    /// Sets the timer to the earliest delayed start (off when there is none).
+    fn arm(&self) {
+        let now = Instant::now();
+        let next = self.svcs.iter().filter_map(|s| s.due).min();
+        // Not zero: that would turn the timer off with a start still waiting.
+        let after = next.map(|d| d.saturating_duration_since(now).max(Duration::from_millis(1)));
+        match &self.again {
+            Some(t) => {
+                if let Err(e) = t.set(after) {
+                    log(&format!("restart timer: {e}: services in a crash loop stay stopped"));
+                }
+            }
+            None if after.is_some() => log("no restart timer: services in a crash loop stay stopped"),
+            None => {}
         }
     }
 
@@ -1271,7 +1342,9 @@ impl Supervisor {
         for s in &mut self.svcs {
             s.wanted = false;
             s.restart = false;
+            s.due = None;
         }
+        self.arm();
     }
 
     /// Ends the vendor services manager `by` started (they registered with it).
@@ -1302,11 +1375,18 @@ mod tests {
         assert_eq!(status_text(11 | 0x80), "signal 11, core dumped");
     }
 
-    /// A service that keeps ending is started again each time, then stopped at the crash-loop limit; one that
+    #[test]
+    fn the_wait_doubles_to_its_most() {
+        let secs: Vec<u64> = (0..8).map(|n| wait_before(n).as_secs()).collect();
+        assert_eq!(secs, [1, 2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(wait_before(u32::MAX), WAIT_MOST);
+    }
+
+    /// A service that keeps ending is started again each time, then (D119) after a growing wait; one that
     /// init ended on purpose is not counted and not started again. Uses the bridge's place (Early stage): dev.
     #[cfg(feature = "dev")]
     #[test]
-    fn restarts_until_a_crash_loop_then_stops() {
+    fn restarts_until_a_crash_loop_then_waits() {
         let conf: HashMap<String, String> = [
             ("bridge", "true"),
             ("hwservicemanager", "true"),
@@ -1325,9 +1405,20 @@ mod tests {
         for n in 1..=CRASH_LOOP.0 {
             let pid = s.svcs[0].pid.expect("running");
             s.ended(pid, 1 << 8, &poller);
-            assert_eq!(s.svcs[0].stopped, n == CRASH_LOOP.0, "end {n}");
+            assert_eq!(s.svcs[0].due.is_some(), n == CRASH_LOOP.0, "end {n}");
             assert_eq!(s.svcs[0].pid.is_some(), n < CRASH_LOOP.0, "end {n}");
         }
+        // Before its time nothing starts; at its time it does, and the next end waits twice as long.
+        s.start_due(&poller);
+        assert!(s.svcs[0].pid.is_none() && s.svcs[0].due.is_some(), "still waiting");
+        s.svcs[0].due = Some(Instant::now());
+        s.start_due(&poller);
+        let pid = s.svcs[0].pid.expect("started after its wait");
+        assert!(s.svcs[0].due.is_none());
+        s.ended(pid, 1 << 8, &poller);
+        let left = s.svcs[0].due.expect("waits again").duration_since(Instant::now());
+        assert!(left > Duration::from_millis(1500) && left <= Duration::from_secs(2), "{left:?}");
+
         s.ended(12345, 0, &poller); // an orphan: nothing happens
         // A vendor service of manager 1 is ended with it, without counting or starting it again.
         s.start_stage(Stage::Vendor, &poller);
@@ -1339,7 +1430,8 @@ mod tests {
             started: Instant::now(),
             wanted: false,
             ends: VecDeque::new(),
-            stopped: false,
+            due: None,
+            waits: 0,
             out: None,
             inp: None,
             exe: None,
@@ -1357,6 +1449,11 @@ mod tests {
         assert!(s.svcs[2].pid.is_none() && s.svcs[2].ends.is_empty(), "not counted, not started again");
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(child.wait().unwrap().signal(), Some(9), "killed with its manager");
+        // Shutting down: nothing waits to be started.
+        s.svcs[0].due = Some(Instant::now());
+        s.stop_all();
+        s.start_due(&poller);
+        assert!(s.svcs[0].pid.is_none() && s.svcs[0].due.is_none());
     }
 
     #[test]
@@ -1382,7 +1479,8 @@ mod tests {
             started: Instant::now(),
             wanted: true,
             ends: VecDeque::new(),
-            stopped: false,
+            due: None,
+            waits: 0,
             out: None,
             inp: None,
             exe: exe_of(me),
@@ -1448,7 +1546,8 @@ mod tests {
             started: Instant::now(),
             wanted: true,
             ends: VecDeque::new(),
-            stopped: false,
+            due: None,
+            waits: 0,
             out: None,
             inp: None,
             exe: None,
@@ -1539,7 +1638,8 @@ mod tests {
                 started: Instant::now(),
                 wanted: true,
                 ends: VecDeque::new(),
-                stopped: false,
+                due: None,
+                waits: 0,
                 out: None,
                 inp: None,
                 exe: None,
