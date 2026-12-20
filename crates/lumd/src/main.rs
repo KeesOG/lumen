@@ -1,6 +1,6 @@
 //! lumd: the phone side of the Lumen bridge (D22, docs/LUMBRIDGE.md).
 //!
-//! `lumd [--usb] [--net] [--tcp PORT] [--allow-reboot] [--setup NODE]`. USB: own configfs gadget + FunctionFS (any phone
+//! `lumd [--usb] [--net [PORT]] [--tcp PORT] [--allow-reboot] [--setup NODE]`. USB: own configfs gadget + FunctionFS (any phone
 //! with a UDC). `--tcp` binds 127.0.0.1 only and is plain. `--net` listens on the network: every session there is
 //! encrypted and needs an approved key (D62 (3), `lumproto::secure`), in dev builds too.
 //!
@@ -56,14 +56,21 @@ fn main() {
                     std::process::exit(2);
                 }
             }
-            "--net" => net = Some(lumproto::NET_PORT),
+            "--net" => {
+                // An optional port of its own (a second bridge beside the image's, to try a new build).
+                let port = args.get(i.saturating_add(1)).and_then(|p| p.parse().ok());
+                if port.is_some() {
+                    i += 1;
+                }
+                net = Some(port.unwrap_or(lumproto::NET_PORT));
+            }
             "--tcp" => {
                 i += 1;
                 tcp = Some(args.get(i).and_then(|p| p.parse().ok()).unwrap_or(lumproto::TCP_PORT));
             }
             a => {
                 eprintln!(
-                    "lumd: unknown argument {a}\nusage: lumd [--usb] [--net] [--tcp PORT] [--allow-reboot] [--setup NODE]"
+                    "lumd: unknown argument {a}\nusage: lumd [--usb] [--net [PORT]] [--tcp PORT] [--allow-reboot] [--setup NODE]"
                 );
                 std::process::exit(2);
             }
