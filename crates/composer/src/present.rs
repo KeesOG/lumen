@@ -80,18 +80,21 @@ impl Presenter {
         })
     }
 
-    /// The display's refresh period (ns), as the composer reported it.
-    pub fn period_ns(&self) -> u64 {
-        self.period_ns
+    /// Nanoseconds to the next vsync; None before the composer reported one.
+    pub fn to_next_vsync(&self) -> Option<u64> {
+        to_next_vsync(crate::vsync(), lsys::monotonic_ns(), self.period_ns)
     }
 
     /// Show `buf` once `acquire` (a GPU fence, taken; -1: ready now) signals. Waits for the frame before to be on
     /// the glass (one frame in flight: the display paces the caller). Returns when the buffer shown before is free:
     /// its release fence (ours; -1: free now).
     ///
-    /// The first frame after a pause (the frame before long on the glass) is waited for itself: otherwise the next
-    /// frame would start at once, mid-period, and its GPU work would queue straight behind this one's, two frames
-    /// of work in less than two periods. Waiting puts the next frame's start on a vsync, as in a steady stream.
+    /// After the first frame after a pause (the frame before long on the glass) the caller waits for the next
+    /// vsync: otherwise the next frame would start at once, mid-period, its input a fraction of a period after this
+    /// one's (an uneven step), and its GPU work straight behind this one's. Waiting puts the next frame's start on a
+    /// vsync, as in a steady stream, and that frame waits for this one on the glass as every frame does. (Waiting
+    /// for this frame itself to be on the glass, as before, took 1.5–2 periods: a whole frame lost at every touch.)
+    /// With no vsync seen yet it waits for the frame itself.
     /// A frame before that this waited for itself is on the glass by then: that is a pause only when the caller
     /// has been away longer than a period since (else every frame after one pause would wait for itself, and the
     /// stream would run at half the display's rate where the glass shows a frame two periods after it is sent).
@@ -105,7 +108,16 @@ impl Presenter {
         let (present, release) = r?;
         self.waited_at = None;
         if paused {
-            lsys::fence_wait(present, 50);
+            match self.to_next_vsync() {
+                // poll, not a sleep call: what the callers' system call filters let through (rounded up: the
+                // next frame starts within a millisecond after the vsync, never before it).
+                Some(ns) => {
+                    let _ = lsys::poll(&mut [], ns.div_ceil(1_000_000).min(100) as i32);
+                }
+                None => {
+                    lsys::fence_wait(present, 50);
+                }
+            }
             self.waited_at = Some(lsys::monotonic_ns());
         }
         self.on_glass = present;
@@ -165,6 +177,16 @@ impl Drop for Presenter {
     }
 }
 
+/// Nanoseconds from `now` to the next vsync, from the composer's (vsyncs seen, last vsync time) and the period;
+/// None before the first vsync. The last vsync's time comes from the composer: only a time in the past counts.
+fn to_next_vsync((seen, last): (u64, i64), now: u64, period_ns: u64) -> Option<u64> {
+    let last = u64::try_from(last).ok().filter(|&l| l > 0 && l <= now)?;
+    if seen == 0 || period_ns == 0 {
+        return None;
+    }
+    Some(period_ns - (now - last) % period_ns)
+}
+
 /// Whether a frame before that is already on the glass marks a pause: always, unless [`Presenter::present`] waited
 /// for it itself at `waited_at` and the caller came back within a period (`now`, `period_ns`; all ns).
 fn is_pause(waited_at: Option<u64>, now: u64, period_ns: u64) -> bool {
@@ -173,7 +195,18 @@ fn is_pause(waited_at: Option<u64>, now: u64, period_ns: u64) -> bool {
 
 #[cfg(test)]
 mod pause_tests {
-    use super::is_pause;
+    use super::{is_pause, to_next_vsync};
+
+    #[test]
+    fn the_wait_after_a_pause_ends_at_the_next_vsync() {
+        let p = 16_666_667;
+        assert_eq!(to_next_vsync((5, 1_000), 1_000 + 4_000_000, p), Some(p - 4_000_000));
+        assert_eq!(to_next_vsync((5, 1_000), 1_000 + 3 * p + 1, p), Some(p - 1), "vsyncs not reported still count");
+        assert_eq!(to_next_vsync((0, 0), 5_000, p), None, "no vsync seen yet");
+        assert_eq!(to_next_vsync((5, 9_000), 5_000, p), None, "a time from the future is not taken");
+        assert_eq!(to_next_vsync((5, -3), 5_000, p), None);
+        assert_eq!(to_next_vsync((5, 1_000), 5_000, 0), None);
+    }
 
     #[test]
     fn a_frame_the_presenter_waited_for_is_no_pause_when_the_next_comes_within_a_period() {

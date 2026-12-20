@@ -337,3 +337,18 @@ cost 3 ms more a frame and was dropped.
 
 Also: a frame whose layers changed nothing is no longer drawn or shown (the shell waits for the next vsync
 instead); after each gesture ~0.3 s of such frames were composed and presented.
+
+### A touch after a pause: the first frame no longer waits for itself on the glass (2026-12-20)
+The first frame after a pause waited until it was itself on the glass, 1.5–2 periods after it was sent (13–25 ms
+measured in the presenter), so the frame after it started late and, needing processor 3.4 + GPU ~13 ms, often
+missed its vsync. Now the presenter waits only for the next vsync (the composer's last vsync time and the period),
+the next frame starts on it and waits for the first on the glass as every frame does; its GPU work starts a period
+earlier. Late frames (over 20 ms) in panel pulls, open + close, same script:
+
+| | pulls | late frames in the pulls |
+|---|---|---|
+| waits for itself on the glass | 6 | 3 |
+| waits for the next vsync | 6 + 12 | 2 + **0** |
+
+A first build slept with `clock_nanosleep`: the shell's system call filter ended it (signal 31); the wait is a
+`poll` without descriptors, rounded up to the millisecond.

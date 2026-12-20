@@ -335,13 +335,7 @@ impl Screen {
     /// times); None elsewhere. A caller with no new picture waits this long in place of a frame to pace it.
     pub fn to_next_vsync(&self) -> Option<u64> {
         let Path::Composer(h) = &self.path else { return None };
-        let period = h.presenter.period_ns();
-        let (seen, last) = composer::vsync();
-        if seen == 0 || period == 0 || last <= 0 {
-            return None;
-        }
-        let since = lsys::monotonic_ns().saturating_sub(last as u64);
-        Some(period - since % period)
+        h.presenter.to_next_vsync()
     }
 
     /// Composer counters: (presents, without validate, composed by the composer, vsyncs); None on other paths.
