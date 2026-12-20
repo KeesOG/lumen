@@ -113,7 +113,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   hung, that time after the write). New `flash` service: the phone takes the whole image into memory, checks
   its length and SHA-256 against what the computer announced, and only then writes, syncs and reads back
   itself. `lum flash` uses it for images up to 96 MiB. Tests with cut, long, changed and cancelled streams.
-  **Not yet run on the phone** (the build with it is not installed: the Wi-Fi link was too poor to write).
+  Reference phone, over Wi-Fi: `boot` written whole and read back on the phone in 7.6 s; it started from it.
+  (The first build answered "unknown service": the service was missing from those that take input. Fixed,
+  with a test through a real session.)
 
 ## Read and found sound
 - S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and

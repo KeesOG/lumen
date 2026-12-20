@@ -218,7 +218,7 @@ fn serve(words: Vec<String>, id: u32, rx: Receiver<Frame>, out: Out) {
         // Nothing else is reachable in set-up mode, whatever the session loop let through.
         return crate::setup::serve(service, id, rx, &out);
     }
-    let input = matches!(service, "run" | "push" | "write" | "logs" | "input");
+    let input = matches!(service, "run" | "push" | "write" | "flash" | "logs" | "input");
     if !input {
         drop(rx);
         return serve_no_input(service, &args, id, &out);
@@ -765,6 +765,30 @@ mod session_tests {
         f.extend((0..STREAM_QUEUE * 3).map(|_| (Kind::Data, 1, vec![0u8; 16])));
         let out = session(&f);
         assert!(out.iter().any(|f| f.kind == Kind::Exit && f.stream == 1));
+    }
+
+    /// Through the session's own entry, as a computer asks: the service is known and gets its input (the first
+    /// build answered "unknown service": it was missing from the list of services that take input).
+    #[test]
+    fn the_flash_service_is_reached_through_a_session() {
+        let path = std::env::temp_dir().join(format!("lumd-flash-session-{}", std::process::id()));
+        fs::write(&path, vec![7u8; 4096]).unwrap();
+        let image = vec![9u8; 2000];
+        let ask = lumproto::request(&["flash", path.to_str().unwrap(), "2000", &lumproto::image_hash(&image)]);
+        session(&[
+            (Kind::Hello, 0, vec![]),
+            (Kind::Open, 1, ask),
+            (Kind::Data, 1, image.clone()),
+            (Kind::Eof, 1, vec![]),
+        ]);
+        // The stream's thread writes after the session's input ended.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while fs::read(&path).unwrap()[..2000] != image[..] && std::time::Instant::now() < end {
+            thread::yield_now();
+        }
+        let now = fs::read(&path).unwrap();
+        assert_eq!((&now[..2000], &now[2000..]), (&image[..], &[7u8; 2096][..]));
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
