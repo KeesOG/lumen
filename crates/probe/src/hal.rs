@@ -84,8 +84,7 @@ pub fn run(secs: u64) {
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                 if line == "ready" {
                     // init's part once it carries this: the property libhidl waits for before registering.
-                    let r = props::Live::open("/dev/__properties__")
-                        .and_then(|mut l| l.set("hwservicemanager.ready", "true"));
+                    let r = set_property("hwservicemanager.ready", "true");
                     println!("hwservicemanager.ready=true: {r:?}");
                     let _ = ready_tx.send(());
                 } else if let Some(iface) = line.strip_prefix("start ") {
@@ -181,4 +180,28 @@ pub fn keymaster() {
     let name = p.hidl_string();
     let author = p.hidl_string();
     println!("getHardwareInfo: status {status:?} level {level:?} name {name:?} author {author:?}");
+}
+
+/// Sets a property by asking init's property socket, as every program on the phone does (AUDIT O6: init is
+/// the only writer of the property area, and what a second process writes there init no longer sees). The
+/// request as bionic sends it: command, then name and value each with its length, little-endian; the answer is
+/// one number, 0 for done.
+fn set_property(name: &str, value: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    const SOCKET: &str = "/dev/socket/property_service";
+    const SETPROP2: u32 = 0x0002_0001;
+    let mut m = SETPROP2.to_le_bytes().to_vec();
+    for part in [name, value] {
+        m.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        m.extend_from_slice(part.as_bytes());
+    }
+    let mut s = std::os::unix::net::UnixStream::connect(SOCKET).map_err(|e| format!("{SOCKET}: {e}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).map_err(|e| e.to_string())?;
+    s.write_all(&m).map_err(|e| e.to_string())?;
+    let mut answer = [0u8; 4];
+    s.read_exact(&mut answer).map_err(|e| format!("no answer from init: {e}"))?;
+    match u32::from_le_bytes(answer) {
+        0 => Ok(()),
+        code => Err(format!("init refused it (code {code:#x})")),
+    }
 }

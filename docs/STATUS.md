@@ -19,8 +19,8 @@
   approved key signed into it. Commands, files, screenshots and `cargo xtask install` run over it.
 - A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
-1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A32 fixed.
-   S1 to S11 read and found sound. Left: glow, the installer; open O3, O5, O6, O9.
+1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A33 fixed.
+   S1 to S11 read and found sound. Left: glow, the installer; open O3, O5, O9.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
    down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger, second phone.
 ## Watch (seen, cause not found)
