@@ -1220,7 +1220,7 @@ fn run(a: Args) -> Result<(), String> {
             && !off
             && ui.scene.light != l
         {
-            ui.scene.light = l;
+            ui.set_light(l);
             changed = true;
         }
         was_off = off;

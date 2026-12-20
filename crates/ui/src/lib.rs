@@ -100,6 +100,13 @@ struct Live {
     kept: Option<([f32; 2], Rect)>,
 }
 
+/// Where a shadow of blur `blur` sits from its card's centre under `light` (where the light comes from): away from
+/// it, as far as 0.6 of the blur for the light of a scene nobody tilts (from above), more when the light is low.
+fn drop(light: [f32; 2], blur: f32) -> [f32; 2] {
+    let k = 0.6 * blur / -render::LIGHT[1];
+    [-light[0] * k, -light[1] * k]
+}
+
 /// A subtree arriving or leaving, faded as one layer (D35): its layers are drawn into the group's cache and the
 /// group is composed at the subtree's opacity, so the window under a row never shows through it and one layer is
 /// composed instead of all of them.
@@ -518,6 +525,25 @@ impl<A: App> Ui<A> {
 
     /// Brings the scene to time `now_ns`: rebuilds and diffs the view if the state changed, then moves every layer
     /// along its springs. True when the scene changed (draw it); false when it is as last time (draw nothing).
+    /// Turns the scene's one light (D121): glass rims follow it in the renderer, shadows move away from it here,
+    /// at once (the light is smoothed where it is measured). Nothing is laid out again.
+    pub fn set_light(&mut self, light: [f32; 2]) {
+        let was = self.scene.light;
+        if was == light {
+            return;
+        }
+        self.scene.light = light;
+        // (The next frame places the layers and draws.)
+        self.moved = true;
+        for (_, l) in self.live.iter_mut().filter(|(k, _)| k.1 == Role::Shadow) {
+            let Some(&Paint::Shadow { blur, .. }) = self.scene.get(l.id).map(|x| x.paint()) else { continue };
+            let (a, b) = (drop(was, blur), drop(light, blur));
+            for (v, d) in l.v.iter_mut().zip([b[0] - a[0], b[1] - a[1]]) {
+                v.shift(d);
+            }
+        }
+    }
+
     pub fn frame(&mut self, now_ns: u64) -> bool {
         let t = now_ns as f64 / 1e9;
         self.now = self.now.max(t);
@@ -817,9 +843,10 @@ impl<A: App> Ui<A> {
             let mut want: Vec<(Role, Paint, [f32; 2], [f32; 2])> = vec![];
             if let Some(f) = it.fill {
                 if f.elevation > 0.0 {
-                    let shadow = Paint::Shadow { radius: f.radius * self.unit, blur: f.elevation * self.unit };
-                    // Light from above: the shadow sits a little below its card.
-                    want.push((Role::Shadow, shadow, [0.0, f.elevation * self.unit * 0.6], it.size));
+                    let blur = f.elevation * self.unit;
+                    let shadow = Paint::Shadow { radius: f.radius * self.unit, blur };
+                    // Cast away from the scene's one light (D121), the light the glass rims show.
+                    want.push((Role::Shadow, shadow, drop(self.scene.light, blur), it.size));
                 }
                 let card = match f.glass {
                     Some([blur, bend]) => Paint::Glass {
@@ -1464,6 +1491,30 @@ mod tests {
         let dmg = render::damage(&rest, &u.scene.record(), Rect::new(0.0, 0.0, 360.0, 640.0));
         let label = u.scene.layers().last().unwrap().1.bounds();
         assert!(dmg.len() == 1 && dmg[0].contains(&label.inner()) && dmg[0].area() < label.area() * 2.0, "{dmg:?}");
+    }
+
+    #[test]
+    fn shadows_move_away_from_the_light_without_a_new_layout() {
+        let mut u = ui();
+        u.frame(0);
+        u.frame(3000 * MS);
+        let shadow = |u: &Ui<Cards>| {
+            let (_, l) = u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Shadow { .. })).unwrap();
+            (l.at, l.paint().clone())
+        };
+        let (at, paint) = shadow(&u);
+        let Paint::Shadow { blur, .. } = paint else { unreachable!() };
+        // Light from straight above, then from the right: the shadow goes left by as much as it dropped.
+        u.set_light([0.0, -1.0]);
+        u.frame(3016 * MS);
+        let (above, _) = shadow(&u);
+        u.set_light([1.0, 0.0]);
+        assert!(u.frame(3032 * MS), "a turn of the light is a frame to draw");
+        let (right, _) = shadow(&u);
+        let k = 0.6 * blur / -render::LIGHT[1];
+        assert!((above[0] - at[0] + 0.45 * k).abs() < 0.01, "{at:?} -> {above:?}");
+        assert!((right[0] - above[0] + k).abs() < 0.01 && (right[1] - above[1] + k).abs() < 0.01, "{right:?}");
+        assert!(!u.dirty, "nothing was laid out again");
     }
 
     /// A pane of glass that comes and goes (D121).

@@ -117,6 +117,11 @@ impl Value {
         }
     }
 
+    /// Moves its target and where it is by `d` together: any motion in flight goes on, shifted.
+    pub fn shift(&mut self, d: f32) {
+        self.target += d as f64;
+    }
+
     /// Jumps to `v` and stays there.
     pub fn set(&mut self, v: f32) {
         (self.target, self.x0, self.v0) = (v as f64, 0.0, 0.0);
