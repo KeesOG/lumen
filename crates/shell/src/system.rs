@@ -707,7 +707,23 @@ impl Home {
             .key(FIRST)
     }
 
-    /// Settings: full screen, a page at a time.
+    /// A pane of Settings on the sky (D132): clear glass in the dark look (its text the dark style's light ink),
+    /// near-white frost in the light look (its text the light style's dark ink). `raised`: a button.
+    fn pane(&self, v: View<Msg>, r: Radius, raised: bool) -> View<Msg> {
+        let tint = if self.choices.dark {
+            self.night.color(if raised { Role::GlassStrong } else { Role::Glass })
+        } else {
+            self.style.color_at(if raised { Role::SurfaceRaised } else { Role::Surface }, 0.82)
+        };
+        v.glass(tint, self.style.radius(r), style::GLASS[0], style::GLASS[1])
+    }
+
+    /// Ink for what lies on the sky itself in Settings, in both looks: (text, dim text).
+    fn sky_ink(&self) -> (style::Color, style::Color) {
+        (self.night.color(Role::OnGlass), self.night.color(Role::OnGlassDim))
+    }
+
+    /// Settings: full screen over the sky (D132), a page at a time.
     pub fn settings_screen(&self, s: &Settings) -> View<Msg> {
         let state = self.pin_state.clone().unwrap_or_default();
         let (title, back) = match s.page {
@@ -720,19 +736,23 @@ impl Home {
         };
         let st = &self.style;
         let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
+        let (sky, sky_dim) = self.sky_ink();
         let size = |t: TextRole| st.text(t).size;
         // A row holds its two lines at any text size (64 units at the usual one).
         let two = |t: TextRole| st.text(t).size * st.text(t).line;
         let row_height = (two(TextRole::Subheading) + two(TextRole::Caption) + 24.0).round();
         let head = row(vec![
-            text(title, &self.semibold, size(TextRole::Title)).color(ink).width(Size::Grow(1.0)),
-            column(vec![text(back, &self.semibold, size(TextRole::Body)).color(ink)])
-                .cross(Cross::Center)
-                .main(Main::Center)
-                .size(84.0, style::TOUCH_MIN)
-                .fill(st.color(Role::SurfaceRaised), st.radius(Radius::M), 0.0)
-                .key(SETTINGS + 1)
-                .on_tap(Msg::SettingsBack),
+            text(title, &self.semibold, size(TextRole::Title)).color(sky).width(Size::Grow(1.0)),
+            self.pane(
+                column(vec![text(back, &self.semibold, size(TextRole::Body)).color(ink)])
+                    .cross(Cross::Center)
+                    .main(Main::Center)
+                    .size(84.0, style::TOUCH_MIN),
+                Radius::M,
+                true,
+            )
+            .key(SETTINGS + 1)
+            .on_tap(Msg::SettingsBack),
         ])
         .cross(Cross::Center);
         let line = |i: u64, title: String, sub: String, m: Option<Msg>| {
@@ -743,9 +763,8 @@ impl Home {
             .spacing(st.space(Space::Xxs))
             .main(Main::Center)
             .padding_each(18.0, 0.0, 18.0, 0.0)
-            .height(Size::Fixed(row_height))
-            .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
-            .key(SETTINGS_ROW + i);
+            .height(Size::Fixed(row_height));
+            let v = self.pane(v, Radius::L, false).key(SETTINGS_ROW + i);
             match m {
                 Some(m) => v.on_tap(m),
                 None => v,
@@ -776,7 +795,7 @@ impl Home {
                 if state.try_left.is_some() {
                     // A try keeps nothing (init never opens the data partition): no PIN to set, no developer mode.
                     let why = "A try keeps nothing on this phone: a PIN and developer mode come with installing Lumen.";
-                    items.push(text(why, &self.regular, size(TextRole::Label)).color(dim).key(SETTINGS + 3));
+                    items.push(text(why, &self.regular, size(TextRole::Label)).color(sky_dim).key(SETTINGS + 3));
                 } else {
                     items.push(line(1, "Change PIN".into(), pin.into(), Some(Msg::SettingsRow(1))));
                     items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
@@ -784,7 +803,7 @@ impl Home {
                 items.push(line(5, "Phone health".into(), "Protection and system".into(), Some(Msg::SettingsRow(5))));
                 items.push(line(3, "About".into(), "This phone and its system".into(), Some(Msg::SettingsRow(3))));
                 if let Some(n) = &s.note {
-                    items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(dim).key(SETTINGS + 2));
+                    items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(sky_dim).key(SETTINGS + 2));
                 }
             }
             Page::ChangePin { .. } | Page::DevPin => {
@@ -795,27 +814,28 @@ impl Home {
                             &self.regular,
                             size(TextRole::Label),
                         )
-                        .color(dim)
+                        .color(sky_dim)
                         .width(Size::Grow(1.0))
                         .key(SETTINGS + 3),
                     );
                 }
                 items.push(spacer().grow(1.0));
                 if let Some(pad) = &s.pad {
-                    items.push(self.pin_pad(pad, SETTINGS_PAD, false));
+                    // On the sky: the lock screen's pad (D132).
+                    items.push(self.pin_pad(pad, SETTINGS_PAD, true));
                 }
             }
             Page::Developer => {
                 items.push(
                     text("On until the phone restarts.", &self.regular, size(TextRole::Label))
-                        .color(dim)
+                        .color(sky_dim)
                         .key(SETTINGS + 3),
                 );
                 let short = |h: &str| h.get(..16).map_or(h.to_string(), |p| format!("{p}…"));
                 if state.asking.is_empty() {
                     items.push(
                         text("No computer is asking. Run `lum key` on it.", &self.regular, size(TextRole::Label))
-                            .color(dim)
+                            .color(sky_dim)
                             .key(SETTINGS + 4),
                     );
                 }
@@ -829,22 +849,19 @@ impl Home {
                     .fill(st.color(Role::Positive), st.radius(Radius::M), 0.0)
                     .key(SETTINGS_ROW + 20 + i as u64)
                     .on_tap(Msg::Allow(i));
-                    items.push(
-                        row(vec![
-                            column(vec![
-                                text("Computer asking", &self.semibold, size(TextRole::BodyLarge)).color(ink),
-                                text(short(h), &self.regular, size(TextRole::Caption)).color(dim),
-                            ])
-                            .spacing(st.space(Space::Xxs))
-                            .width(Size::Grow(1.0)),
-                            allow,
+                    let asking = row(vec![
+                        column(vec![
+                            text("Computer asking", &self.semibold, size(TextRole::BodyLarge)).color(ink),
+                            text(short(h), &self.regular, size(TextRole::Caption)).color(dim),
                         ])
-                        .cross(Cross::Center)
-                        .padding_each(18.0, 8.0, 10.0, 8.0)
-                        .height(Size::Fixed(row_height))
-                        .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
-                        .key(SETTINGS_ROW + 10 + i as u64),
-                    );
+                        .spacing(st.space(Space::Xxs))
+                        .width(Size::Grow(1.0)),
+                        allow,
+                    ])
+                    .cross(Cross::Center)
+                    .padding_each(18.0, 8.0, 10.0, 8.0)
+                    .height(Size::Fixed(row_height));
+                    items.push(self.pane(asking, Radius::L, false).key(SETTINGS_ROW + 10 + i as u64));
                 }
                 let n = state.allowed.len();
                 let allowed = match n {
@@ -860,7 +877,7 @@ impl Home {
                 };
                 items.push(line(30, allowed, sub.into(), tap));
                 if let Some(n) = &s.note {
-                    items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(dim).key(SETTINGS + 2));
+                    items.push(text(n.clone(), &self.regular, size(TextRole::Label)).color(sky_dim).key(SETTINGS + 2));
                 }
             }
             Page::About => {
@@ -880,7 +897,6 @@ impl Home {
             .spacing(st.space(Space::M))
             .cross(Cross::Stretch)
             .padding_each(18.0, 52.0, 18.0, 24.0)
-            .fill(st.color(Role::Background), 0.0, 0.0)
             .on_tap(Msg::Ignore)
             .key(SETTINGS)
     }
@@ -969,7 +985,7 @@ impl Home {
             .spacing(st.space(Space::M))
             .cross(Cross::Center)
             .padding_each(18.0, 12.0, 18.0, 12.0)
-            .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
+            .fill(st.color(Role::Veil), st.radius(Radius::M), 0.0)
             .key(key)
     }
 
@@ -983,7 +999,9 @@ impl Home {
             text(t, &self.semibold, size(TextRole::Label)).color(dim).key(key).padding_each(6.0, 8.0, 6.0, 0.0)
         };
         let Some(r) = report else {
-            return text("Asking the system…", &self.regular, size(TextRole::Label)).color(dim).key(HEALTH + 1);
+            return text("Asking the system…", &self.regular, size(TextRole::Label))
+                .color(self.sky_ink().1)
+                .key(HEALTH + 1);
         };
         let (level, verdict) = r.verdict();
         let (has, _) = r.count();
@@ -997,7 +1015,7 @@ impl Home {
             .spacing(st.space(Space::M))
             .cross(Cross::Center)
             .padding_each(18.0, 20.0, 18.0, 20.0)
-            .fill(st.color(Role::SurfaceRaised), st.radius(Radius::L), 0.0)
+            .fill(st.color(Role::Veil), st.radius(Radius::M), 0.0)
             .key(HEALTH + 2),
             heading(HEALTH + 3, format!("Protection · {has} of {} on", health::Fact::ALL.len())),
         ];
@@ -1037,7 +1055,10 @@ impl Home {
             "Not recorded yet",
             "Who talked to whom, who used the camera",
         ));
-        column(rows).spacing(st.space(Space::S)).cross(Cross::Stretch).scroll().key(HEALTH).grow(1.0)
+        // One pane that stays while the list scrolls in it: its backdrop is the sky alone, made again only when
+        // the sky moves (a pane per row would be made again every scrolled frame).
+        let list = column(rows).spacing(st.space(Space::S)).cross(Cross::Stretch).scroll().key(HEALTH).grow(1.0);
+        self.pane(column(vec![list]).cross(Cross::Stretch).padding(8.0), Radius::L, false).grow(1.0).key(HEALTH + 6)
     }
 
     /// One protection in depth: what it is on this phone, what it is for and who it stops, what the owner can
@@ -1056,7 +1077,7 @@ impl Home {
             .spacing(st.space(Space::Xs))
             .cross(Cross::Stretch)
             .padding_each(18.0, 16.0, 18.0, 16.0)
-            .fill(st.color(Role::Surface), st.radius(Radius::L), 0.0)
+            .fill(st.color(Role::Veil), st.radius(Radius::M), 0.0)
             .key(key)
         };
         let mut parts = vec![
@@ -1078,7 +1099,9 @@ impl Home {
         if let Some(d) = it.map(|i| i.detail.as_str()).filter(|d| !d.is_empty()) {
             parts.push(para(HEALTH + 54, "On this phone", d));
         }
-        column(parts).spacing(st.space(Space::M)).cross(Cross::Stretch).scroll().key(HEALTH + 60).grow(1.0)
+        // As the health page: one pane that stays while its text scrolls in it.
+        let page = column(parts).spacing(st.space(Space::M)).cross(Cross::Stretch).scroll().key(HEALTH + 60).grow(1.0);
+        self.pane(column(vec![page]).cross(Cross::Stretch).padding(12.0), Radius::L, false).grow(1.0).key(HEALTH + 61)
     }
 }
 

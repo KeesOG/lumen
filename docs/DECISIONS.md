@@ -936,3 +936,10 @@ pulling down from the status bar, over the home or any app, draws down a glass p
 Lumen controls today: Wi-Fi on/off and its network, a brightness slider, the dark/light look, lock now, the time
 and battery, and a way into Settings. The system draws it (D49); no app reaches it. Not chosen: a system-info
 row (health, storage, developer mode), a minimal set, opening it on the home only.
+
+**D132 · 2026-12-20 · Settings lies on the sky, its rows glass; Light keeps meaning light (chose the
+recommended option).** Settings moves off its solid page onto the sky, as the home and quick settings are
+(D121): the home's cards leave the tree while it is open, the sky stays. Dark look: clear glass rows with white
+text, as on the home. Light look: near-white frosted rows with dark text over the dark sky; what sits on the
+sky itself (the title, notes) is white in both. Not chosen: the home's clear glass in both looks (Light would
+then change apps only), keeping Settings opaque (cheapest on the GPU).

@@ -407,7 +407,7 @@ impl Home {
     /// Whether the sky shows: no app window over it and no Settings page (opaque, the style's background) unless
     /// the lock screen has taken its place. Unseen, the sky rests: its steps would cost GPU time for nothing.
     pub fn sky_seen(&self) -> bool {
-        self.open.is_none() && (self.settings.is_none() || self.lock.is_some())
+        self.open.is_none() || self.settings.is_some()
     }
 
     /// The bar over everything: the time, Wi-Fi and the battery.
@@ -415,7 +415,8 @@ impl Home {
         // Over the wallpaper: the dark style's glass roles; over a page of the user's style (Settings, with no
         // lock screen on it): that style's ink. The bar's height is fixed, so its text is too.
         let app_open = self.open.and_then(|i| self.tiles.get(i)).is_some_and(|t| t.is_app());
-        let page = (self.settings.is_some() || app_open) && self.lock.is_none() && self.first.is_none();
+        // Settings lies on the sky (D132): the wallpaper's ink there too.
+        let page = app_open && self.lock.is_none() && self.first.is_none();
         let (n, ink) = if page { (&self.style, Role::OnSurface) } else { (&self.night, Role::OnGlass) };
         let (white, track) = (n.color(ink), n.color_at(ink, 0.34));
         let time = text(self.clock.clone(), &self.semibold, 14.0).color(white).key(STATUS + 1);
@@ -1233,8 +1234,10 @@ impl App for Home {
                 .key(PICK_SHEET + 1);
             layers.push(shade);
         }
+        // Settings lies on the sky (D132) and takes the place of what was under it (the home's cards, a window):
+        // not seen through its glass, not tapped.
         if let Some(s) = &self.settings {
-            layers.push(self.settings_screen(s));
+            layers = vec![self.settings_screen(s)];
         }
         if let Some(f) = &self.first {
             layers.push(self.first_screen(f));
@@ -1331,11 +1334,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_sky_rests_under_settings_and_windows_but_not_under_the_lock_screen() {
+    fn the_sky_shows_under_settings_and_the_lock_screen() {
         let mut h = home();
         assert!(h.sky_seen());
         h.settings = Some(crate::system::Settings::default());
-        assert!(!h.sky_seen(), "Settings is opaque: the sky under it is not seen");
+        assert!(h.sky_seen(), "Settings lies on the sky (D132)");
         h.lock_now();
         assert!(h.sky_seen(), "the lock screen takes Settings' place and shows the sky");
     }
