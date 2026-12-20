@@ -57,6 +57,50 @@ pub fn open_plain(path: &std::path::Path) -> io::Result<std::fs::File> {
     if f.metadata()?.is_file() { Ok(f) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file")) }
 }
 
+/// A plain file below `root`, reached without following a link at any step: every folder on the way is opened
+/// as a folder that is no link, the file as [`open_plain`] opens one. `root` is a place only Lumen makes (a
+/// mount point); `parts` are the names below it, where another program may write and could have put a link
+/// in a folder's place to lead the reader elsewhere.
+pub fn open_plain_under(root: &std::path::Path, parts: &[&str]) -> io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    const O_DIRECTORY: i32 = if cfg!(target_arch = "aarch64") { 0o40_000 } else { 0o200_000 };
+    const O_NOFOLLOW: i32 = if cfg!(target_arch = "aarch64") { 0o100_000 } else { 0o400_000 };
+    unsafe extern "C" {
+        fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
+    }
+    let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, why.to_string());
+    let (name, folders) = parts.split_last().ok_or_else(|| bad("no file named"))?;
+    let c = CString::new(root.as_os_str().as_bytes()).map_err(|_| bad("a NUL byte in a path"))?;
+    // SAFETY: a valid C string; flags that need no mode argument.
+    let mut at = owned(unsafe { c_open(c.as_ptr(), O_DIRECTORY | O_CLOEXEC) })?;
+    let step = |at: &std::os::fd::OwnedFd, part: &str, flags: i32| -> io::Result<std::os::fd::OwnedFd> {
+        if part.is_empty() || part == "." || part == ".." || part.contains('/') {
+            return Err(bad("not one name"));
+        }
+        let c = cstr(part)?;
+        // SAFETY: a descriptor this function holds open, a valid C string, flags that need no mode argument.
+        owned(unsafe { openat(at.as_raw_fd(), c.as_ptr(), flags | O_NOFOLLOW | O_CLOEXEC) })
+    };
+    for part in folders {
+        at = step(&at, part, O_DIRECTORY)?;
+    }
+    let f = std::fs::File::from(step(&at, name, O_NONBLOCK)?);
+    if f.metadata()?.is_file() { Ok(f) } else { Err(bad("not a plain file")) }
+}
+
+/// [`open_plain_under`], then the whole file when it is at most `most` bytes (an error past that).
+pub fn read_plain_under(root: &std::path::Path, parts: &[&str], most: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    open_plain_under(root, parts)?.take(most.saturating_add(1)).read_to_end(&mut out)?;
+    if out.len() as u64 > most {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "longer than such a file is"))
+    } else {
+        Ok(out)
+    }
+}
+
 /// [`open_plain`], then the whole file when it is at most `most` bytes (an error past that).
 pub fn read_plain(path: &std::path::Path, most: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
@@ -924,6 +968,31 @@ pub fn sealed_memory(name: &str, size: u64) -> io::Result<std::os::fd::OwnedFd> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_link_in_a_folders_place_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("lsys-under-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root/a/b")).unwrap();
+        std::fs::create_dir_all(dir.join("else/b")).unwrap();
+        std::fs::write(dir.join("root/a/b/file"), b"ours").unwrap();
+        std::fs::write(dir.join("else/b/file"), b"theirs").unwrap();
+        let root = dir.join("root");
+        assert_eq!(super::read_plain_under(&root, &["a", "b", "file"], 16).unwrap(), b"ours");
+        assert!(super::read_plain_under(&root, &["a", "b", "file"], 3).is_err(), "too long");
+        // A link where a folder was, a link where the file was, names that step out, a folder as the file.
+        std::os::unix::fs::symlink(dir.join("else"), root.join("link")).unwrap();
+        assert!(super::open_plain_under(&root, &["link", "b", "file"]).is_err());
+        std::os::unix::fs::symlink(dir.join("else/b/file"), root.join("a/b/alias")).unwrap();
+        assert!(super::open_plain_under(&root, &["a", "b", "alias"]).is_err());
+        for bad in
+            [&["..", "else", "b", "file"][..], &["a/b", "file"], &["a", "", "file"], &["a", "b"], &["a", "."], &[]]
+        {
+            assert!(super::open_plain_under(&root, bad).is_err(), "{bad:?}");
+        }
+        assert!(super::open_plain_under(&root, &["a", "b", "absent"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn open_plain_takes_only_plain_files() {
         let dir = std::env::temp_dir().join(format!("lsys-plain-{}", std::process::id()));

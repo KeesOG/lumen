@@ -313,9 +313,11 @@ pub const CALIBRATED_PROPERTY: (&str, &str) = ("vendor.mtk.nvram.ready", "1");
 /// Where MediaTek's phones keep the radio's calibration, the file that may name another one than `WIFI` in
 /// it, and the file that may give another hardware address (all as the open helper of LineageOS,
 /// `android_hardware_mediatek/wlan/wlan_assistant`, and the maker's own on the reference phone read them).
-const CALIBRATION_DIR: &str = "/mnt/vendor/nvdata/APCFG/APRDEB";
-const CALIBRATION_NAME: &str = "/data/vendor/nvramwifi";
-const ADDRESS: &str = "/data/vendor/macwifi";
+/// Each as a place only Lumen makes (a mount point), then the names below it: the folders are walked without
+/// following a link, so a maker's program that can write there cannot lead init to another file.
+const CALIBRATION_DIR: (&str, [&str; 2]) = ("/mnt/vendor/nvdata", ["APCFG", "APRDEB"]);
+const CALIBRATION_NAME: (&str, [&str; 2]) = ("/data", ["vendor", "nvramwifi"]);
+const ADDRESS: (&str, [&str; 2]) = ("/data", ["vendor", "macwifi"]);
 /// No calibration file is near this size (the reference phone's: 2050 bytes).
 const CALIBRATION_MOST: u64 = 64 * 1024;
 
@@ -356,24 +358,26 @@ pub fn calibrate() -> Result<usize, String> {
     use std::io::Write;
     // These files lie where the maker's own programs may write: only plain files are read, links and pipes
     // refused, none past a small size.
-    let small = |path: &str| {
-        lsys::read_plain(std::path::Path::new(path), 256).map(|b| String::from_utf8_lossy(&b).into_owned())
+    let shown = |(root, parts): (&str, [&str; 2])| format!("{root}/{}", parts.join("/"));
+    let small = |(root, parts): (&str, [&str; 2])| {
+        lsys::read_plain_under(std::path::Path::new(root), &parts, 256)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
     };
     let name = match small(CALIBRATION_NAME) {
         Ok(n) if !n.trim().is_empty() => n.trim().to_string(),
         Ok(_) => "WIFI".to_string(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => "WIFI".to_string(),
-        Err(e) => return Err(format!("{CALIBRATION_NAME}: {e}")),
+        Err(e) => return Err(format!("{}: {e}", shown(CALIBRATION_NAME))),
     };
-    if name.contains('/') || name == ".." || name == "." {
-        return Err(format!("{CALIBRATION_NAME} names {name:?}, not a file in the calibration folder"));
-    }
-    let path = format!("{CALIBRATION_DIR}/{name}");
-    let file = lsys::read_plain(std::path::Path::new(&path), CALIBRATION_MOST).map_err(|e| format!("{path}: {e}"))?;
+    let (root, [first, second]) = CALIBRATION_DIR;
+    let path = format!("{}/{name}", shown(CALIBRATION_DIR));
+    // The name is one more step of the walk: a name with a `/` or `..` in it is refused there.
+    let file = lsys::read_plain_under(std::path::Path::new(root), &[first, second, &name], CALIBRATION_MOST)
+        .map_err(|e| format!("{path}: {e}"))?;
     let other = match small(ADDRESS) {
-        Ok(text) => Some(address(&text).ok_or_else(|| format!("{ADDRESS} holds no hardware address"))?),
+        Ok(text) => Some(address(&text).ok_or_else(|| format!("{} holds no hardware address", shown(ADDRESS)))?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{ADDRESS}: {e}")),
+        Err(e) => return Err(format!("{}: {e}", shown(ADDRESS))),
     };
     let message =
         calibration_message(&file, other).ok_or_else(|| format!("{path}: {} bytes is no calibration", file.len()))?;

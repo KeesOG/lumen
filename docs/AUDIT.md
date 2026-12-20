@@ -93,6 +93,10 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - **A24 The DNS question's id was the process id** (the clock part of it was always zero), so an answer could
   be forged by someone who cannot see the question. Now from the kernel's random source, and an answer must
   repeat the question byte for byte. Tests. Wi-Fi daemon now under the no-panic lints.
+- **A25 The calibration file's folders could be links.** Only the file itself was checked; a maker's program
+  that can write the calibration folder could put a link in a folder's place and lead init to another file.
+  The path is now walked from the mount point down, each folder opened as a folder that is no link
+  (`lsys::open_plain_under`). Test with links in a folder's and the file's place.
 
 ## Read and found sound
 - S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and
@@ -114,7 +118,6 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   contract in this audit.
 - O3 `text` and `glow` (init draws its PIN screen and splash with them) are not under the no-panic lints: 51
   spots, all on Lumen's own font and pixel data.
-- O4 The calibration file's folders are not walked link-free (only the last part is checked).
 - O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
 - O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
   such writes. The tool should ask init's property socket.
