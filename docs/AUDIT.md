@@ -147,8 +147,13 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - S7 Text (`text`): the rasteriser clamps every edge onto its bitmap before indexing and keeps two spare
   cells for the right border; a bitmap is at most 4096 x 4096; shaping indexes lists it built itself. The
   font is Lumen's own (from the signed image), not an app's.
+- S8 Drawing (`render`, `ui`), read in part: where an app can steer a number (a layer's size, the count of
+  glows, a glyph's place in the atlas) there is a bound before the index. Their other 70 index and `expect`
+  spots rest on the crates' own bookkeeping and were not each proven.
 
 ## Open (found, not fixed yet)
+- O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
+  bookkeeping ends the shell (it starts again at the lock screen), not the phone.
 - **O8 Wi-Fi and sleep (needs a design, ask first).** With the screen off and no cable the phone sleeps and
   is woken again several times a second: the Wi-Fi driver is told nothing about what may wake the phone, so
   every broadcast does, and the link is lost and joined again around those sleeps (measured: 41 sleeps in
@@ -163,9 +168,8 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
 - O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
   such writes. The tool should ask init's property socket.
-- Not read yet: render/gles, ui, text, glow (they draw Lumen's own data), appproto/lumenc, lp/avb, the
-  installer (runs on the computer), the rest of userdata/pinscreen/diskcrypt, binder's own reader (under
-  the lints since 12-13).
+- Not read yet: glow, appproto/lumenc, the installer (runs on the computer), binder's own reader (under
+  the lints since 12-13). O2 (the 96 unsafe blocks of `lsys`) is the largest piece left.
 
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
 
