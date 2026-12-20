@@ -1463,6 +1463,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl80211"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1936,6 +1943,7 @@ dependencies = [
  "dm",
  "dmabuf",
  "lsys",
+ "nl80211",
  "pinkey",
  "power",
  "props",

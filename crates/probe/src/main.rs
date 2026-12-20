@@ -289,6 +289,39 @@ fn verity(device: &str, pin: &str, blocks: &[String]) {
     }
 }
 
+/// `probe wowlan`: what each radio's driver says may wake the phone while it sleeps (W2, D120), asked of the
+/// kernel's own Wi-Fi interface.
+fn wowlan() {
+    let radios = match nl80211::Link::open().and_then(|mut l| l.radios()) {
+        Ok(r) => r,
+        Err(e) => return println!("wowlan: {e}"),
+    };
+    if radios.is_empty() {
+        println!("wowlan: the kernel knows no radio (no cfg80211 driver, or it is not up)");
+    }
+    for r in radios {
+        match r.wake {
+            None => println!("wowlan: {} (radio {}): the driver offers no wake-on-wireless", r.name, r.index),
+            Some(w) => {
+                let names: Vec<String> = w
+                    .triggers
+                    .iter()
+                    .map(|t| {
+                        nl80211::TRIGGERS
+                            .iter()
+                            .find(|(n, _)| n == t)
+                            .map_or(format!("trigger {t}"), |(_, s)| s.to_string())
+                    })
+                    .collect();
+                println!("wowlan: {} (radio {}): woken by {}", r.name, r.index, names.join("; "));
+                if let Some((n, min, max)) = w.patterns {
+                    println!("wowlan:   patterns: up to {n}, each {min} to {max} bytes");
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -296,6 +329,7 @@ fn main() {
         Some("flip") if args.len() == 3 => return flip(&args[1], &args[2]),
         Some("buffers") => return buffers(),
         Some("wakeups") => return wakeups(),
+        Some("wowlan") => return wowlan(),
         Some("aidl") if args.len() > 1 => {
             let peer = args.iter().position(|a| a == "--").map(|i| &args[i + 1..]).unwrap_or(&[]);
             let dev = args.get(2).filter(|a| *a != "--").map(String::as_str).unwrap_or("/dev/binder");

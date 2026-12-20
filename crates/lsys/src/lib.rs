@@ -867,6 +867,15 @@ pub fn route_socket() -> io::Result<std::os::fd::OwnedFd> {
     owned(unsafe { socket(AF_NETLINK, SOCK_RAW | O_CLOEXEC, NETLINK_ROUTE) })
 }
 
+/// A netlink socket to the kernel's generic families (NETLINK_GENERIC: nl80211 and others), used as
+/// [`route_socket`] is.
+pub fn generic_netlink_socket() -> io::Result<std::os::fd::OwnedFd> {
+    const SOCK_RAW: i32 = 3;
+    const NETLINK_GENERIC: i32 = 16;
+    // SAFETY: plain arguments.
+    owned(unsafe { socket(AF_NETLINK, SOCK_RAW | O_CLOEXEC, NETLINK_GENERIC) })
+}
+
 /// SO_BINDTODEVICE: the socket sends and receives through network interface `name` only.
 pub fn bind_to_device(fd: &impl std::os::fd::AsRawFd, name: &str) -> io::Result<()> {
     const SOL_SOCKET: i32 = 1;

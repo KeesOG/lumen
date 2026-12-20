@@ -1,0 +1,13 @@
+[package]
+name = "nl80211"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The kernel's own Wi-Fi interface (generic netlink, nl80211): what a radio can do while the phone sleeps (W2, D120)."
+
+[dependencies]
+lsys = { path = "../lsys" }
+
+[lints]
+workspace = true
