@@ -907,3 +907,25 @@ fn what_an_opaque_glass_pane_hides_is_left_out_of_compose_but_still_shows_in_its
     let (over, beside) = (px(&shot, 180, 240), px(&shot, 180, 180));
     assert!(over[1] > beside[1] + 30 && over[1] > over[0], "green through the pane: over {over:?} beside {beside:?}");
 }
+
+#[test]
+fn panes_made_in_one_frame_each_show_only_what_lies_behind_them() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, _, _) = home(Mode::Beautiful);
+    // One pane over the red card, one over the blue: both made this frame, side by side in one atlas.
+    let glass = Paint::Glass { radius: 12.0, tint: [1.0, 1.0, 1.0, 0.05], blur: 12.0, bend: 6.0 };
+    s.add([30.0, 90.0], [140.0, 140.0], glass.clone());
+    s.add([190.0, 90.0], [140.0, 140.0], glass);
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(r.backdrops_made(), 2);
+    for (x, red) in [(100, true), (40, true), (160, true), (260, false), (200, false), (320, false)] {
+        let p = px(&shot, x, 160);
+        let (mine, other) = if red { (p[0], p[2]) } else { (p[2], p[0]) };
+        assert!(mine > other + 60, "pane pixel ({x}, 160) shows the other pane's card: {p:?}");
+    }
+}

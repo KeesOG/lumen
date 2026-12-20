@@ -295,5 +295,10 @@ finger) now follows the finger with no spring (toolkit rule), so it no longer tr
 | NEON (D129) | Rust | NEON | gain |
 |---|---|---|---|
 | glyph coverage sum, 64×64 (`speedbench`) | 0.056 ms | 0.024 ms | 2.3x |
-Drawing 95 glyphs at 58 px: 2.81 → 2.00 ms. Next: the home cards' backdrops follow the living sky (3 panes × 2
-passes per step); build every pane due in a frame together, in fewer passes.
+Drawing 95 glyphs at 58 px: 2.81 → 2.00 ms.
+
+Tried, dropped: all panes due in a frame in one atlas, made in 2 passes in total instead of 2 per pane. Same
+home + pulls, GPU left after the processor's part (end-of-frame finish): frames making 3 backdrops 12.3 ms without
+it, 13.8 ms with it; frames making none 12.5 ms. The backdrop passes run while the processor builds the frame's
+compose, so they cost about nothing at the end; the atlas's bigger targets cost more (load and store of the tiles).
+Earlier per-backdrop numbers (2.3 ms) came from finishes in mid-frame and overstated them.
