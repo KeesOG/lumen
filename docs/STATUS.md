@@ -20,7 +20,9 @@
    thoroughly (chip start, firmware hand-over and serving, calibration, thermal table, locks). Begun:
    plain-file opens (`lsys::open_plain`). Findings go to docs/AUDIT.md.
 2. The calibration path's folders are not walked link-free yet (only the last part is checked).
-3. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).
+3. Asked 2026-12-20, after the audit and its fixes: debugging (`lum`) over Wi-Fi; the security shape of
+   a bridge reachable from the network is put to the maintainer first.
+4. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.

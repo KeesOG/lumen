@@ -11,6 +11,49 @@
 use std::io;
 use std::os::fd::AsRawFd;
 
+use crate::standin::{Done, Job, Kind, StandIn};
+
+/// The jobs of the maker's programs for this chip that Lumen does itself, each told by the device it serves.
+pub const STAND_INS: &[StandIn] = &[
+    StandIn {
+        what: "connectivity chip's driver start",
+        node: DETECT,
+        kind: Kind::OneShot,
+        after: None,
+        run: run_start,
+    },
+    // Its device is made by the driver's start.
+    StandIn { what: "connectivity chip's firmware", node: CONTROL, kind: Kind::Daemon, after: Some(0), run: run_feed },
+    StandIn {
+        what: "Wi-Fi driver's calibration",
+        node: WIFI_CONTROL,
+        kind: Kind::Daemon,
+        after: None,
+        run: run_calibrate,
+    },
+];
+
+fn run_start(_: &Job) -> Result<Done, String> {
+    let chip = start().ok_or("the kernel names no chip in the processor")?.map_err(|e| e.to_string())?;
+    let value = chip_value(chip);
+    let reports =
+        vec![(CHIP_PROPERTY.to_string(), value.clone()), (READY_PROPERTY.0.to_string(), READY_PROPERTY.1.to_string())];
+    Ok(Done { said: format!("chip {value}"), reports })
+}
+
+fn run_feed(job: &Job) -> Result<Done, String> {
+    let files = feed(&crate::vendor::firmware_folders(), power_request(&job.argv), &job.listening)?;
+    Ok(Done { said: files.join(", "), reports: vec![] })
+}
+
+fn run_calibrate(_: &Job) -> Result<Done, String> {
+    let bytes = calibrate()?;
+    Ok(Done {
+        said: format!("{bytes} bytes"),
+        reports: vec![(CALIBRATED_PROPERTY.0.to_string(), CALIBRATED_PROPERTY.1.to_string())],
+    })
+}
+
 /// The kernel's detect device.
 pub const DETECT: &str = "/dev/wmtdetect";
 /// The property the maker's own programs keep the chip in, and the one that says the driver is up.

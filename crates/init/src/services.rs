@@ -492,22 +492,8 @@ pub struct Supervisor {
     helper_waited: bool,
     /// Vendor daemons started beside the vendor's boot chain, as halves of kernel drivers (D113).
     beside: Vec<String>,
-    /// The maker's programs for the connectivity chip's detect device, held until its node exists.
-    chip_waits: Vec<String>,
-    /// Lumen's own start of that chip's driver was begun; it could not be done (the maker's program runs).
-    chip_asked: bool,
-    chip_failed: bool,
-    /// The maker's program that hands that chip its firmware, held while Lumen does the hand-over itself; that
-    /// the hand-over was begun.
-    feed_waits: Vec<String>,
-    feed_asked: bool,
-    /// The hand-over answers the kernel's questions from now on: the chip's clients need not wait longer.
-    feed_listening: bool,
-    /// The maker's helper that gives the Wi-Fi driver its calibration, held while Lumen does that itself; that
-    /// it was begun; that it could not be done (the maker's helper runs).
-    calib_waits: Vec<String>,
-    calib_asked: bool,
-    calib_failed: bool,
+    /// Where each job that Lumen does in place of a maker's program is ([`crate::connsys::STAND_INS`], D116).
+    stand_ins: Vec<crate::standin::State>,
     /// The vendor's SELinux policy, read (not run) for who may set which property (D82).
     rules: Option<vendorrc::sepolicy::Rules>,
 }
@@ -637,15 +623,7 @@ impl Supervisor {
             up: false,
             helper_waited: false,
             beside: Vec::new(),
-            chip_waits: Vec::new(),
-            chip_asked: false,
-            chip_failed: false,
-            feed_waits: Vec::new(),
-            feed_asked: false,
-            feed_listening: false,
-            calib_waits: Vec::new(),
-            calib_asked: false,
-            calib_failed: false,
+            stand_ins: crate::connsys::STAND_INS.iter().map(|_| crate::standin::State::default()).collect(),
             rules: None,
         }
     }
@@ -662,11 +640,9 @@ impl Supervisor {
         let one_shot = self.svcs.iter().any(|s| {
             !matches!(s.origin, Origin::Own { .. }) && !s.restart && s.pid.is_some() && !self.beside.contains(&s.name)
         });
-        // Lumen's own start of the connectivity chip's driver is a step of the boot like the maker's one-shot
-        // it stands in for: its clients wait for it.
-        let one_shot = one_shot || !self.chip_waits.is_empty() || (!self.feed_waits.is_empty() && !self.feed_listening);
-        // The Wi-Fi driver's calibration is such a step too (its helper's report is what its clients wait for).
-        let one_shot = one_shot || !self.calib_waits.is_empty();
+        // A job Lumen does in place of a maker's program is a step of the boot like the program it stands in
+        // for: its driver's clients wait until it is done or serves the kernel.
+        let one_shot = one_shot || self.stand_ins.iter().any(crate::standin::State::holds_boot);
         // A driver's helper that has not reported yet (D80: the driver is not ready for its clients).
         let helper = self.svcs.iter().find(|s| s.pid.is_some_and(|p| self.boot.helper_pending(&s.name, p)));
         if let Some(h) = helper.filter(|_| self.up && managers_ready && !one_shot && !self.helper_waited) {
@@ -754,218 +730,129 @@ impl Supervisor {
         self.start_own(starts, poller);
     }
 
-    /// A device node was made or removed: what waited for the connectivity chip's detect device goes on.
+    /// The kernel's devices changed (a node was made): a stand-in that waited for its device may run now.
     pub fn devices_changed(&mut self, poller: &Poller) {
-        if !self.chip_waits.is_empty() && !self.chip_asked && std::path::Path::new(crate::connsys::DETECT).exists() {
-            let names = std::mem::take(&mut self.chip_waits);
-            self.start_own(names, poller);
-        }
-        self.feed_start();
-        self.calibrate_start();
+        self.stand_ins_go(poller);
     }
 
-    /// Gives the Wi-Fi driver its calibration once the driver's control device has its node. On a thread: no
-    /// call into a maker's driver is made on the loop.
-    fn calibrate_start(&mut self) {
-        if self.calib_waits.is_empty()
-            || self.calib_asked
-            || !std::path::Path::new(crate::connsys::WIFI_CONTROL).exists()
-        {
-            return;
-        }
-        self.calib_asked = true;
-        std::thread::spawn(|| {
-            let t = Instant::now();
-            let r = crate::connsys::calibrate();
-            crate::post(crate::Work::Calibrated(r, t.elapsed().as_secs_f64() * 1e3));
-        });
-    }
-
-    /// Lumen's own calibration of the Wi-Fi driver ended: reported as the maker's helper reports it, or the
-    /// maker's helper runs after all.
-    pub fn calibrated(&mut self, r: Result<usize, String>, ms: f64, poller: &Poller) {
-        let held = std::mem::take(&mut self.calib_waits);
-        match r {
-            Ok(bytes) => {
-                log(&format!(
-                    "Wi-Fi driver: calibration given by Lumen ({bytes} bytes, {ms:.1} ms); not run: {}",
-                    held.join(", ")
-                ));
-                if let Some((scripts, ids)) = &self.vendor {
-                    let more = self.boot.own_reports(scripts, ids, &[crate::connsys::CALIBRATED_PROPERTY]);
-                    self.start_own(more, poller);
-                }
-            }
-            Err(e) => {
-                log(&format!(
-                    "Wi-Fi driver: calibration not given ({e}); the maker's helper runs: {}",
-                    held.join(", ")
-                ));
-                self.calib_failed = true;
-                held.iter().for_each(|n| self.start_vendor_own(n, poller));
-            }
-        }
-        self.settled(poller);
-    }
-
-    /// Holds the maker's helper that gives the Wi-Fi driver its calibration: a daemon of the vendor's own (no
-    /// HAL) that the policy lets write the driver's control device. Lumen does its one write itself.
-    fn own_calibration(&mut self, names: crate::vendorboot::Starts) -> crate::vendorboot::Starts {
-        let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return names };
-        if self.calib_failed {
-            return names;
-        }
-        let helps = |n: &String| {
-            scripts.service(n).is_some_and(|s| {
-                !s.oneshot && rules.own_daemon(s).is_some() && rules.writes_node(s, crate::connsys::WIFI_CONTROL)
-            })
-        };
-        // Held only when the kernel has that device (its node may still be on its way).
-        if !names.iter().any(helps) || !node_known(crate::connsys::WIFI_CONTROL) {
-            return names;
-        }
-        let (held, rest): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| helps(n));
-        if !held.is_empty() {
-            self.calib_waits.extend(held);
-            self.calibrate_start();
-        }
-        rest
-    }
-
-    /// Begins Lumen's own hand-over of the connectivity chip's firmware once its driver was started by Lumen
-    /// and the kernel's control device has its node. On a thread: the chip's power-on takes its time.
-    fn feed_start(&mut self) {
-        let started = self.chip_asked && self.chip_waits.is_empty() && !self.chip_failed;
-        if !started || self.feed_asked || self.feed_waits.is_empty() {
-            return;
-        }
-        if !std::path::Path::new(crate::connsys::CONTROL).exists() {
-            // Its node is made when the loop reaches the kernel's event. A kernel that did not announce the
-            // device at all has none: the maker's program runs.
-            if !node_known(crate::connsys::CONTROL) {
-                self.feed_asked = true;
-                crate::post(crate::Work::Fed(Err(format!("the kernel has no {}", crate::connsys::CONTROL)), 0.0));
-            }
-            return;
-        }
-        let Some((scripts, _)) = &self.vendor else { return };
-        // The power request the maker's program would make, from its line in the vendor's script.
-        let argv = self.feed_waits.iter().find_map(|n| scripts.service(n)).map(|s| s.argv.clone()).unwrap_or_default();
-        let power = crate::connsys::power_request(&argv);
-        self.feed_asked = true;
-        std::thread::spawn(move || {
-            let t = Instant::now();
-            let listening = || crate::post(crate::Work::Feeding);
-            let r = crate::connsys::feed(&crate::vendor::firmware_folders(), power, listening);
-            crate::post(crate::Work::Fed(r, t.elapsed().as_secs_f64() * 1e3));
-        });
-    }
-
-    /// Lumen's hand-over answers the kernel from now on: the boot goes on.
-    pub fn feeding(&mut self, poller: &Poller) {
-        self.feed_listening = true;
-        self.settled(poller);
-    }
-
-    /// Lumen's hand-over of the chip's firmware ended: the kernel has it (the maker's program is not run), or
-    /// it could not be done and the maker's program runs after all.
-    pub fn fed(&mut self, r: Result<Vec<String>, String>, ms: f64, poller: &Poller) {
-        let held = std::mem::take(&mut self.feed_waits);
-        match r {
-            Ok(files) => log(&format!(
-                "connectivity chip: firmware handed over by Lumen ({ms:.1} ms): {}; not run: {}",
-                files.join(", "),
-                held.join(", ")
-            )),
-            Err(e) => {
-                log(&format!(
-                    "connectivity chip: firmware not handed over ({e}); the maker's program runs: {}",
-                    held.join(", ")
-                ));
-                held.iter().for_each(|n| self.start_vendor_own(n, poller));
-            }
-        }
-        self.settled(poller);
-    }
-
-    /// Starts vendor services the vendor's boot asked for, as init's own.
+    /// Starts vendor services the vendor's boot asked for, as init's own; those whose job Lumen does itself
+    /// ([`crate::standin`]) are held instead.
     fn start_own(&mut self, names: crate::vendorboot::Starts, poller: &Poller) {
-        let names = self.own_chip_start(names);
-        let names = self.own_calibration(names);
+        let names = self.hold_for_stand_ins(names);
+        self.stand_ins_go(poller);
         for n in names {
             self.start_vendor_own(&n, poller);
         }
     }
 
-    /// The connectivity chip's driver is started by Lumen itself where it can be (D116, [`crate::connsys`]):
-    /// then the maker's one-shot programs for the detect device, told by the vendor's own policy, are taken
-    /// out of `names` and what they would have reported is reported. Otherwise `names` as it was.
-    fn own_chip_start(&mut self, names: crate::vendorboot::Starts) -> crate::vendorboot::Starts {
+    /// Takes out of `names` the maker's programs whose job a stand-in does: the service of the stand-in's kind
+    /// that the vendor's own policy lets write the stand-in's device. Not when the stand-in could not be done
+    /// this boot, nor when the kernel has no such device (a stand-in that comes after another is judged when
+    /// that one is done: its device exists only then).
+    fn hold_for_stand_ins(&mut self, names: crate::vendorboot::Starts) -> crate::vendorboot::Starts {
         let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return names };
-        let loads =
-            |n: &String| scripts.service(n).is_some_and(|s| s.oneshot && rules.writes_node(s, crate::connsys::DETECT));
-        // The daemon the policy lets write the chip's control device hands the chip its firmware: Lumen does
-        // that too when it starts the driver ([`Supervisor::feed_start`]).
-        let feeds = |n: &String| {
-            scripts.service(n).is_some_and(|s| !s.oneshot && !loads(n) && rules.writes_node(s, crate::connsys::CONTROL))
+        // Which stand-in each name belongs to; those that come after another are judged last, so the order
+        // the vendor's script names its programs in does not matter.
+        let place = |n: &String| {
+            scripts.service(n).and_then(|s| {
+                crate::connsys::STAND_INS.iter().position(|j| {
+                    let kind = match j.kind {
+                        crate::standin::Kind::OneShot => s.oneshot,
+                        crate::standin::Kind::Daemon => !s.oneshot && rules.own_daemon(s).is_some(),
+                    };
+                    kind && rules.writes_node(s, j.node)
+                })
+            })
         };
-        if self.chip_failed || !names.iter().any(loads) {
-            return names;
+        let places: Vec<Option<usize>> = names.iter().map(place).collect();
+        let mut held = vec![false; names.len()];
+        for later in [false, true] {
+            for ((n, at), is_held) in names.iter().zip(&places).zip(&mut held) {
+                let Some((i, j)) = at.and_then(|i| Some((i, crate::connsys::STAND_INS.get(i)?))) else { continue };
+                if j.after.is_some() != later {
+                    continue;
+                }
+                let Some(st) = self.stand_ins.get(i) else { continue };
+                let before = j.after.and_then(|b| self.stand_ins.get(b));
+                let take = st.stage != crate::standin::Step::Failed
+                    && match before {
+                        Some(b) => {
+                            b.stage != crate::standin::Step::Failed
+                                && (!b.held.is_empty() || b.stage != crate::standin::Step::Waiting)
+                        }
+                        None => st.stage != crate::standin::Step::Waiting || node_known(j.node),
+                    };
+                if let Some(st) = self.stand_ins.get_mut(i).filter(|_| take) {
+                    st.held.push(n.clone());
+                    *is_held = true;
+                }
+            }
         }
-        // A kernel that has not announced the detect device has no such driver loaded: nothing to wait for,
-        // the maker's programs run as the vendor's scripts say.
-        if !self.chip_asked && !node_known(crate::connsys::DETECT) {
-            return names;
-        }
-        let (fed, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| feeds(n));
-        self.feed_waits.extend(fed);
-        // The kernel has announced the detect device but its node is made when the loop reaches that event:
-        // the maker's programs for it wait until then ([`Supervisor::devices_changed`]).
-        if !std::path::Path::new(crate::connsys::DETECT).exists() {
-            let (held, rest): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| loads(n));
-            self.chip_waits.extend(held);
-            return rest;
-        }
-        // The driver's start asks for a firmware file, and it is this loop that answers the kernel's firmware
-        // requests: the calls run on a thread of their own and their result comes back as work for the loop
-        // ([`Supervisor::chip_done`]). The maker's programs wait until then.
-        let (held, rest): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| loads(n));
-        self.chip_waits.extend(held);
-        if !self.chip_asked {
-            self.chip_asked = true;
-            std::thread::spawn(|| {
-                let t = Instant::now();
-                let r = crate::connsys::start().map(|r| r.map_err(|e| e.to_string()));
-                crate::post(crate::Work::Chip(r, t.elapsed().as_secs_f64() * 1e3));
-            });
-        }
-        rest
+        names.into_iter().zip(held).filter(|(_, h)| !h).map(|(n, _)| n).collect()
     }
 
-    /// The connectivity chip's driver was started by Lumen (`Some(Ok(chip))`), or could not be: then the
-    /// maker's programs that were held run after all.
-    pub fn chip_done(&mut self, r: Option<Result<u32, String>>, ms: f64, poller: &Poller) {
-        let mut held = std::mem::take(&mut self.chip_waits);
-        let chip = match r {
-            Some(Ok(chip)) => chip,
-            other => {
-                let why = match other {
-                    Some(Err(e)) => format!("its driver did not start ({e})"),
-                    _ => "the kernel names no chip in the processor".into(),
-                };
-                held.append(&mut self.feed_waits);
-                log(&format!("connectivity chip: {why}; the maker's programs run: {}", held.join(", ")));
-                self.chip_failed = true;
-                return held.iter().for_each(|n| self.start_vendor_own(n, poller));
+    /// Runs every stand-in that can run now, each on a thread of its own, and gives up those that cannot be
+    /// done (their maker's programs start).
+    fn stand_ins_go(&mut self, poller: &Poller) {
+        for (i, j) in crate::connsys::STAND_INS.iter().enumerate() {
+            let Some(st) = self.stand_ins.get(i) else { continue };
+            if st.held.is_empty() || st.stage != crate::standin::Step::Waiting {
+                continue;
             }
-        };
-        let value = crate::connsys::chip_value(chip);
-        log(&format!("connectivity chip {value}: driver started by Lumen ({ms:.1} ms); not run: {}", held.join(", ")));
-        let Some((scripts, ids)) = &self.vendor else { return };
-        let sets = [(crate::connsys::CHIP_PROPERTY, value.as_str()), crate::connsys::READY_PROPERTY];
-        let more = self.boot.own_reports(scripts, ids, &sets);
-        self.start_own(more, poller);
-        self.feed_start();
+            let before = j.after.and_then(|b| self.stand_ins.get(b)).map(|b| b.stage);
+            match crate::standin::next(before, std::path::Path::new(j.node).exists(), node_known(j.node)) {
+                crate::standin::Next::Wait => {}
+                crate::standin::Next::GiveUp(why) => self.stand_in_done(i, Err(why), 0.0, poller),
+                crate::standin::Next::Run => {
+                    let argv = self.vendor.as_ref().and_then(|(scripts, _)| {
+                        st.held.iter().find_map(|n| scripts.service(n)).map(|s| s.argv.clone())
+                    });
+                    if let Some(st) = self.stand_ins.get_mut(i) {
+                        st.stage = crate::standin::Step::Running;
+                    }
+                    let run = j.run;
+                    std::thread::spawn(move || {
+                        let t = Instant::now();
+                        let listening = Box::new(move || crate::post(crate::Work::StandInListening(i)));
+                        let r = run(&crate::standin::Job { argv: argv.unwrap_or_default(), listening });
+                        crate::post(crate::Work::StandIn(i, r, t.elapsed().as_secs_f64() * 1e3));
+                    });
+                }
+            }
+        }
+    }
+
+    /// A running stand-in serves the kernel from now on: the boot goes on.
+    pub fn stand_in_listening(&mut self, i: usize, poller: &Poller) {
+        if let Some(st) = self.stand_ins.get_mut(i).filter(|st| st.stage == crate::standin::Step::Running) {
+            st.stage = crate::standin::Step::Listening;
+        }
+        self.settled(poller);
+    }
+
+    /// A stand-in ended. Done: what the maker's program would have reported is reported, and the program is not
+    /// run. Not done: the maker's programs held for it run after all.
+    pub fn stand_in_done(&mut self, i: usize, r: Result<crate::standin::Done, String>, ms: f64, poller: &Poller) {
+        let (Some(j), Some(st)) = (crate::connsys::STAND_INS.get(i), self.stand_ins.get_mut(i)) else { return };
+        let held = std::mem::take(&mut st.held);
+        match r {
+            Ok(done) => {
+                st.stage = crate::standin::Step::Done;
+                log(&format!("{}: by Lumen ({ms:.1} ms): {}; not run: {}", j.what, done.said, held.join(", ")));
+                if let Some((scripts, ids)) = &self.vendor {
+                    let sets: Vec<(&str, &str)> = done.reports.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    let more = self.boot.own_reports(scripts, ids, &sets);
+                    self.start_own(more, poller);
+                }
+            }
+            Err(why) => {
+                st.stage = crate::standin::Step::Failed;
+                log(&format!("{}: not by Lumen ({why}); the maker's program runs: {}", j.what, held.join(", ")));
+                held.iter().for_each(|n| self.start_vendor_own(n, poller));
+            }
+        }
+        // The stand-ins that come after this one may run now, or are given up with it.
+        self.stand_ins_go(poller);
         self.settled(poller);
     }
 

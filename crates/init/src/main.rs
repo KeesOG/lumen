@@ -24,6 +24,7 @@ mod services;
 mod setup;
 mod shutdown;
 mod splash;
+mod standin;
 mod storage;
 mod userdata;
 mod vendor;
@@ -357,10 +358,8 @@ fn main() {
                             Work::Vendor(None) | Work::Charging(None) => {}
                             Work::Charging(Some(v)) => services.adopt_vendor(v, true, &poller),
                             Work::Full => services.full(&poller),
-                            Work::Chip(r, ms) => services.chip_done(r, ms, &poller),
-                            Work::Fed(r, ms) => services.fed(r, ms, &poller),
-                            Work::Feeding => services.feeding(&poller),
-                            Work::Calibrated(r, ms) => services.calibrated(r, ms, &poller),
+                            Work::StandIn(i, r, ms) => services.stand_in_done(i, r, ms, &poller),
+                            Work::StandInListening(i) => services.stand_in_listening(i, &poller),
                             Work::Thermal(table, ms) => services.thermal_loaded(table, ms, &poller),
                             Work::Power(r) => begin(&mut stop, r, &mut services, &children, stop_timer.as_ref()),
                         }
@@ -475,14 +474,11 @@ enum Work {
     Full,
     /// Turn off or restart (the charger was taken away).
     Power(power::ctl::Request),
-    /// Lumen's own start of the connectivity chip's driver ended (D116): its result and how long it took, ms.
-    Chip(Option<Result<u32, String>>, f64),
-    /// Lumen's own hand-over of that chip's firmware ended: the files handed over, and how long it took, ms.
-    Fed(Result<Vec<String>, String>, f64),
-    /// That hand-over answers the kernel's questions from now on.
-    Feeding,
-    /// Lumen's own calibration of the Wi-Fi driver ended: the bytes sent, and how long it took, ms.
-    Calibrated(Result<usize, String>, f64),
+    /// A job Lumen does in place of a maker's program ended (D116, `standin`): which, its result, and how long
+    /// it took, ms.
+    StandIn(usize, Result<standin::Done, String>, f64),
+    /// That job serves the kernel from now on.
+    StandInListening(usize),
     /// The maker's thermal table was loaded by Lumen (None: the phone has none), and how long it took, ms.
     Thermal(Option<power::thermal_table::Loaded>, f64),
 }
