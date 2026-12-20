@@ -1092,6 +1092,8 @@ fn run(a: Args) -> Result<(), String> {
                 feed(&mut ui, Wake::Wifi, &seen_tx, &mut app, &mut gpu);
             }
         }
+        // A try's countdown (task I8): the notice changes once a second, nothing else is drawn for it.
+        let try_next = shell::tick_try(&mut ui, now);
         if let Some(p) = &mut sleep {
             let c = p.sleep.tick(now);
             redraw |= p.apply(c, &mut screen);
@@ -1266,6 +1268,10 @@ fn run(a: Args) -> Result<(), String> {
             }
             if let Some(s) = shots.first() {
                 wait = wait.min(s.0 - secs);
+            }
+            // A try's next second, while the screen is on (off, the notice is not seen).
+            if let Some(n) = try_next.filter(|_| !off) {
+                wait = wait.min(n as f64 / 1e9);
             }
             if let Some(s) = a.seconds {
                 wait = wait.min(s - secs);
@@ -1442,6 +1448,12 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
     use ui::App;
     let mut state = pinproto::State { pin: true, ..Default::default() };
     state.first_start = what.starts_with("first-");
+    // A try: four minutes and twelve seconds left, or the last minute's warning.
+    state.try_left = match what {
+        "try" | "try-settings" => Some(252),
+        "try-end" => Some(48),
+        _ => None,
+    };
     if what == "developer" {
         state.developer = true;
         state.asking = vec!["3f9a".repeat(16)];
@@ -1450,7 +1462,7 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
     ui.with(|h| {
         h.take_state(state);
         match what {
-            "first-wifi" => {}
+            "first-wifi" | "try" | "try-end" => {}
             "first-ready" => h.update(Msg::FirstNext),
             "lock" => h.lock_now(),
             "lock-pad" => {
@@ -1485,7 +1497,7 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
     });
     match what {
         "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" | "about-lit" | "health"
-        | "health-item" | "first-wifi" | "first-ready" => Ok(()),
+        | "health-item" | "first-wifi" | "first-ready" | "try" | "try-end" | "try-settings" => Ok(()),
         w => Err(format!("--show: no screen {w}")),
     }
 }

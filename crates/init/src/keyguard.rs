@@ -165,6 +165,7 @@ fn state() -> Reply {
             asking: s.asking,
             allowed: s.approved,
             first_start: crate::userdata::first_start(),
+            try_left: crate::try_left(),
         }
         .lines(),
     )

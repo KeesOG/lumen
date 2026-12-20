@@ -225,7 +225,12 @@ pub struct State {
     pub allowed: Vec<String>,
     /// The owner chose this phone's first PIN and has not seen the first-start screens to their end (D106).
     pub first_start: bool,
+    /// A try (D102): the seconds until the phone restarts into its own system. None: not a try.
+    pub try_left: Option<u64>,
 }
+
+/// The longest a try can last (the installer's limit, D102), with room: a larger number is a broken line.
+const MAX_TRY: u64 = 24 * 3600;
 
 impl State {
     /// From a `state` reply's lines (foreign: unknown or broken lines are left out).
@@ -237,6 +242,9 @@ impl State {
                 Some(("locked", v)) => s.locked = v != "off",
                 Some(("developer", v)) => s.developer = v == "on",
                 Some(("first-start", v)) => s.first_start = v == "on",
+                Some(("try", v)) if v.bytes().all(|b| b.is_ascii_digit()) => {
+                    s.try_left = v.parse().ok().filter(|n| *n <= MAX_TRY)
+                }
                 Some(("asking", h)) if is_fingerprint(h) => s.asking.push(h.to_string()),
                 Some(("allowed", h)) if is_fingerprint(h) => s.allowed.push(h.to_string()),
                 _ => {}
@@ -255,6 +263,9 @@ impl State {
         ];
         if self.first_start {
             v.push("first-start on".into());
+        }
+        if let Some(left) = self.try_left {
+            v.push(format!("try {left}"));
         }
         v.extend(self.asking.iter().map(|h| format!("asking {h}")));
         v.extend(self.allowed.iter().map(|h| format!("allowed {h}")));
@@ -275,6 +286,16 @@ mod tests {
         assert!(!plain.lines().iter().any(|l| l.starts_with("first-start")));
         // An older init says nothing about it; a broken line is not a first start.
         assert!(!State::parse(&["pin on".into(), "first-start".into(), "first-start maybe".into()]).first_start);
+    }
+
+    #[test]
+    fn a_try_says_its_seconds_left_and_nothing_else_reads_as_one() {
+        let s = State { try_left: Some(252), ..Default::default() };
+        assert_eq!(State::parse(&s.lines()).try_left, Some(252));
+        assert!(!State::default().lines().iter().any(|l| l.starts_with("try")));
+        for bad in ["try", "try -1", "try 4:12", "try 999999999", "try 1e3", "try  5", "try 18446744073709551616"] {
+            assert_eq!(State::parse(&[bad.to_string()]).try_left, None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -340,6 +361,7 @@ mod tests {
                 asking: vec!["b".repeat(64)],
                 allowed: vec!["c".repeat(64)],
                 first_start: locked,
+                try_left: (!locked).then_some(90),
             };
             assert_eq!(State::parse(&full.lines()), full);
         }

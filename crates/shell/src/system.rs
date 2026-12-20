@@ -633,6 +633,9 @@ impl Home {
         if !state.first_start {
             self.first = None;
         }
+        // A try's end, on this process's clock: counted down here from then on (init is asked only once).
+        self.try_end = state.try_left.map(|s| lsys::monotonic_ns().saturating_add(s.saturating_mul(1_000_000_000)));
+        self.try_left = state.try_left;
         self.pin_state = Some(state);
     }
 
@@ -768,8 +771,14 @@ impl Home {
                 items.push(line(0, "Wi-Fi".into(), wifi, Some(Msg::SettingsRow(0))));
                 let look = if self.choices.dark { "Dark · until restart" } else { "Light · until restart" };
                 items.push(line(4, "Appearance".into(), look.into(), Some(Msg::SettingsRow(4))));
-                items.push(line(1, "Change PIN".into(), pin.into(), Some(Msg::SettingsRow(1))));
-                items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
+                if state.try_left.is_some() {
+                    // A try keeps nothing (init never opens the data partition): no PIN to set, no developer mode.
+                    let why = "A try keeps nothing on this phone: a PIN and developer mode come with installing Lumen.";
+                    items.push(text(why, &self.regular, size(TextRole::Label)).color(dim).key(SETTINGS + 3));
+                } else {
+                    items.push(line(1, "Change PIN".into(), pin.into(), Some(Msg::SettingsRow(1))));
+                    items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
+                }
                 items.push(line(5, "Phone health".into(), "Protection and system".into(), Some(Msg::SettingsRow(5))));
                 items.push(line(3, "About".into(), "This phone and its system".into(), Some(Msg::SettingsRow(3))));
                 if let Some(n) = &s.note {
@@ -1122,6 +1131,7 @@ pub fn fake_answer(r: &pinproto::Request, dev: &mut bool) -> pinproto::Reply {
                 asking: if *dev { vec!["3f".repeat(32)] } else { vec![] },
                 allowed: vec![],
                 first_start: false,
+                try_left: None,
             }
             .lines(),
         ),

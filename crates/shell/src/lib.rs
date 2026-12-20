@@ -63,6 +63,8 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         settings: None,
         pin_ask: None,
         pin_state: None,
+        try_end: None,
+        try_left: None,
     };
     let mut ui = Ui::new(home, [w, h], unit, look);
     // The live sky sits behind every view (the toolkit leaves layers it does not own at the back); D74.
@@ -79,6 +81,25 @@ pub fn tick_clock(ui: &mut Ui<Home>, shown: &mut String) -> bool {
     *shown = time.clone();
     ui.with(|h| (h.clock, h.date) = (time, date));
     true
+}
+
+/// A try's countdown (D102, task I8): the seconds shown change once a second, and only then is the notice drawn
+/// again. Returns when the next second starts, in ns from `now` (for the loop's wait); None when no try.
+pub fn tick_try(ui: &mut Ui<Home>, now: u64) -> Option<u64> {
+    let end = ui.app.try_end?;
+    let rest = end.saturating_sub(now);
+    let left = rest.div_ceil(1_000_000_000);
+    if ui.app.try_left != Some(left) {
+        ui.with(|h| h.try_left = Some(left));
+    }
+    // The next change: when the remainder crosses the next whole second (at least 1 ms ahead).
+    Some(
+        match rest % 1_000_000_000 {
+            0 => 1_000_000_000,
+            r => r,
+        }
+        .max(1_000_000),
+    )
 }
 
 /// Wall-clock time as "HH:MM" and "Weekday, D Month" (UTC until time zones exist).

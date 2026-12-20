@@ -235,6 +235,10 @@ pub struct Home {
     pub pin_ask: Option<(crate::system::PinFor, pinproto::Request)>,
     /// What init last said about the PIN and developer mode.
     pub pin_state: Option<pinproto::State>,
+    /// A try (D102, task I8): when the phone restarts into its own system (`lsys::monotonic_ns`), and the
+    /// seconds shown, counted down by the loop once a second (only the notice is drawn again).
+    pub try_end: Option<u64>,
+    pub try_left: Option<u64>,
     /// The first-start screens after the PIN (D106), while they show.
     pub first: Option<crate::system::FirstStart>,
 }
@@ -334,6 +338,21 @@ impl Home {
 /// The status bar's and the low-battery banner's keys.
 pub const STATUS: u64 = 4000;
 pub const BANNER: u64 = 4100;
+/// The try notice on the home screen (D102, task I8).
+pub const TRY_NOTE: u64 = 4200;
+
+/// The try notice's words: what this is and when the phone goes back to its own system; in the last minute,
+/// that it is about to.
+pub fn try_words(left: u64) -> (&'static str, String) {
+    if left <= 60 {
+        ("Restarting soon", format!("Back to this phone's own system in {left} s"))
+    } else {
+        (
+            "Trying Lumen · nothing is saved",
+            format!("Back to this phone's own system in {}:{:02}", left / 60, left % 60),
+        )
+    }
+}
 
 impl Home {
     /// A new battery reading: warns when it crosses [`battery::Battery::LOW`] or [`battery::Battery::CRITICAL`]
@@ -971,6 +990,32 @@ impl App for Home {
             .height(Size::Fixed(88.0))
             .fill(n.color(Role::GlassStrong), n.radius(Radius::Xl), 0.0)
             .key(3);
+        // A try: a calm notice above the date (it moves the apps down, never covers them).
+        let header = match self.try_left {
+            Some(left) => {
+                let (title, when) = try_words(left);
+                let ending = left <= 60;
+                let dot = row(vec![]).size(10.0, 10.0).fill(n.color(Role::Warning), 5.0, 0.0);
+                let words = column(vec![
+                    text(title, &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlass)),
+                    text(when, &self.regular, n.text(TextRole::Label).size).color(n.color(if ending {
+                        Role::OnGlass
+                    } else {
+                        Role::OnGlassDim
+                    })),
+                ])
+                .spacing(2.0)
+                .grow(1.0);
+                let note = row(vec![dot, words])
+                    .cross(Cross::Center)
+                    .spacing(14.0)
+                    .padding_each(18.0, 12.0, 18.0, 12.0)
+                    .fill(n.color(Role::GlassStrong), n.radius(Radius::L), 0.0)
+                    .key(TRY_NOTE);
+                column(vec![note, header]).spacing(18.0).key(TRY_NOTE + 1)
+            }
+            None => header,
+        };
         let mut parts = vec![header, grid, spacer().grow(1.0)];
         if docked > 0 {
             parts.push(dock);
@@ -1141,6 +1186,8 @@ pub(crate) mod tests {
             settings: None,
             pin_ask: None,
             pin_state: None,
+            try_end: None,
+            try_left: None,
             first: None,
         }
     }
@@ -1148,6 +1195,21 @@ pub(crate) mod tests {
     fn at(p: u8, plugged: bool) -> Option<battery::Battery> {
         let s = if plugged { "Charging" } else { "Discharging" };
         Some(battery::parse(&format!("POWER_SUPPLY_STATUS={s}\nPOWER_SUPPLY_CAPACITY={p}\n"), plugged))
+    }
+
+    #[test]
+    fn a_try_shows_its_countdown_and_warns_in_the_last_minute() {
+        assert_eq!(try_words(252).1, "Back to this phone's own system in 4:12");
+        assert_eq!(try_words(61).0, "Trying Lumen · nothing is saved");
+        assert_eq!(try_words(60), ("Restarting soon", "Back to this phone's own system in 60 s".into()));
+        assert_eq!(try_words(0).1, "Back to this phone's own system in 0 s");
+        // The state from init sets the end once; Settings then offers no PIN and no developer mode.
+        let mut h = home();
+        h.take_state(pinproto::State { pin: true, try_left: Some(90), ..Default::default() });
+        assert_eq!(h.try_left, Some(90));
+        assert!(h.try_end.is_some());
+        h.take_state(pinproto::State { pin: true, ..Default::default() });
+        assert_eq!((h.try_left, h.try_end), (None, None));
     }
 
     #[test]

@@ -291,6 +291,10 @@ fn main() {
     let timer = Timer::new();
     match (&timer, limit) {
         (Ok(t), Some(secs)) => {
+            // The shell shows a try's countdown (D102, task I8): its end on the timer's own clock.
+            if try_mode() {
+                let _ = TRY_END.set(lsys::monotonic_ns().saturating_add(secs.saturating_mul(1_000_000_000)));
+            }
             watch("limit", t.set(Some(Duration::from_secs(secs))));
             watch("limit", poller.add(t, LIMIT));
         }
@@ -738,6 +742,14 @@ fn settings(image: &str, installer: &str) -> HashMap<String, String> {
 /// owner's data. Nothing on the phone's storage may change: every storage device is held read-only in the kernel
 /// ([`devnodes`]), the data partition is not opened ([`userdata`]), /data lives in memory, and the time limit
 /// restarts the phone into the system it had.
+/// When a try ends (`lsys::monotonic_ns`), once its timer is set.
+static TRY_END: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// A try's seconds until the restart, for the shell's notice; None when this start is no try.
+pub fn try_left() -> Option<u64> {
+    TRY_END.get().map(|end| end.saturating_sub(lsys::monotonic_ns()).div_ceil(1_000_000_000))
+}
+
 pub fn try_mode() -> bool {
     static TRY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TRY.get_or_init(|| asks_try(&fs::read_to_string(INSTALL_CONF).unwrap_or_default()))
