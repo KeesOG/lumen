@@ -21,7 +21,7 @@
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
 5. D129 asm hunt: profile hot CPU paths on the phone; NEON at a measured ≥2x, Rust kept as the tested reference.
-6. I8 try notice: built, PC shots; device shot needs a USB cable (a try has no Wi-Fi). K1: state looks done.
+6. I8 try notice: done, a real try shot on the phone (12-20). K1: state looks done.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
