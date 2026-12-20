@@ -150,6 +150,12 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - S8 Drawing (`render`, `ui`), read in part: where an app can steer a number (a layer's size, the count of
   glows, a glyph's place in the atlas) there is a bound before the index. Their other 70 index and `expect`
   spots rest on the crates' own bookkeeping and were not each proven.
+- S9 `lsys`, its calls into the kernel and the C library (O2): every declaration checked against the real
+  layout (the event structure packed on x86-64 only, the message header and its control area, the 128-byte
+  child-status buffer, the file-system statistics buffer); a control area too small for a passed file
+  descriptor, so none can be planted in init; every variadic call's arguments (five passed 32-bit literals
+  where the C library reads a whole word: made whole words, no fault seen); shared-memory slices are used
+  only where this process is the writer, or for one copy.
 
 ## Open (found, not fixed yet)
 - O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
@@ -160,8 +166,8 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's
   wake-on-wireless interface first, a maker's driver command where a phone has only that), the lease clock
   counted across sleep. Until then a debug image stays awake while its network bridge listens.
-- O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's
-  contract in this audit.
+- O2 `lsys`, what is left after S9: the sandbox's filter program and signal handler, and the kernel-crypto
+  socket code (`kcrypt.rs`), read for argument types only, not for their logic.
 - O3 `text` and `glow` are read (S7) but not under the no-panic lints: their index spots are in the inner
   drawing loops, on buffers whose bounds are argued in place (coordinates clamped onto the bitmap, two spare
   cells). Moving them to checked access is a speed question to measure first (D2).

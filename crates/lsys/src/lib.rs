@@ -278,7 +278,7 @@ pub fn random(buf: &mut [u8]) -> io::Result<()> {
     let mut done = 0;
     while let Some(rest) = buf.get_mut(done..).filter(|r| !r.is_empty()) {
         // SAFETY: the kernel writes at most `rest.len()` bytes into `rest`.
-        let n = unsafe { syscall(SYS_GETRANDOM, rest.as_mut_ptr(), rest.len(), 0) };
+        let n = unsafe { syscall(SYS_GETRANDOM, rest.as_mut_ptr(), rest.len(), 0u64) };
         if n < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {
@@ -622,7 +622,7 @@ fn reboot_with(cmd: u32, target: &str) -> io::Error {
         .rev()
         .filter_map(|m| std::fs::File::open(m).ok())
         // SAFETY: FIFREEZE takes no argument.
-        .filter(|f| unsafe { ioctl(std::os::fd::AsRawFd::as_raw_fd(f), FIFREEZE, 0) } == 0)
+        .filter(|f| unsafe { ioctl(std::os::fd::AsRawFd::as_raw_fd(f), FIFREEZE, 0u64) } == 0)
         .collect();
     // SAFETY: sync takes nothing; reboot(2) with the documented magic numbers and a valid C string.
     let e = unsafe {
@@ -632,7 +632,7 @@ fn reboot_with(cmd: u32, target: &str) -> io::Error {
     };
     for f in frozen.iter().rev() {
         // SAFETY: FITHAW takes no argument.
-        unsafe { ioctl(std::os::fd::AsRawFd::as_raw_fd(f), FITHAW, 0) };
+        unsafe { ioctl(std::os::fd::AsRawFd::as_raw_fd(f), FITHAW, 0u64) };
     }
     e
 }
@@ -855,7 +855,7 @@ pub fn keep_on_exec(fd: RawFd) -> io::Result<()> {
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
     // SAFETY: F_SETFD takes an int; an invalid fd only makes it fail.
-    if unsafe { fcntl(fd, F_SETFD, 0) } < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if unsafe { fcntl(fd, F_SETFD, 0u64) } < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// A netlink socket to the kernel's routing (NETLINK_ROUTE): addresses, routes, links. Requests are written to it,
@@ -968,7 +968,8 @@ pub fn sealed_memory(name: &str, size: u64) -> io::Result<std::os::fd::OwnedFd> 
     const SYS_MEMFD_CREATE: i64 = if cfg!(target_arch = "aarch64") { 279 } else { 319 };
     const MFD_CLOEXEC_ALLOW_SEALING: i64 = 1 | 2;
     const F_ADD_SEALS: i32 = 1033;
-    const SEAL_SEAL_SHRINK_GROW: i32 = 1 | 2 | 4;
+    // A whole machine word, as the C library reads a variable argument (the kernel refuses seals above 32 bits).
+    const SEAL_SEAL_SHRINK_GROW: u64 = 1 | 2 | 4;
     unsafe extern "C" {
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
