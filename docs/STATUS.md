@@ -6,16 +6,15 @@
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
 - 0 late frames in the measured runs (docs/SPEED.md, BENCH.md).
 - Corpus: 393 phones, 378 Lineage devices read by Lumen's readers, 0 warnings. No second phone has run it.
-## Done 2026-12-20
-- Fewest maker programs (D116, DRIVERS.md section 9): still run `fuelgauged`, the supplicant, 4 HALs.
-- Debugging over Wi-Fi (D62 (3), D118): `LUM_NET=<address> lum …`, encrypted session; no PIN on a debug image.
-## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md; nothing built yet)
+## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
 - Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
+- Built: living glass in the renderer, on the phone (home notice/dock): 2.5 ms GPU per sky step (BENCH.md).
 ## Next, in order
 1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
    (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
-2. V1 step 1: glass refraction + tilt light as a renderer layer kind, measured on the MT6765 (BENCH.md).
+2. V1 step 1 rest: light from the accelerometer (sensor backend: ask first), shadows from that light, glass in
+   Settings/apps, cheaper tier by measured GPU time. Then V1 steps 2-8 (step 8: README + hero shot on GitHub).
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
@@ -28,7 +27,7 @@
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.
 - Init does not accept service paths under `/system/vendor/`.
-- `xtask run shell` beside the installed shell gets no composer (error 6): fbdev CPU path, its numbers mean nothing.
+- `xtask run shell` beside the installed shell gets no composer (error 6): fbdev path; GPU time compares, pacing not.
 ## How to test
 - `cargo xtask check` must print `check: ok` (read its exit status, never through a pipe).
 - Promote: `cargo xtask install` (writes `boot`, keeps a backup, restarts the phone). Then `lum pin`,
