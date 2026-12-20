@@ -493,9 +493,11 @@ name = "crypto"
 version = "0.1.0"
 dependencies = [
  "libcrux-chacha20poly1305",
+ "libcrux-curve25519",
  "libcrux-ed25519",
  "libcrux-hkdf",
  "libcrux-ml-dsa",
+ "libcrux-ml-kem",
  "libcrux-sha2",
 ]
 
@@ -1050,6 +1052,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "libcrux-curve25519"
+version = "0.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d5e3b4ea279b2ba7c8501e65641fe957b03166ca075eeebfe783d2fd8e51d20"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-secrets",
+ "libcrux-traits",
+]
+
+[[package]]
 name = "libcrux-ed25519"
 version = "0.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1128,6 +1142,22 @@ dependencies = [
  "libcrux-platform",
  "libcrux-secrets",
  "libcrux-sha3",
+ "tls_codec",
+]
+
+[[package]]
+name = "libcrux-ml-kem"
+version = "0.0.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39c44bacc9330cc97492ab535ac35edcb65085509e6643a9d17366eaf91f2949"
+dependencies = [
+ "hax-lib 0.4.2",
+ "libcrux-intrinsics",
+ "libcrux-platform",
+ "libcrux-secrets",
+ "libcrux-sha3",
+ "libcrux-traits",
+ "rand",
  "tls_codec",
 ]
 

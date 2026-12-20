@@ -40,7 +40,9 @@ pub const MAX_KEY: usize = 64;
 /// Bytes per chip round.
 pub const BLOCK: usize = 256;
 /// Limits on values read back from a blob, so a broken one cannot ask for unbounded memory or time.
-const MAX_M_KIB: u32 = 1 << 20;
+/// The most memory a blob may ask for: the most [`memory_for`] ever writes. A header changed by someone who
+/// can write the storage cannot make the boot take a gigabyte (init would be out of memory: a kernel panic).
+const MAX_M_KIB: u32 = 128 << 10;
 const MAX_T: u32 = 64;
 const MAX_ROUNDS: u32 = 1 << 22;
 
@@ -91,7 +93,10 @@ fn derive(pin: &[u8], salt: &[u8; SALT], cost: Cost, chip: &dyn Chip, version: u
     let params = argon2::Params::new(cost.m_kib, cost.t, 1, Some(32)).map_err(|e| broken(format!("argon2: {e}")))?;
     let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let blocks = usize::try_from(cost.m_kib).map_err(|_| broken("memory size"))?;
-    let mut memory = vec![argon2::Block::default(); blocks];
+    // Asked for, not assumed: a phone short of memory answers with an error here, not with init's end.
+    let mut memory = Vec::new();
+    memory.try_reserve_exact(blocks).map_err(|_| broken("no memory for the stretch"))?;
+    memory.resize(blocks, argon2::Block::default());
     let mut s = [0u8; 32];
     let stretched = a.hash_password_into_with_memory(pin, salt, &mut s, &mut memory);
     // The stretch's memory is made from the PIN: not left in freed memory.
@@ -116,7 +121,11 @@ fn derive(pin: &[u8], salt: &[u8; SALT], cost: Cost, chip: &dyn Chip, version: u
             input.extend_from_slice(&(j as u32).to_le_bytes());
             part.copy_from_slice(&crypto::sha256(&input));
         }
-        chip.run(&mut buf).map_err(Error::Chip)?;
+        if let Err(e) = chip.run(&mut buf) {
+            wipe(&mut s);
+            wipe(&mut input);
+            return Err(Error::Chip(e));
+        }
         input.clear();
         input.extend_from_slice(&s);
         input.extend_from_slice(&buf);

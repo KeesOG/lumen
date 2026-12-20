@@ -824,3 +824,19 @@ waited for a loop that was busy loading it (up to 60 s a file; seen once as 61 s
 thread in init reads the kernel's device events: it makes the nodes, answers firmware requests and wakes what
 waits for a device; the loop is only told that something changed. Narrows D39: the loop stays the one place for
 processes, services and shutdown; nothing the kernel may wait on is served from it.
+
+**D118 · 2026-12-20 · A debug phone may run without a PIN.** Maintainer: "remove pin when debugging", so that a
+phone debugged over Wi-Fi comes back by itself after a restart (the saved network is in the encrypted data, which
+a PIN would keep closed until someone types it). Only a dev image can be told so: `pin=off` in its settings,
+written by `xtask` when the developer's private file `.private/no-pin` exists; a release init never reads it.
+After the PIN is typed one last time the data key is kept as it is; no PIN is asked for or chosen. Such an
+image has an open root bridge on USB anyway, so its data was never protected from whoever holds the phone; the
+boot log says "DEBUG PHONE" at every start. An image without the switch asks to choose a PIN again and moves the
+key under it (D60). Narrows D56 ("every phone chooses a PIN") for debug images only.
+
+**D62 (3), built 2026-12-20.** The bridge on a network: `lumd --net` (port 5039), `lum` with `LUM_NET`. Every
+session there is encrypted (X25519 + ML-KEM-768 into HKDF-SHA-256, ChaCha20-Poly1305 records, all libcrux) and
+must sign in with an approved key, in dev images too; the signature is tied to the session's key exchange, so
+someone in the middle cannot pass it along. Dev images do not ask for the developer switch at each start on a
+network session (their USB bridge is open anyway); release images do. Not built: a key of the phone's own, so the
+computer does not yet know which phone answered.

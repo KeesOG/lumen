@@ -1,7 +1,8 @@
 //! lumd: the phone side of the Lumen bridge (D22, docs/LUMBRIDGE.md).
 //!
-//! `lumd [--usb] [--tcp PORT] [--allow-reboot] [--setup NODE]`. USB: own configfs gadget + FunctionFS (any phone with a UDC).
-//! TCP binds 127.0.0.1 only: network access waits for an encrypted session (D62 (3)).
+//! `lumd [--usb] [--net] [--tcp PORT] [--allow-reboot] [--setup NODE]`. USB: own configfs gadget + FunctionFS (any phone
+//! with a UDC). `--tcp` binds 127.0.0.1 only and is plain. `--net` listens on the network: every session there is
+//! encrypted and needs an approved key (D62 (3), `lumproto::secure`), in dev builds too.
 //!
 //! Two builds (D42, D62): the dev build (feature `dev`, dev images only) is the open bridge; the release build lets
 //! in only hosts that sign the session's challenge with a key approved on the phone, and init starts it only when
@@ -19,6 +20,7 @@ mod setup;
 mod usb;
 
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
@@ -37,6 +39,7 @@ fn log(msg: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut tcp = None;
+    let mut net = None;
     let mut want_usb = false;
     let mut i = 0;
     while i < args.len() {
@@ -50,20 +53,21 @@ fn main() {
                     std::process::exit(2);
                 }
             }
+            "--net" => net = Some(lumproto::NET_PORT),
             "--tcp" => {
                 i += 1;
                 tcp = Some(args.get(i).and_then(|p| p.parse().ok()).unwrap_or(lumproto::TCP_PORT));
             }
             a => {
                 eprintln!(
-                    "lumd: unknown argument {a}\nusage: lumd [--usb] [--tcp PORT] [--allow-reboot] [--setup NODE]"
+                    "lumd: unknown argument {a}\nusage: lumd [--usb] [--net] [--tcp PORT] [--allow-reboot] [--setup NODE]"
                 );
                 std::process::exit(2);
             }
         }
         i += 1;
     }
-    if tcp.is_none() && !want_usb {
+    if tcp.is_none() && !want_usb && net.is_none() {
         tcp = Some(lumproto::TCP_PORT);
     }
     #[cfg(feature = "dev")]
@@ -77,6 +81,9 @@ fn main() {
     let mut workers = Vec::new();
     if let Some(port) = tcp {
         workers.push(thread::spawn(move || serve_tcp(port)));
+    }
+    if let Some(port) = net {
+        workers.push(thread::spawn(move || serve_net(port)));
     }
     if want_usb {
         workers.push(thread::spawn(|| {
@@ -105,8 +112,105 @@ fn serve_tcp(port: u16) {
                 Err(e) => return log(&format!("tcp: {e}")),
             };
             log(&format!("session from {peer}"));
-            let end = session::run(Box::new(conn), Box::new(w), false, OPEN);
+            let end = session::run(Box::new(conn), Box::new(w), false, OPEN, None);
             log(&format!("session {peer} ended: {end}"));
         });
+    }
+}
+
+/// Sessions that have not signed in yet are few at once: a stranger on the network cannot take many threads.
+const NET_WAITING: usize = 4;
+/// How long a computer gets for the key exchange.
+const NET_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The network listener (D62 (3)): an encrypted session, then the usual one inside it, never open.
+fn serve_net(port: u16) {
+    use lumproto::secure;
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicUsize;
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    let approved = || std::fs::read_to_string(lumproto::auth::KEYS).is_ok_and(|k| !k.trim().is_empty());
+    let l = match TcpListener::bind(("0.0.0.0", port)) {
+        Ok(l) => l,
+        Err(e) => return log(&format!("network port {port}: {e}")),
+    };
+    log(&format!("network: listening on port {port} (encrypted, approved keys only)"));
+    for mut conn in l.incoming().flatten() {
+        // While the owner approved no computer nobody can sign in: closed at once, not a byte read.
+        if !approved() {
+            continue;
+        }
+        if WAITING.fetch_add(1, Ordering::SeqCst) >= NET_WAITING {
+            WAITING.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        thread::spawn(move || {
+            let peer = conn.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+            let _ = conn.set_nodelay(true);
+            let _ = conn.set_read_timeout(Some(NET_WAIT));
+            let _ = conn.set_write_timeout(Some(NET_WAIT));
+            let exchanged = (|| {
+                let mut hello = [0u8; secure::HELLO];
+                conn.read_exact(&mut hello).ok()?;
+                let mut random = [0u8; 64];
+                lsys::random(&mut random).ok()?;
+                let (reply, keys) = secure::answer(&hello, random)?;
+                conn.write_all(&reply).ok()?;
+                Some(keys)
+            })();
+            let Some(keys) = exchanged else {
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+                return log(&format!("network: {peer}: no key exchange"));
+            };
+            let _ = conn.set_write_timeout(None);
+            let Ok(w) = conn.try_clone() else {
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+                return;
+            };
+            let (read_key, write_key) = keys.for_phone();
+            let signed_in = Arc::new(AtomicBool::new(false));
+            // Until it signs in the session keeps its place among the waiting and its short time to speak.
+            let reader = UntilSignedIn { conn, signed_in: signed_in.clone(), waiting: Some(&WAITING) };
+            let end = session::run(
+                Box::new(secure::Opener::new(reader, read_key)),
+                Box::new(secure::Sealer::new(w, write_key)),
+                false,
+                OPEN,
+                Some(session::Net { bind: keys.bind, signed_in }),
+            );
+            log(&format!("network: session {peer} ended: {end}"));
+        });
+    }
+}
+
+/// A network session's reader: a computer that has not signed in must speak within [`NET_WAIT`] and counts as
+/// waiting; once it signed in it may sit idle like a session on USB.
+struct UntilSignedIn {
+    conn: std::net::TcpStream,
+    signed_in: Arc<AtomicBool>,
+    waiting: Option<&'static std::sync::atomic::AtomicUsize>,
+}
+
+impl UntilSignedIn {
+    fn leave_waiting(&mut self) {
+        if let Some(w) = self.waiting.take() {
+            w.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl std::io::Read for UntilSignedIn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.waiting.is_some() && self.signed_in.load(Ordering::SeqCst) {
+            self.leave_waiting();
+            self.conn.set_read_timeout(None)?;
+        }
+        self.conn.read(buf)
+    }
+}
+
+impl Drop for UntilSignedIn {
+    fn drop(&mut self) {
+        self.leave_waiting();
     }
 }

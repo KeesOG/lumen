@@ -191,7 +191,7 @@ pub fn serve() -> io::Result<()> {
         };
         let out = OpenOptions::new().write(true).open(format!("{FFS}/ep2"))?;
         let inp = File::open(format!("{FFS}/ep1"))?;
-        let end = session::run(Box::new(inp), Box::new(out), true, crate::OPEN);
+        let end = session::run(Box::new(inp), Box::new(out), true, crate::OPEN, None);
         log(&format!("usb: session ended: {end}"));
         // These endpoint files are gone for good; the next session waits for an ENABLE after the one they were
         // opened under (which may already have come).

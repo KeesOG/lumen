@@ -531,6 +531,21 @@ pub enum Ask {
     NewPin,
 }
 
+/// A debug phone that runs without a PIN: only a dev image can be told so (`pin=off` in its settings, which
+/// `xtask` writes when the developer's private file `.private/no-pin` exists). Such an image has an open root
+/// bridge on USB anyway, so its data was never protected from whoever holds the phone; without a PIN it starts
+/// and joins its network by itself, for debugging with no cable. A release image never reads the switch. A
+/// later image without the switch asks to choose a PIN again and moves the key under it.
+static NO_PIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_no_pin(asked: bool) {
+    NO_PIN.store(asked && cfg!(feature = "dev"), std::sync::atomic::Ordering::SeqCst);
+}
+
+fn no_pin() -> bool {
+    NO_PIN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The gate in front of every path to the data partition: in try mode (D102) it holds another system's data and
 /// is not opened, not even to read its header (a partition without Lumen's header is otherwise formatted).
 fn not_in_try_mode() -> io::Result<()> {
@@ -581,6 +596,9 @@ pub fn ask() -> io::Result<Ask> {
     Ok(match look()?.0 {
         Found::Lumen(h) if h.guard == Guard::Chip && !chip => Ask::Nothing,
         Found::Lumen(h) if matches!(h.guard, Guard::Chip | Guard::Pin) => Ask::Pin { wrong: h.wrong },
+        // A debug phone set to run without a PIN: none is asked for and none is chosen.
+        Found::Lumen(h) if h.guard == Guard::None && no_pin() => Ask::Nothing,
+        Found::Empty if no_pin() => Ask::Nothing,
         Found::Lumen(h) if h.guard == Guard::None => Ask::NewPin,
         Found::Empty => Ask::NewPin,
         _ => Ask::Nothing,
@@ -713,6 +731,19 @@ pub fn mount_data(pin: Option<&[u8]>, new_pin: Option<&[u8]>) -> io::Result<Stri
         match rewrap(&part, &mut header, &key, chip.as_ref(), new) {
             Ok(()) => notes.push("PIN changed (D69)".into()),
             Err(e) => notes.push(format!("PIN not changed: {e}")),
+        }
+    }
+    // A debug phone set to run without a PIN ([`no_pin`]): the key, just opened with the right PIN, is kept as
+    // it is from now on, so the phone starts by itself.
+    if no_pin() && header.guard != Guard::None {
+        let old = (std::mem::replace(&mut header.blob, key.to_vec()), header.guard, header.wrong);
+        (header.guard, header.wrong) = (Guard::None, 0);
+        match write_header(&part, &header) {
+            Ok(()) => notes.push("DEBUG PHONE: the data key is now kept WITHOUT a PIN (pin=off)".into()),
+            Err(e) => {
+                (header.blob, header.guard, header.wrong) = old;
+                notes.push(format!("pin=off: the key stays under the PIN: {e}"));
+            }
         }
     }
     let result = map_and_mount(&part, &mut header, &key, dev, &mut notes);

@@ -14,6 +14,9 @@ libcrux-ed25519 = "=0.0.12"
 # S13: the PIN wrap's standard parts (HKDF-SHA-256, RFC 5869; ChaCha20-Poly1305, RFC 8439), HACL*, verified.
 libcrux-hkdf = "=0.0.11"
 libcrux-chacha20poly1305 = "=0.0.12"
+# D62 (3): the bridge's encrypted session over a network: X25519 (HACL*) + ML-KEM-768 (FIPS 203), verified.
+libcrux-curve25519 = "=0.0.11"
+libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["std", "mlkem768"] }
 
 [lints]
 workspace = true

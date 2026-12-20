@@ -173,6 +173,12 @@ fn main() {
     }
     // D42: xtask writes which build the image is; a dev init in an image built as release would bring the bridge.
     let build = if cfg!(feature = "dev") { "dev" } else { "release" };
+    if conf.get("pin").map(String::as_str) == Some("off") {
+        userdata::set_no_pin(true);
+        if cfg!(feature = "dev") {
+            log("DEBUG PHONE: set to run without a PIN (pin=off): its data is not protected");
+        }
+    }
     match conf.get("build").map(String::as_str) {
         Some(b) if b == build => log(&format!("{build} build")),
         other => log(&format!("{build} build in an image written as {:?}", other.unwrap_or("(unsaid)"))),

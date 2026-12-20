@@ -6,11 +6,14 @@
 )]
 
 pub mod auth;
+pub mod secure;
 
 use std::io::{self, Read, Write};
 
 pub const PROTO: u32 = 1;
 pub const TCP_PORT: u16 = 5038;
+/// lumd's port for the encrypted session on a network (D62 (3)).
+pub const NET_PORT: u16 = 5039;
 pub const MAX_PAYLOAD: usize = 1 << 20;
 /// Largest payload a sender puts in one frame. USB device controllers differ in the longest transfer they
 /// handle (musb stalls above 16 KiB; adbd uses the same bound), so 16 KiB works on every phone.

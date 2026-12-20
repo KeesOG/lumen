@@ -77,6 +77,10 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - **A20 The virtual phone's splash sometimes found the screen's card before its panel** and gave up (seen once
   in the check). A card without a panel is now waited for by the kernel's hotplug event, within the same limit.
 
+- **A21 A changed PIN record could ask for a gigabyte** (the limit on the stretch's memory was 1 GiB): init would
+  be out of memory, a kernel panic at every start. The limit is now what Lumen ever writes (128 MiB), and the
+  memory is asked for, not assumed. The PIN service and the wrong-PIN count were read: no fault found.
+
 ## Open (found, not fixed yet)
 - O1 `services.rs` (1,590 lines): restart rules, output handling and the HAL-on-demand path not read line by
   line in this audit.

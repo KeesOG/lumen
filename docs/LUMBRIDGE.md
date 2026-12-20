@@ -37,7 +37,26 @@ SHA-256 over both public keys (shown as the first 16 bytes in groups of 4 hex di
 phone). It gets in when developer mode is on (`/dev/lumen-dev` exists) and the fingerprint is in
 `/data/system/dev-keys`; an unknown one is named in `/dev/lumen-dev/pending` while init's developer screen shows,
 where the user taps Allow. The host key lives in `~/.config/lumen/host-key` (or `LUM_KEY`); `lum --auth` signs in
-on an open bridge too. USB only; an encrypted session (X25519 + ML-KEM-768) and Wi-Fi come later.
+on an open bridge too. On a network too, in its own encrypted session
+(below).
+
+## Over a network (D62 (3), `lumproto::secure`)
+`lumd --net` listens on port 5039; `LUM_NET=<address> lum …` (or `lum --net <address>`) connects. USB reaches one
+computer over one cable; a network reaches everyone on it, so:
+- Key exchange first: the computer sends a fresh X25519 public key and a fresh ML-KEM-768 key (1220 bytes with
+  the magic `LNS1`), the phone answers with its X25519 public key and the ML-KEM ciphertext (1120 bytes). Both
+  secrets and both messages go through HKDF-SHA-256 into one key per direction.
+- Then the usual frames, inside records: a length, then ChaCha20-Poly1305 over at most 16 KiB, the nonce a
+  counter per direction. A changed, dropped, repeated or reordered record ends the session.
+- A network session is never open, in dev images too: the computer signs the phone's challenge with its
+  approved key, and what it signs includes a value derived from this key exchange. Someone in the middle has a
+  different exchange with each side, so a signature passed along does not verify.
+- Before a computer has signed in: 8 s to speak, at most 4 such sessions at once, and while no computer is
+  approved every connection is closed unread.
+- Not built: the phone has no key of its own, so the computer does not know which phone answered (a false
+  phone on the network could take what is pushed to it). Approving a computer needs USB or the phone's Settings.
+Measured on the reference phone (2026-12-20): 8 MiB there and back identical in 2.3 s; `boot` written and read
+back identical in 21.7 s (3.3 s on USB); an unapproved key refused.
 
 Streams are opened by the host with fresh ids (1, 2, …) and run in parallel. A HELLO starts a new session: streams
 of the earlier one get no further output frames (their sends fail and they end), so a new host program that reuses

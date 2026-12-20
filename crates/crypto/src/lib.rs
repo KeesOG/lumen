@@ -86,9 +86,83 @@ pub fn aead_open(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], sealed: &[u8]) ->
     Some(out)
 }
 
+/// X25519 (RFC 7748): the public key of `secret`.
+pub fn x25519_public(secret: &[u8; 32]) -> [u8; 32] {
+    let mut public = [0u8; 32];
+    libcrux_curve25519::secret_to_public(&mut public, secret);
+    public
+}
+
+/// X25519: the secret shared with the holder of `their_public`. None when the result is all zero (a public key
+/// of small order: such a "shared" secret is known to everyone).
+pub fn x25519(secret: &[u8; 32], their_public: &[u8; 32]) -> Option<[u8; 32]> {
+    let mut shared = [0u8; 32];
+    libcrux_curve25519::ecdh(&mut shared, their_public, secret).ok()?;
+    Some(shared)
+}
+
+/// ML-KEM-768 (FIPS 203) sizes: the key the other side encapsulates to, and what it sends back.
+pub const KEM_PUBLIC: usize = 1184;
+pub const KEM_CIPHERTEXT: usize = 1088;
+
+/// ML-KEM-768: a key pair from 64 random bytes: (decapsulation key, encapsulation key).
+pub fn mlkem768_keypair(randomness: [u8; 64]) -> (Vec<u8>, Vec<u8>) {
+    let pair = libcrux_ml_kem::mlkem768::generate_key_pair(randomness);
+    (pair.sk().to_vec(), pair.pk().to_vec())
+}
+
+/// ML-KEM-768: a secret for the holder of `public`, and the ciphertext that carries it there. None when
+/// `public` is not a valid encapsulation key (FIPS 203's check).
+pub fn mlkem768_encapsulate(public: &[u8], randomness: [u8; 32]) -> Option<(Vec<u8>, [u8; 32])> {
+    let public = libcrux_ml_kem::mlkem768::MlKem768PublicKey::try_from(public).ok()?;
+    if !libcrux_ml_kem::mlkem768::validate_public_key(&public) {
+        return None;
+    }
+    let (ciphertext, shared) = libcrux_ml_kem::mlkem768::encapsulate(&public, randomness);
+    Some((ciphertext.as_slice().to_vec(), shared))
+}
+
+/// ML-KEM-768: the secret in `ciphertext`. A changed ciphertext gives another secret, not an error (FIPS
+/// 203's implicit rejection): what is sealed under it then does not open.
+pub fn mlkem768_decapsulate(private: &[u8], ciphertext: &[u8]) -> Option<[u8; 32]> {
+    let private = libcrux_ml_kem::mlkem768::MlKem768PrivateKey::try_from(private).ok()?;
+    let ciphertext = libcrux_ml_kem::mlkem768::MlKem768Ciphertext::try_from(ciphertext).ok()?;
+    Some(libcrux_ml_kem::mlkem768::decapsulate(&private, &ciphertext))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_exchange_parts() {
+        // RFC 7748, section 6.1.
+        let hex = |s: &str| -> [u8; 32] {
+            let v: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect();
+            v.try_into().unwrap()
+        };
+        let a = hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        let b = hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+        assert_eq!(x25519_public(&a), hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"));
+        let shared = hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        assert_eq!(x25519(&a, &x25519_public(&b)), Some(shared));
+        assert_eq!(x25519(&b, &x25519_public(&a)), Some(shared));
+        assert_eq!(x25519(&a, &[0; 32]), None, "a point of small order");
+
+        let (private, public) = mlkem768_keypair([7; 64]);
+        assert_eq!((public.len(), private.len()), (KEM_PUBLIC, 2400));
+        let (ciphertext, there) = mlkem768_encapsulate(&public, [9; 32]).unwrap();
+        assert_eq!(ciphertext.len(), KEM_CIPHERTEXT);
+        assert_eq!(mlkem768_decapsulate(&private, &ciphertext), Some(there));
+        let mut changed = ciphertext.clone();
+        changed[0] ^= 1;
+        assert_ne!(mlkem768_decapsulate(&private, &changed), Some(there));
+        // Broken input: wrong sizes, a key that is no key.
+        assert!(mlkem768_encapsulate(&public[1..], [9; 32]).is_none());
+        assert!(mlkem768_encapsulate(&[0xff; KEM_PUBLIC], [9; 32]).is_none());
+        assert!(mlkem768_decapsulate(&private, &ciphertext[1..]).is_none());
+        assert!(mlkem768_decapsulate(&private[1..], &ciphertext).is_none());
+    }
     #[test]
     fn sha256_known_answers() {
         // FIPS 180-4 examples.

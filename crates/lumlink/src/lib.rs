@@ -1,6 +1,6 @@
 //! The PC's side of a connection to a Lumen phone's bridge (`lumd`, docs/LUMBRIDGE.md): find the phone on USB
-//! (or a TCP address), greet it, open streams. Shared by `lum` and `lumen-install`. Signing in with a computer's
-//! key (D62) is `lum`'s; set-up mode (D105) needs none.
+//! (or a TCP address), greet it, open streams. Shared by `lum` and `lumen-install`. Signing in with this computer's
+//! key (D62) is here too; set-up mode (D105) needs none. On a network the session is encrypted (D62 (3)).
 
 use lumproto::{Frame, Kind, parse_exit, read_frame, read_frame_packets, request, write_frame};
 use std::io::{self, Read, Write};
@@ -17,10 +17,64 @@ pub struct Conn {
     next_id: u32,
     w: Out,
     pub hello: String,
+    /// An encrypted session on a network: what its sign-in is tied to (`lumproto::secure`).
+    pub bind: Option<[u8; 32]>,
+    signed_in: bool,
 }
 
-/// Connects to the first Lumen phone on USB, or to `tcp` (HOST:PORT), and greets it.
+/// The prefix of an address that means: over a network, in an encrypted session (`net:HOST` or
+/// `net:HOST:PORT`). Without it an address is a plain TCP one (lumd on this machine).
+pub const NET: &str = "net:";
+
+/// The phone's address on a network from the environment (`LUM_NET=HOST[:PORT]`), in the form [`open`] takes.
+pub fn net_from_env() -> Option<String> {
+    std::env::var("LUM_NET").ok().filter(|a| !a.is_empty()).map(|a| format!("{NET}{a}"))
+}
+
+/// How long connecting and the key exchange may take on a network.
+const NET_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// An encrypted session with the phone at `addr`, signed in with this computer's key (D62 (3)).
+fn open_net(addr: &str) -> Result<Conn, String> {
+    use lumproto::secure;
+    use std::net::ToSocketAddrs;
+    let with_port = if addr.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
+        addr.to_string()
+    } else {
+        format!("{addr}:{}", lumproto::NET_PORT)
+    };
+    let to =
+        with_port.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or(format!("{with_port}: no such address"))?;
+    let mut s = TcpStream::connect_timeout(&to, NET_WAIT).map_err(|e| format!("{with_port}: {e}"))?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(NET_WAIT));
+    let mut random = [0u8; 96];
+    lsys::random(&mut random).map_err(|e| format!("random: {e}"))?;
+    let offer = secure::Offer::new(random);
+    s.write_all(offer.hello()).map_err(|e| format!("{with_port}: {e}"))?;
+    let mut reply = [0u8; secure::REPLY];
+    s.read_exact(&mut reply).map_err(|e| format!("{with_port}: no key exchange ({e}): is network debugging on?"))?;
+    let keys = offer.finish(&reply).ok_or("the phone's key exchange answer is not one")?;
+    let _ = s.set_read_timeout(None);
+    let (read_key, write_key) = keys.for_host();
+    let mut r: Box<dyn Read + Send> =
+        Box::new(secure::Opener::new(s.try_clone().map_err(|e| e.to_string())?, read_key));
+    let mut w: Box<dyn Write + Send> = Box::new(secure::Sealer::new(s, write_key));
+    let hello = greet(&mut r, &mut w, false, 1)?;
+    let mut c = Conn::new(r, w, false, hello);
+    c.bind = Some(keys.bind);
+    sign_in(&mut c)?;
+    Ok(c)
+}
+
+/// Connects to the first Lumen phone on USB, or to `tcp` (HOST:PORT; with the [`NET`] prefix an encrypted
+/// session on a network), and greets it. With no address, `LUM_NET` in the environment names the phone.
 pub fn open(tcp: Option<&str>) -> Result<Conn, String> {
+    let from_env = if tcp.is_none() { net_from_env() } else { None };
+    let tcp = tcp.or(from_env.as_deref());
+    if let Some(addr) = tcp.and_then(|a| a.strip_prefix(NET)) {
+        return open_net(addr);
+    }
     let packets = tcp.is_none();
     let (r, w): (Box<dyn Read + Send>, Box<dyn Write + Send>) = match tcp {
         Some(addr) => {
@@ -42,6 +96,73 @@ pub fn open(tcp: Option<&str>) -> Result<Conn, String> {
     let (mut r, mut w) = (r, w);
     let hello = greet(&mut r, &mut w, packets, 1)?;
     Ok(Conn::new(r, w, packets, hello))
+}
+
+/// This computer's bridge key (D62): 64 random bytes, made on first use, readable only by the user.
+pub fn key_path() -> std::path::PathBuf {
+    match std::env::var_os("LUM_KEY") {
+        Some(p) => p.into(),
+        None => std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/lumen/host-key"),
+    }
+}
+
+pub fn host_key() -> Result<lumproto::auth::HostKey, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = key_path();
+    let shown = path.display();
+    match std::fs::read(&path) {
+        Ok(seed) => lumproto::auth::HostKey::from_seed(&seed).ok_or(format!("{shown}: not a lum key (64 bytes)")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut seed = [0u8; 64];
+            lsys::random(&mut seed).map_err(|e| format!("random: {e}"))?;
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|e| format!("{shown}: {e}"))?;
+            f.write_all(&seed).map_err(|e| format!("{shown}: {e}"))?;
+            eprintln!("lum: made a key for this computer in {shown}");
+            Ok(lumproto::auth::HostKey::new(seed))
+        }
+        Err(e) => Err(format!("{shown}: {e}")),
+    }
+}
+
+/// Answers the phone's challenge (D62): `Ok` once the phone took this computer's key.
+pub fn sign_in(c: &mut Conn) -> Result<(), String> {
+    use lumproto::auth;
+    if c.signed_in {
+        return Ok(());
+    }
+    let challenge = auth::field(&c.hello, "challenge")
+        .and_then(auth::parse_challenge)
+        .ok_or("the phone sent no challenge (an older lumd?)")?;
+    let serial = auth::field(&c.hello, "serial").unwrap_or_default().to_string();
+    let key = host_key()?;
+    let mut r = [0u8; 32];
+    lsys::random(&mut r).map_err(|e| format!("random: {e}"))?;
+    // On a network the signature is tied to this session's key exchange.
+    let challenge = auth::bound(&challenge, c.bind.as_ref());
+    let payload = key.sign(&challenge, &serial, r).ok_or("signing failed")?;
+    c.send(Kind::Auth, 0, &payload).map_err(|e| format!("auth: {e}"))?;
+    loop {
+        let f = c.read().map_err(|e| format!("auth: {e}"))?;
+        if f.kind == Kind::Auth {
+            let answer = String::from_utf8_lossy(&f.payload).into_owned();
+            return match answer.strip_prefix("no ") {
+                Some(why) => Err(format!("the phone refused: {why}")),
+                None if answer == "ok" => {
+                    c.signed_in = true;
+                    Ok(())
+                }
+                None => Err(format!("auth: unexpected answer {answer:?}")),
+            };
+        }
+    }
 }
 
 /// How long one try of the greeting waits for the phone, and how often it is tried, on USB.
@@ -92,7 +213,7 @@ fn greet(mut r: &mut dyn Read, mut w: &mut dyn Write, packets: bool, tries: u32)
 
 impl Conn {
     fn new(r: Box<dyn Read + Send>, w: Box<dyn Write + Send>, packets: bool, hello: String) -> Conn {
-        Conn { r, packets, next_id: 1, w: Arc::new(Mutex::new(w)), hello }
+        Conn { r, packets, next_id: 1, w: Arc::new(Mutex::new(w)), hello, bind: None, signed_in: false }
     }
 
     pub fn send(&self, kind: Kind, stream: u32, payload: &[u8]) -> io::Result<()> {

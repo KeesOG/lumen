@@ -10,9 +10,12 @@ use std::io::Write;
 const MAX_PENDING: usize = 8;
 
 /// The answer to a host's AUTH: the fingerprint, or why not.
-pub fn check(payload: &[u8], challenge: &[u8; auth::CHALLENGE], serial: &str) -> Result<[u8; 32], String> {
+/// `net`: the session came over a network. The open dev bridge (D42) is open on USB only; on a network it too
+/// lets in approved keys alone, without asking for the switch at every start (USB is open there anyway).
+pub fn check(payload: &[u8], challenge: &[u8; auth::CHALLENGE], serial: &str, net: bool) -> Result<[u8; 32], String> {
     let fp = auth::verify(payload, challenge, serial).map_err(str::to_string)?;
-    if fs::metadata(DEV_DIR).is_err() {
+    let switch_asked = !(crate::OPEN && net);
+    if switch_asked && fs::metadata(DEV_DIR).is_err() {
         return Err("developer mode is off: turn it on with the switch on the phone's PIN screen".into());
     }
     let hex = auth::hex(&fp);

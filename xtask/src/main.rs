@@ -803,7 +803,13 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
     // Image switches only (D44): the services and their command lines are init's table.
     let mut conf = format!("# written by `cargo xtask image`\nbuild={}\n", if dev { "dev" } else { "release" });
     if dev {
-        conf += "bridge=/lumen/lumd --usb --allow-reboot\n";
+        conf += "bridge=/lumen/lumd --usb --net --allow-reboot\n";
+        // A developer's own choice for their debug phone, never in the repo: no PIN, so the phone comes back on
+        // its network by itself after a restart (init takes this from a dev image only).
+        if Path::new(".private/no-pin").exists() {
+            conf += "pin=off\n";
+            eprintln!("image: this debug image runs WITHOUT a PIN (.private/no-pin exists)");
+        }
     }
     if let Some(b) = prof.get("boot.bcb") {
         conf += &format!("bcb={b}\n");

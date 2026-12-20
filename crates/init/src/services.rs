@@ -262,7 +262,7 @@ pub const TABLE: &[Spec] = &[
     Spec {
         name: "lumd",
         conf: "bridge",
-        argv: &["/lumen/lumd", "--usb"],
+        argv: &["/lumen/lumd", "--usb", "--net"],
         stage: Stage::Early,
         talk: Talk::Nothing,
         limits: None,
@@ -271,7 +271,7 @@ pub const TABLE: &[Spec] = &[
     Spec {
         name: "lumd",
         conf: "bridge",
-        argv: &["/lumen/lumd", "--usb", "--allow-reboot"],
+        argv: &["/lumen/lumd", "--usb", "--net", "--allow-reboot"],
         stage: Stage::Developer,
         talk: Talk::Nothing,
         limits: None,

@@ -95,7 +95,22 @@ struct Stream {
 
 /// Serves until the pipe breaks; returns why. The host speaks first (HELLO).
 /// `open`: streams need no AUTH (the dev bridge, D42).
-pub fn run(mut input: Box<dyn Read + Send>, output: Box<dyn Write + Send>, packets: bool, open: bool) -> String {
+/// An encrypted session on a network: what its sign-in is tied to, and where to say that it signed in (until
+/// then the listener gives it little time).
+pub struct Net {
+    pub bind: [u8; 32],
+    pub signed_in: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// `net`: the session came over a network; such a session is never open.
+pub fn run(
+    mut input: Box<dyn Read + Send>,
+    output: Box<dyn Write + Send>,
+    packets: bool,
+    open: bool,
+    net: Option<Net>,
+) -> String {
+    let open = open && net.is_none();
     let mut out = Out {
         link: Arc::new(Mutex::new(Link { session: 0, w: output })),
         session: 0,
@@ -132,10 +147,20 @@ pub fn run(mut input: Box<dyn Read + Send>, output: Box<dyn Write + Send>, packe
             Kind::Exit => {}
             Kind::Auth => {
                 // A challenge is answered once: another AUTH needs a new HELLO.
-                let answer = match challenge.take().map(|c| crate::gate::check(&f.payload, &c, &serial)) {
+                let answer = match challenge.take().map(|c| {
+                    crate::gate::check(
+                        &f.payload,
+                        &auth::bound(&c, net.as_ref().map(|n| &n.bind)),
+                        &serial,
+                        net.is_some(),
+                    )
+                }) {
                     None => "no say HELLO first: a challenge is answered once".to_string(),
                     Some(Ok(fp)) => {
                         authed = true;
+                        if let Some(n) = &net {
+                            n.signed_in.store(true, Ordering::SeqCst);
+                        }
                         crate::log(&format!("host {} authenticated", auth::show(&fp)));
                         "ok".to_string()
                     }
@@ -598,7 +623,7 @@ mod session_tests {
             write_frame(&mut input, *k, *id, p).unwrap();
         }
         let buf = Shared::default();
-        run(Box::new(io::Cursor::new(input)), Box::new(buf.clone()), false, open);
+        run(Box::new(io::Cursor::new(input)), Box::new(buf.clone()), false, open, None);
         let all = buf.0.lock().unwrap().clone();
         let mut r = &all[..];
         std::iter::from_fn(|| read_frame(&mut r).ok()).collect()

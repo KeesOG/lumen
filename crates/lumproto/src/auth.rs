@@ -27,6 +27,16 @@ pub fn message(challenge: &[u8; CHALLENGE], serial: &str) -> Vec<u8> {
     [CONTEXT, b"\0", challenge.as_slice(), serial.as_bytes()].concat()
 }
 
+/// The challenge as signed in an encrypted session on a network: tied to that session's key exchange
+/// ([`crate::secure::Keys::bind`]), which both ends work out themselves. Someone in the middle has a different
+/// exchange with each side, so a signature it passes along is over another value than the phone checks.
+pub fn bound(challenge: &[u8; CHALLENGE], bind: Option<&[u8; 32]>) -> [u8; CHALLENGE] {
+    match bind {
+        None => *challenge,
+        Some(bind) => crypto::sha256(&[b"lumen-bridge-net-bind\0".as_slice(), challenge, bind].concat()),
+    }
+}
+
 /// A host's key pair.
 pub struct HostKey {
     pub ed_secret: [u8; 32],

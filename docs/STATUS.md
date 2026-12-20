@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D116
+**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D118
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -14,15 +14,15 @@
 - Still run: `fuelgauged`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi). None can hold more
   capabilities than its file grants or, started as root, than the vendor's policy allows it (D116).
 - Never started: `nvram_daemon` (job read: nothing on Lumen needs it; gap: a wiped calibration folder).
-- Vendor data is a writable copy over read-only partitions (D114); 35 partitions are locked (D115).
+## Done 2026-12-20: debugging over Wi-Fi (D62 (3) built, D118)
+- `LUM_NET=<phone's address> lum …`: an encrypted session (X25519 + ML-KEM-768, sealed records), the PC's
+  approved key signed into it. Commands, files, screenshots and `cargo xtask install` run over it.
+- A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
-1. Asked by the maintainer 2026-12-20: an audit of all core systems, everything firmware-related most
-   thoroughly (chip start, firmware hand-over and serving, calibration, thermal table, locks). Begun:
-   plain-file opens (`lsys::open_plain`). Findings go to docs/AUDIT.md.
+1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): init and what it links are read, 20 findings
+   fixed. Next to read: wifid, appd, composer, binder/hwsm/sm, lumd, bootimg/installer, the PIN code.
 2. The calibration path's folders are not walked link-free yet (only the last part is checked).
-3. Asked 2026-12-20, after the audit and its fixes: debugging (`lum`) over Wi-Fi; the security shape of
-   a bridge reachable from the network is put to the maintainer first.
-4. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).
+3. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.
@@ -31,9 +31,10 @@
 - Init does not accept service paths under `/system/vendor/`.
 ## How to test
 - `cargo xtask check` must print `check: ok` (read its exit status, never through a pipe).
-- Promote: `cargo xtask install` (writes `boot`, keeps a backup, restarts the phone). Then `lum pin`.
+- Promote: `cargo xtask install` (writes `boot`, keeps a backup, restarts the phone). Then `lum pin`,
+  unless the phone runs without one. Over Wi-Fi: set `LUM_NET` (address in `.private/phone-ip`).
 - Test slot: `cargo xtask image && cargo xtask flash-recovery --boot`. Way back: Vol Up + Power → fastboot.
-- After each start set the backlight to 40. One USB client at a time.
+- After each start set the backlight to 40. One bridge client at a time.
 ## Open questions for the maintainer
 - One used phone per chip family (Qualcomm, Exynos, Tensor, Unisoc) would prove the real drivers.
 - S1 bootloader part: decision still open.

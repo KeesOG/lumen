@@ -4,14 +4,13 @@ mod mcp;
 mod usb;
 
 use lumlink::{Conn, try_call};
-use lumproto::Kind;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 
 use std::thread;
 
-const USAGE: &str = "usage: lum [--tcp HOST:PORT] [--auth] <command>
+const USAGE: &str = "usage: lum [--net HOST | --tcp HOST:PORT] [--auth] <command>
   --auth                  sign in with this computer's key even on an open dev bridge (D62; a release phone's
                           bridge always asks for it)
   key                     show this computer's key fingerprint (the phone's developer screen shows the same)
@@ -50,70 +49,12 @@ const USAGE: &str = "usage: lum [--tcp HOST:PORT] [--auth] <command>
   mcp                     MCP server on stdio: lets an AI agent drive the phone (info, run, screenshot,
                           logs, tap, swipe, key, input, push, pull, reboot). Add to Claude Code: claude mcp add lumen -- lum mcp
   udev                    print the udev rule that lets your user open Lumen phones
-Env: LUM_TCP=HOST:PORT instead of USB (e.g. 127.0.0.1:5038 for lumd on this machine); LUM_KEY=FILE another key
+Env: LUM_NET=HOST the phone on the network instead of USB (encrypted, this computer's key must be allowed on the
+phone); LUM_TCP=HOST:PORT a plain connection (lumd on this machine, 127.0.0.1:5038); LUM_KEY=FILE another key
 than ~/.config/lumen/host-key (made on first use).";
 
 /// `--auth`: sign in even when the bridge is open.
 static AUTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// This computer's bridge key (D62): 64 random bytes, made on first use, readable only by the user.
-fn key_path() -> std::path::PathBuf {
-    match std::env::var_os("LUM_KEY") {
-        Some(p) => p.into(),
-        None => std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/lumen/host-key"),
-    }
-}
-
-fn host_key() -> Result<lumproto::auth::HostKey, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = key_path();
-    let shown = path.display();
-    match std::fs::read(&path) {
-        Ok(seed) => lumproto::auth::HostKey::from_seed(&seed).ok_or(format!("{shown}: not a lum key (64 bytes)")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let mut seed = [0u8; 64];
-            lsys::random(&mut seed).map_err(|e| format!("random: {e}"))?;
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(|e| format!("{shown}: {e}"))?;
-            f.write_all(&seed).map_err(|e| format!("{shown}: {e}"))?;
-            eprintln!("lum: made a key for this computer in {shown}");
-            Ok(lumproto::auth::HostKey::new(seed))
-        }
-        Err(e) => Err(format!("{shown}: {e}")),
-    }
-}
-
-/// Answers the phone's challenge (D62): `Ok` once the phone took this computer's key.
-fn sign_in(c: &mut Conn) -> Result<(), String> {
-    use lumproto::auth;
-    let challenge = auth::field(&c.hello, "challenge")
-        .and_then(auth::parse_challenge)
-        .ok_or("the phone sent no challenge (an older lumd?)")?;
-    let serial = auth::field(&c.hello, "serial").unwrap_or_default().to_string();
-    let key = host_key()?;
-    let mut r = [0u8; 32];
-    lsys::random(&mut r).map_err(|e| format!("random: {e}"))?;
-    let payload = key.sign(&challenge, &serial, r).ok_or("signing failed")?;
-    c.send(Kind::Auth, 0, &payload).map_err(|e| format!("auth: {e}"))?;
-    loop {
-        let f = c.read().map_err(|e| format!("auth: {e}"))?;
-        if f.kind == Kind::Auth {
-            let answer = String::from_utf8_lossy(&f.payload).into_owned();
-            return match answer.strip_prefix("no ") {
-                Some(why) => Err(format!("the phone refused: {why}")),
-                None if answer == "ok" => Ok(()),
-                None => Err(format!("auth: unexpected answer {answer:?}")),
-            };
-        }
-    }
-}
 
 fn die(msg: impl std::fmt::Display) -> ! {
     eprintln!("lum: {msg}");
@@ -129,7 +70,7 @@ pub fn try_connect(tcp: Option<&str>) -> Result<Conn, String> {
     })?;
     let required = lumproto::auth::field(&c.hello, "auth") == Some("required");
     if required || AUTH.load(std::sync::atomic::Ordering::Relaxed) {
-        sign_in(&mut c)?;
+        lumlink::sign_in(&mut c)?;
     }
     Ok(c)
 }
@@ -170,7 +111,11 @@ fn call(c: &mut Conn, words: &[&str], input: Option<Box<dyn Read + Send>>, sink:
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut tcp = std::env::var("LUM_TCP").ok();
+    let mut tcp = std::env::var("LUM_TCP").ok().or_else(lumlink::net_from_env);
+    if args.first().map(String::as_str) == Some("--net") {
+        args.remove(0);
+        tcp = Some(if args.is_empty() { die(USAGE) } else { format!("{}{}", lumlink::NET, args.remove(0)) });
+    }
     if args.first().map(String::as_str) == Some("--tcp") {
         args.remove(0);
         tcp = Some(if args.is_empty() { die(USAGE) } else { args.remove(0) });
@@ -189,8 +134,10 @@ fn main() {
         }
         ["mcp"] => mcp::serve(tcp),
         ["key"] => {
-            let k = host_key().unwrap_or_else(|e| die(e));
-            println!("{}\t{}", lumproto::auth::show(&k.fingerprint()), key_path().display());
+            let k = lumlink::host_key().unwrap_or_else(|e| die(e));
+            println!("{}\t{}", lumproto::auth::show(&k.fingerprint()), lumlink::key_path().display());
+            // The whole fingerprint, as the phone keeps an allowed computer.
+            println!("{}", lumproto::auth::hex(&k.fingerprint()));
             0
         }
         ["udev"] => {
