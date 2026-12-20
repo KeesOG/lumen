@@ -24,6 +24,8 @@ pub struct Seen {
     /// Developer mode is on for this boot (D62).
     pub developer: bool,
     pub kernel: String,
+    /// What the bootloader says it checked before starting this system ([`props::Boot::start_check`]).
+    pub start: Option<props::StartCheck>,
 }
 
 pub fn report(s: &Seen) -> Vec<Item> {
@@ -77,7 +79,27 @@ pub fn report(s: &Seen) -> Vec<Item> {
         }
     };
     v.push(item(Fact::GuessLimit, limit.0, limit.1.trim().to_string()));
-    // Fact::VerifiedStart: init does not read the bootloader's lock state yet, so it is not reported.
+    // The start: what the bootloader says it checked. Lumen checks its own programs and the maker's partitions
+    // (dm-verity, from the signed ramdisk) at every start, but with the lock open the start itself can be
+    // replaced by anyone holding the phone. A bootloader that says nothing: not reported (not known).
+    if let Some(check) = s.start {
+        use props::StartCheck;
+        let (level, detail) = match check {
+            StartCheck::MakerKey => {
+                (Level::Has, "Bootloader locked: it starts only a system signed by the maker's key.")
+            }
+            StartCheck::OwnKey => {
+                (Level::Has, "Bootloader locked: it starts only a system signed by a key set on this phone.")
+            }
+            StartCheck::Open => (
+                Level::Weak,
+                "Bootloader unlocked: it starts whatever is written to the phone. Lumen checks its programs at \
+                 every start, but not the start itself.",
+            ),
+            StartCheck::Failed => (Level::Missing, "The bootloader's check failed, and it started the system anyway."),
+        };
+        v.push(item(Fact::VerifiedStart, level, detail.into()));
+    }
     v.push(item(Fact::Sandbox, Level::Has, "own user, namespaces, a system-call filter and limits per app".into()));
     v.push(item(Fact::SignedApps, Level::Has, "signature checked at install, every block checked when read".into()));
     if let Some((set, absent, refused)) = s.switches {
@@ -150,6 +172,7 @@ fn see() -> Seen {
         dev_build: cfg!(feature = "dev"),
         developer: std::path::Path::new(lumproto::auth::DEV_DIR).exists(),
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim().to_string(),
+        start: props::Boot::read().start_check,
     }
 }
 
@@ -189,8 +212,20 @@ mod tests {
         assert!(d.contains("no chip does") && d.contains("on this phone only: 4 digits 2 h, 6 digits 11 days"), "{d}");
         assert!(d.len() <= health::MAX_DETAIL && r.item(Fact::KeyHardware).unwrap().detail.len() <= health::MAX_DETAIL);
         assert_eq!(Report::parse(&r.lines()), r, "nothing is cut on the way to the shell");
-        // Never claimed: the start is not checked by init yet, and no kernel gets fixes from Lumen.
+        // Never claimed: a start the bootloader says nothing about, and a kernel that gets fixes from Lumen.
         assert_eq!((level(&good, Fact::VerifiedStart), level(&good, Fact::Kernel)), (Level::Unknown, Level::Weak));
+        // The start, as the bootloader tells it: locked is on (either key), open is weak, a failed check missing.
+        use props::StartCheck;
+        let start = |c| level(&Seen { start: Some(c), ..good.clone() }, Fact::VerifiedStart);
+        assert_eq!(
+            [StartCheck::MakerKey, StartCheck::OwnKey, StartCheck::Open, StartCheck::Failed].map(start),
+            [Level::Has, Level::Has, Level::Weak, Level::Missing]
+        );
+        let open = Report {
+            items: report(&Seen { start: Some(StartCheck::Open), ..good.clone() }),
+            numbers: Numbers::default(),
+        };
+        assert!(open.item(Fact::VerifiedStart).unwrap().detail.len() <= health::MAX_DETAIL);
         // A phone with no hardware key Lumen can use: said as weak, not hidden.
         let floor = Seen { data: Some((Guard::Pin, Layer::Fscrypt)), ..good.clone() };
         assert_eq!((level(&floor, Fact::KeyHardware), level(&floor, Fact::Encryption)), (Level::Weak, Level::Has));

@@ -23,6 +23,21 @@ pub struct Boot {
     /// The controllers the phone's own storage sits on, as pieces of a device path (`soc/1d84000.ufshc`); empty
     /// when the bootloader names none. Only partitions on these are the phone's `vendor`, `super`, `userdata`…
     pub boot_devices: Vec<String>,
+    /// What the bootloader says it checked before starting this system; None when it says nothing.
+    pub start_check: Option<StartCheck>,
+}
+
+/// The bootloader's check of the system it started (Android's verified-boot state, read here only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartCheck {
+    /// Locked; the start was checked against the maker's key.
+    MakerKey,
+    /// Locked; the start was checked against a key set on this phone, not the maker's.
+    OwnKey,
+    /// Unlocked: the bootloader starts whatever is written to the phone.
+    Open,
+    /// The check failed and the bootloader started the system anyway.
+    Failed,
 }
 
 impl Boot {
@@ -34,6 +49,7 @@ impl Boot {
     /// From the text of the command line and bootconfig together.
     pub fn parse(text: &str) -> Boot {
         let mut b = Boot::default();
+        let (mut state, mut lock) = (None, None);
         for (k, v) in pairs(text) {
             match k {
                 "serialno" if !v.is_empty() => b.serial = Some(v.to_string()),
@@ -48,6 +64,8 @@ impl Boot {
                         |d: &&str| !d.is_empty() && d.split('/').all(|c| !c.is_empty() && c != "." && c != "..");
                     b.boot_devices = v.split(',').map(str::trim).filter(piece).map(str::to_string).collect();
                 }
+                "verifiedbootstate" => state = Some(v),
+                "vbmeta.device_state" => lock = Some(v),
                 "mode" => b.by_charger |= v == "charger",
                 // The first part of the boot reason names what turned the phone on.
                 "bootreason" => {
@@ -56,7 +74,25 @@ impl Boot {
                 _ => {}
             }
         }
+        b.start_check = start_check(state, lock);
         b
+    }
+}
+
+/// The verified-boot state says the most; bootloaders that name only the lock (AVB's device state) say less:
+/// locked means the start is checked (whose key is not said). An open lock wins over any state: never hidden.
+fn start_check(state: Option<&str>, lock: Option<&str>) -> Option<StartCheck> {
+    let by_state = match state {
+        Some("green") => Some(StartCheck::MakerKey),
+        Some("yellow") => Some(StartCheck::OwnKey),
+        Some("orange") => Some(StartCheck::Open),
+        Some("red") => Some(StartCheck::Failed),
+        _ => None,
+    };
+    match lock {
+        Some("unlocked") => Some(StartCheck::Open),
+        Some("locked") => by_state.or(Some(StartCheck::MakerKey)),
+        _ => by_state,
     }
 }
 
@@ -95,6 +131,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_bootloaders_check_of_the_start() {
+        let check = |t: &str| Boot::parse(t).start_check;
+        assert_eq!(check("androidboot.verifiedbootstate=green"), Some(StartCheck::MakerKey));
+        assert_eq!(check("androidboot.verifiedbootstate=yellow"), Some(StartCheck::OwnKey));
+        assert_eq!(check("androidboot.verifiedbootstate=orange"), Some(StartCheck::Open));
+        assert_eq!(check("androidboot.verifiedbootstate=red"), Some(StartCheck::Failed));
+        assert_eq!(check("androidboot.verifiedbootstate=purple"), None);
+        assert_eq!(check("console=ttyS0 quiet"), None);
+        // Only the lock named: unlocked is open; locked is checked, the key not said.
+        assert_eq!(check("androidboot.vbmeta.device_state=unlocked"), Some(StartCheck::Open));
+        assert_eq!(check("androidboot.vbmeta.device_state=locked"), Some(StartCheck::MakerKey));
+        // Both named, in either order: the verified-boot state wins, but an open lock is never hidden by it.
+        assert_eq!(
+            check("androidboot.vbmeta.device_state=locked androidboot.verifiedbootstate=yellow"),
+            Some(StartCheck::OwnKey)
+        );
+        assert_eq!(
+            check("androidboot.verifiedbootstate=yellow androidboot.vbmeta.device_state=locked"),
+            Some(StartCheck::OwnKey)
+        );
+        assert_eq!(
+            check("androidboot.verifiedbootstate=green androidboot.vbmeta.device_state=unlocked"),
+            Some(StartCheck::Open)
+        );
+        assert_eq!(check("androidboot.verifiedbootstate = \"green\"\n"), Some(StartCheck::MakerKey), "bootconfig");
+    }
+
+    #[test]
     fn handover_from_cmdline_and_bootconfig() {
         let b = Boot::parse("console=ttyS0 androidboot.serialno=0123 androidboot.slot_suffix=_b quiet");
         assert_eq!(
@@ -105,7 +169,8 @@ mod tests {
                 by_charger: false,
                 slot_suffix: Some("_b".into()),
                 super_partition: None,
-                boot_devices: vec![]
+                boot_devices: vec![],
+                start_check: None,
             }
         );
         let b = Boot::parse("androidboot.slot_suffix=_a androidboot.super_partition=system");

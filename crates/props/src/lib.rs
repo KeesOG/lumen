@@ -17,7 +17,7 @@
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
 
 pub mod boot;
-pub use boot::Boot;
+pub use boot::{Boot, StartCheck};
 
 pub const PROP_VALUE_MAX: usize = 92;
 const HEADER: usize = 128;

@@ -7,21 +7,21 @@
 - 0 late frames in the measured runs (docs/SPEED.md, BENCH.md).
 - Corpus: 393 phones, 378 Lineage devices read by Lumen's readers, 0 warnings. No second phone has run it.
 ## Done 2026-12-20: as few maker programs as possible (D116, docs/DRIVERS.md section 9)
-- No longer run: thermal table loader, `wmt_loader`, `wmt_launcher`, `wlan_assistant` (Lumen's code does their
-  jobs, each falls back to the maker's), `fuelgauged_nvram` (it only waited for a keeper Lumen does not run).
-- Still run: `fuelgauged`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi). None can hold more
-  capabilities than its file grants or, started as root, than the vendor's policy allows it (D116).
-- Never started: `nvram_daemon` (job read: nothing on Lumen needs it; gap: a wiped calibration folder).
+- No longer run: thermal table loader, `wmt_loader`, `wmt_launcher`, `wlan_assistant` (Lumen does their jobs,
+  falling back to the maker's), `fuelgauged_nvram`; never started: `nvram_daemon` (gap: wiped calibration).
+- Still run: `fuelgauged`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi), each held to its file's
+  capabilities and the vendor's policy (D116).
 ## Done 2026-12-20: debugging over Wi-Fi (D62 (3) built, D118)
-- `LUM_NET=<phone's address> lum …`: an encrypted session (X25519 + ML-KEM-768, sealed records), the PC's
-  approved key signed into it; `cargo xtask install` and the MCP tools (`LUM_NET_FILE`) run over it.
-  A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
+- `LUM_NET=<address> lum …`: encrypted session (X25519 + ML-KEM-768), the PC's approved key signed into it;
+  `xtask install` and the MCP tools (`LUM_NET_FILE`) use it. Debug image may run without a PIN (D118).
 ## Next, in order
-1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A33 fixed.
-   S1 to S14 read and found sound (S14: the installer); A34–A36: `glow`, `render`, `ui`, `text` under the
-   no-panic lints. Open: O5, O8.
+1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
+   (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
-   down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger, second phone.
+   down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger
+   (needs the cable pulled by hand), second phone.
+3. H1 Phone health: checked start now read from the bootloader (12-20, weak on the unlocked reference phone).
+   Next there: the vendor patch level, a home tile, `lum health`.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart. pstore shows one old init panic ("failed to generate random
   data") at every boot, byte for byte the same over 3 boots and after its file was deleted: stale, not new.
