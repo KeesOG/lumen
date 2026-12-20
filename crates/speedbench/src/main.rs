@@ -257,10 +257,14 @@ fn main() {
     let icon = "lumen-icon 1\nback 34c759 1f9e48\nfill ffffffcc\ncircle 24 24 10\nring 24 24 16 3\n\
         rect 10 12 28 20 6\nline 12 12 36 36 4\npath M 10 10 L 20 10 Q 30 10 30 20 C 30 30 20 38 10 38 Z\n";
     if let Ok(icon) = lumicon::Icon::parse(icon.as_bytes()) {
-        let t = best(10, || {
-            black_box(lumicon::draw(&icon, 104, 11.0, [40, 40, 40, 255]));
+        let slow = best(20, || {
+            black_box(lumicon::draw_with(&icon, 104, 11.0, [40, 40, 40, 255], false));
         });
-        line("draw an app icon, 104 px, 6 shapes", t, String::new());
+        let fast = best(20, || {
+            black_box(lumicon::draw_with(&icon, 104, 11.0, [40, 40, 40, 255], true));
+        });
+        line("app icon, 104 px, 6 shapes, Rust", slow, String::new());
+        line("app icon, 104 px, 6 shapes, NEON", fast, format!("{:.1}x", slow / fast));
     }
 
     // A screenshot's PNG (dev tools only; here as the measure of a plain byte loop).

@@ -1259,8 +1259,13 @@ impl App for Home {
             (None, Some(w)) => layers.push(self.wifi_list(w)),
             (None, None) => {}
         }
-        if let Some(q) = self.quick.as_ref().filter(|_| self.lock.is_none()) {
-            layers.push(self.quick_panel(q));
+        // Not pulled, the panel waits above the screen, out of reach (D133): its layers are painted before the
+        // finger comes, and the pull's first frame paints nothing. Not under the lock screen or the first start.
+        match &self.quick {
+            _ if self.lock.is_some() => {}
+            Some(q) => layers.push(self.quick_panel(q, false)),
+            None if self.first.is_none() => layers.push(self.quick_panel(&crate::quick::Quick::default(), true)),
+            None => {}
         }
         if self.power_menu {
             layers.push(self.power_sheet());

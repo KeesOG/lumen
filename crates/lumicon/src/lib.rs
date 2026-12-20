@@ -198,11 +198,22 @@ struct Pen {
     scale: f32,
     start: P,
     at: P,
+    /// The lowest and highest y of every point given so far, pixels: no edge lies outside these rows (a curve
+    /// stays inside its control points).
+    lo: f32,
+    hi: f32,
 }
 
 impl Pen {
-    fn p(&self, p: P) -> P {
-        (p.0 * self.scale, p.1 * self.scale)
+    fn p(&mut self, p: P) -> P {
+        let y = p.1 * self.scale;
+        if y.is_nan() {
+            // Not from the reader (it refuses such numbers): the rasteriser may then touch any row.
+            (self.lo, self.hi) = (f32::NEG_INFINITY, f32::INFINITY);
+        }
+        self.lo = self.lo.min(y);
+        self.hi = self.hi.max(y);
+        (p.0 * self.scale, y)
     }
     fn move_to(&mut self, p: P) {
         self.close();
@@ -215,12 +226,16 @@ impl Pen {
         self.at = p;
     }
     fn quad_to(&mut self, c: P, p: P) {
-        let (c, p) = (self.p(c), self.p(p));
+        let c = self.p(c);
+        let p = self.p(p);
         self.r.quad(self.at, c, p);
         self.at = p;
     }
     fn cubic_to(&mut self, c1: P, c2: P, p: P) {
-        let (p0, c1, c2, p3) = (self.at, self.p(c1), self.p(c2), self.p(p));
+        let p0 = self.at;
+        let c1 = self.p(c1);
+        let c2 = self.p(c2);
+        let p3 = self.p(p);
         // Flattened into n chords: off by at most 3/4 of the larger second difference / n^2; keep under 1/20 px.
         let d = |a: P, b: P, c: P| ((a.0 - 2.0 * b.0 + c.0).powi(2) + (a.1 - 2.0 * b.1 + c.1).powi(2)).sqrt();
         let dev = d(p0, c1, c2).max(d(c1, c2, p3));
@@ -338,26 +353,254 @@ impl Pen {
     }
 }
 
-/// The coverage (0..=255) of `k` in a `px` x `px` square.
-fn cover(px: usize, k: impl FnOnce(&mut Pen)) -> Vec<u8> {
-    let mut pen = Pen { r: Raster::new(px, px), scale: px as f32 / GRID, start: (0.0, 0.0), at: (0.0, 0.0) };
+/// The coverage (0..=255) of `k` in a `px` x `px` square, and the rows it can be other than 0 in.
+fn cover(px: usize, k: impl FnOnce(&mut Pen)) -> (Vec<u8>, std::ops::Range<usize>) {
+    let mut pen = Pen {
+        r: Raster::new(px, px),
+        scale: px as f32 / GRID,
+        start: (0.0, 0.0),
+        at: (0.0, 0.0),
+        lo: f32::INFINITY,
+        hi: f32::NEG_INFINITY,
+    };
     k(&mut pen);
     pen.close();
-    pen.r.finish()
+    // Float to integer casts stop at the ends (a NaN gives 0); no points: an empty range.
+    let rows = (pen.lo.floor().max(0.0) as usize).min(px)..(pen.hi.ceil().max(0.0) as usize).min(px);
+    (pen.r.finish(), rows)
+}
+
+/// A colour premultiplied, 0..1.
+fn pre(c: [u8; 4]) -> [f32; 4] {
+    let a = f32::from(c[3]) / 255.0;
+    [f32::from(c[0]) / 255.0 * a, f32::from(c[1]) / 255.0 * a, f32::from(c[2]) / 255.0 * a, a]
+}
+
+/// `src` (premultiplied) laid over `dst` where `cov` says, pixel for pixel: NEON on arm64 (D129), else
+/// [`blend_ref`].
+fn blend(dst: &mut [[f32; 4]], cov: &[u8], src: [f32; 4]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let n = dst.len().min(cov.len()) & !3;
+        if n > 0 {
+            // SAFETY: `n` is a positive multiple of 4, `dst` holds at least `n` pixels of four floats and `cov`
+            // at least `n` bytes; the assembly reads and writes those and the four floats of `src`, nothing else.
+            unsafe { blend_neon(dst.as_mut_ptr().cast(), cov.as_ptr(), n, &src) };
+        }
+        if let (Some(d), Some(c)) = (dst.get_mut(n..), cov.get(n..)) {
+            blend_ref(d, c, src);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    blend_ref(dst, cov, src);
+}
+
+/// The reference for [`blend`]: one pixel at a time.
+fn blend_ref(dst: &mut [[f32; 4]], cov: &[u8], src: [f32; 4]) {
+    for (d, &c) in dst.iter_mut().zip(cov) {
+        if c == 0 {
+            continue;
+        }
+        let k = f32::from(c) / 255.0;
+        let [.., alpha] = src;
+        let a = alpha * k;
+        d.iter_mut().zip(src).for_each(|(d, s)| *d = s * k + *d * (1.0 - a));
+    }
+}
+
+/// Four pixels a step, each pixel's four channels in the lanes of one vector. A group with no coverage is
+/// stepped over, and a pixel of no coverage inside a covered group keeps its value. The operations and their
+/// order are the reference's, so the picture's bytes are too.
+///
+/// # Safety
+/// `n` is a positive multiple of 4; `dst` is readable and writable for `4 * n` floats, `cov` readable for `n`
+/// bytes.
+#[cfg(target_arch = "aarch64")]
+unsafe fn blend_neon(dst: *mut f32, cov: *const u8, n: usize, src: &[f32; 4]) {
+    // SAFETY: the caller's contract; each step reads 4 bytes of `cov` and reads and writes 16 floats of `dst`,
+    // `n / 4` steps; `src` is four floats.
+    unsafe {
+        core::arch::asm!(
+            "ld1 {{v16.4s}}, [{src}]",        // the colour
+            "dup v17.4s, v16.s[3]",           // its alpha
+            "fmov v18.4s, #1.0",
+            "mov {c:w}, #0x437f0000",         // 255.0
+            "dup v19.4s, {c:w}",
+            "2:",
+            "ldr {c:w}, [{cov}], #4",
+            "cbz {c:w}, 3f",
+            "fmov s0, {c:w}",
+            "uxtl v0.8h, v0.8b",
+            "uxtl v0.4s, v0.4h",
+            "ucvtf v0.4s, v0.4s",
+            "fdiv v0.4s, v0.4s, v19.4s",      // k of the four pixels
+            "fmul v1.4s, v17.4s, v0.4s",      // a = alpha * k
+            "fsub v1.4s, v18.4s, v1.4s",      // 1 - a
+            "ld1 {{v4.4s, v5.4s, v6.4s, v7.4s}}, [{dst}]",
+            "fcmeq v20.4s, v0.4s, #0.0",      // the pixels of no coverage: they keep their value
+            "dup v2.4s, v0.s[0]",
+            "dup v3.4s, v1.s[0]",
+            "dup v21.4s, v20.s[0]",
+            "fmul v2.4s, v16.4s, v2.4s",      // src * k
+            "fmul v3.4s, v4.4s, v3.4s",       // dst * (1 - a)
+            "fadd v2.4s, v2.4s, v3.4s",
+            "bif v4.16b, v2.16b, v21.16b", // unless the pixel has no coverage
+            "dup v2.4s, v0.s[1]",
+            "dup v3.4s, v1.s[1]",
+            "dup v21.4s, v20.s[1]",
+            "fmul v2.4s, v16.4s, v2.4s",
+            "fmul v3.4s, v5.4s, v3.4s",
+            "fadd v2.4s, v2.4s, v3.4s",
+            "bif v5.16b, v2.16b, v21.16b",
+            "dup v2.4s, v0.s[2]",
+            "dup v3.4s, v1.s[2]",
+            "dup v21.4s, v20.s[2]",
+            "fmul v2.4s, v16.4s, v2.4s",
+            "fmul v3.4s, v6.4s, v3.4s",
+            "fadd v2.4s, v2.4s, v3.4s",
+            "bif v6.16b, v2.16b, v21.16b",
+            "dup v2.4s, v0.s[3]",
+            "dup v3.4s, v1.s[3]",
+            "dup v21.4s, v20.s[3]",
+            "fmul v2.4s, v16.4s, v2.4s",
+            "fmul v3.4s, v7.4s, v3.4s",
+            "fadd v2.4s, v2.4s, v3.4s",
+            "bif v7.16b, v2.16b, v21.16b",
+            "st1 {{v4.4s, v5.4s, v6.4s, v7.4s}}, [{dst}]",
+            "3:",
+            "add {dst}, {dst}, #64",
+            "subs {n}, {n}, #4",
+            "b.ne 2b",
+            src = in(reg) src.as_ptr(),
+            dst = inout(reg) dst => _,
+            cov = inout(reg) cov => _,
+            n = inout(reg) n => _,
+            c = out(reg) _,
+            out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+            out("v7") _, out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _, out("v21") _,
+            options(nostack),
+        );
+    }
+}
+
+/// The finished picture as bytes: each pixel of `acc` (premultiplied, 0..1) times its `mask`, appended to
+/// `out` as RGBA8. NEON on arm64 (D129), else [`pack_ref`].
+fn pack(acc: &[[f32; 4]], mask: &[u8], out: &mut Vec<u8>) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let n = acc.len().min(mask.len()) & !3;
+        let at = out.len();
+        // Zeroed first, then written over: no uninitialised byte is ever visible.
+        out.resize(at.saturating_add(n.saturating_mul(4)), 0);
+        if let Some(to) = out.get_mut(at..).filter(|to| n > 0 && to.len() == n.saturating_mul(4)) {
+            // SAFETY: `n` is a positive multiple of 4; `acc` holds at least `n` pixels of four floats, `mask`
+            // at least `n` bytes, and `to` is exactly `4 * n` bytes; the assembly touches nothing else.
+            unsafe { pack_neon(acc.as_ptr().cast(), mask.as_ptr(), to.as_mut_ptr(), n) };
+        }
+        if let (Some(a), Some(m)) = (acc.get(n..), mask.get(n..)) {
+            pack_ref(a, m, out);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    pack_ref(acc, mask, out);
+}
+
+/// The reference for [`pack`]: one pixel at a time.
+fn pack_ref(acc: &[[f32; 4]], mask: &[u8], out: &mut Vec<u8>) {
+    for (d, &m) in acc.iter().zip(mask) {
+        let m = f32::from(m) / 255.0;
+        out.extend(d.map(|v| (v * m * 255.0 + 0.5).clamp(0.0, 255.0) as u8));
+    }
+}
+
+/// Four pixels a step, each pixel's four channels in the lanes of one vector: times the mask, times 255, plus
+/// a half, clamped, cut to whole numbers and narrowed to 16 bytes. The reference's operations in its order.
+///
+/// # Safety
+/// `n` is a positive multiple of 4; `acc` is readable for `4 * n` floats, `mask` for `n` bytes; `out` is
+/// writable for `4 * n` bytes.
+#[cfg(target_arch = "aarch64")]
+unsafe fn pack_neon(acc: *const f32, mask: *const u8, out: *mut u8, n: usize) {
+    // SAFETY: the caller's contract; each step reads 16 floats of `acc` and 4 bytes of `mask` and writes 16
+    // bytes of `out`, `n / 4` steps.
+    unsafe {
+        core::arch::asm!(
+            "movi v17.4s, #0",
+            "fmov v18.4s, #0.5",
+            "mov {c:w}, #0x437f0000",         // 255.0
+            "dup v19.4s, {c:w}",
+            "2:",
+            "ldr {c:w}, [{mask}], #4",
+            "fmov s0, {c:w}",
+            "uxtl v0.8h, v0.8b",
+            "uxtl v0.4s, v0.4h",
+            "ucvtf v0.4s, v0.4s",
+            "fdiv v0.4s, v0.4s, v19.4s",      // m of the four pixels
+            "ld1 {{v4.4s, v5.4s, v6.4s, v7.4s}}, [{acc}], #64",
+            "dup v1.4s, v0.s[0]",
+            "dup v2.4s, v0.s[1]",
+            "dup v3.4s, v0.s[2]",
+            "dup v0.4s, v0.s[3]",
+            "fmul v4.4s, v4.4s, v1.4s",       // v * m
+            "fmul v5.4s, v5.4s, v2.4s",
+            "fmul v6.4s, v6.4s, v3.4s",
+            "fmul v7.4s, v7.4s, v0.4s",
+            "fmul v4.4s, v4.4s, v19.4s",      // * 255
+            "fmul v5.4s, v5.4s, v19.4s",
+            "fmul v6.4s, v6.4s, v19.4s",
+            "fmul v7.4s, v7.4s, v19.4s",
+            "fadd v4.4s, v4.4s, v18.4s",      // + 0.5
+            "fadd v5.4s, v5.4s, v18.4s",
+            "fadd v6.4s, v6.4s, v18.4s",
+            "fadd v7.4s, v7.4s, v18.4s",
+            "fmax v4.4s, v4.4s, v17.4s",      // clamped as Rust's `clamp`: a NaN stays one, and becomes 0 below
+            "fmax v5.4s, v5.4s, v17.4s",
+            "fmax v6.4s, v6.4s, v17.4s",
+            "fmax v7.4s, v7.4s, v17.4s",
+            "fmin v4.4s, v4.4s, v19.4s",
+            "fmin v5.4s, v5.4s, v19.4s",
+            "fmin v6.4s, v6.4s, v19.4s",
+            "fmin v7.4s, v7.4s, v19.4s",
+            "fcvtzu v4.4s, v4.4s",
+            "fcvtzu v5.4s, v5.4s",
+            "fcvtzu v6.4s, v6.4s",
+            "fcvtzu v7.4s, v7.4s",
+            "xtn v4.4h, v4.4s",
+            "xtn2 v4.8h, v5.4s",
+            "xtn v6.4h, v6.4s",
+            "xtn2 v6.8h, v7.4s",
+            "xtn v4.8b, v4.8h",
+            "xtn2 v4.16b, v6.8h",
+            "st1 {{v4.16b}}, [{out}], #16",
+            "subs {n}, {n}, #4",
+            "b.ne 2b",
+            acc = inout(reg) acc => _,
+            mask = inout(reg) mask => _,
+            out = inout(reg) out => _,
+            n = inout(reg) n => _,
+            c = out(reg) _,
+            out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+            out("v7") _, out("v17") _, out("v18") _, out("v19") _,
+            options(nostack),
+        );
+    }
 }
 
 /// The icon in a `px` x `px` square, RGBA8 premultiplied, cut to the system's rounded square (`corner`, grid
 /// units). `fallback`: the square's colour when the icon names none.
 pub fn draw(icon: &Icon, px: u32, corner: f32, fallback: [u8; 4]) -> Vec<u8> {
+    draw_with(icon, px, corner, fallback, true)
+}
+
+/// [`draw`] both ways, for the tests and the speed audit: `fast` lays each shape over its own rows only, with
+/// the NEON loops on arm64; else every shape over the whole square, one pixel at a time (the reference).
+#[doc(hidden)]
+pub fn draw_with(icon: &Icon, px: u32, corner: f32, fallback: [u8; 4], fast: bool) -> Vec<u8> {
     let n = px as usize;
     let (top, bottom) = icon.back.unwrap_or((fallback, fallback));
     // Premultiplied, 0..1.
     // `px` is the caller's (the shell's tile size), not the icon's.
     let mut acc = vec![[0.0f32; 4]; n.saturating_mul(n)];
-    let pre = |c: [u8; 4]| {
-        let a = f32::from(c[3]) / 255.0;
-        [f32::from(c[0]) / 255.0 * a, f32::from(c[1]) / 255.0 * a, f32::from(c[2]) / 255.0 * a, a]
-    };
     let (t, b) = (pre(top), pre(bottom));
     for (y, line) in acc.chunks_mut(n.max(1)).enumerate() {
         let f = (y as f32 + 0.5) / n as f32;
@@ -366,23 +609,23 @@ pub fn draw(icon: &Icon, px: u32, corner: f32, fallback: [u8; 4]) -> Vec<u8> {
         line.fill(c);
     }
     for s in &icon.shapes {
-        let cov = cover(n, |p| p.shape(&s.kind));
+        let (cov, rows) = cover(n, |p| p.shape(&s.kind));
         let src = pre(s.colour);
-        for (d, &c) in acc.iter_mut().zip(&cov) {
-            if c == 0 {
-                continue;
+        if fast {
+            let part = rows.start.saturating_mul(n)..rows.end.saturating_mul(n);
+            if let (Some(d), Some(c)) = (acc.get_mut(part.clone()), cov.get(part)) {
+                blend(d, c, src);
             }
-            let k = f32::from(c) / 255.0;
-            let [.., alpha] = src;
-            let a = alpha * k;
-            d.iter_mut().zip(src).for_each(|(d, s)| *d = s * k + *d * (1.0 - a));
+        } else {
+            blend_ref(&mut acc, &cov, src);
         }
     }
-    let mask = cover(n, |p| p.rect(0.0, 0.0, GRID, GRID, corner));
+    let (mask, _) = cover(n, |p| p.rect(0.0, 0.0, GRID, GRID, corner));
     let mut out = Vec::with_capacity(acc.len().saturating_mul(4));
-    for (d, &m) in acc.iter().zip(&mask) {
-        let m = f32::from(m) / 255.0;
-        out.extend(d.map(|v| (v * m * 255.0 + 0.5).clamp(0.0, 255.0) as u8));
+    if fast {
+        pack(&acc, &mask, &mut out);
+    } else {
+        pack_ref(&acc, &mask, &mut out);
     }
     out
 }
@@ -462,6 +705,105 @@ mod tests {
         let white: f32 = (0..96 * 96).map(|p| f32::from(out[p * 4]) / 255.0).sum();
         let r = 24.0f32;
         assert!((white - std::f32::consts::PI * r * r).abs() < 6.0, "{white}");
+    }
+
+    /// D129: the fast drawing (each shape over its own rows; NEON on arm64) gives the reference's bytes, on
+    /// random icons at sizes that are and are not whole groups of 4, shapes reaching past the square included,
+    /// and on icons built with broken numbers (NaN, infinities), which the reader refuses but `Icon` can hold.
+    #[test]
+    fn fast_drawing_gives_the_reference_bytes() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..120 {
+            let mut num = |lo: f32, hi: f32| match (round % 10, rnd() % 40) {
+                (9, 0) => f32::NAN,
+                (9, 1) => f32::INFINITY,
+                (9, 2) => -1e30,
+                _ => lo + (rnd() % 10_000) as f32 / 10_000.0 * (hi - lo),
+            };
+            let mut shapes = vec![];
+            for _ in 0..1 + round % 7 {
+                let pt = |num: &mut dyn FnMut(f32, f32) -> f32| (num(LO, HI), num(LO, HI));
+                let kind = match shapes.len() % 5 {
+                    0 => Kind::Circle { c: pt(&mut num), r: num(0.0, GRID) },
+                    1 => Kind::Ring { c: pt(&mut num), r: num(0.0, 30.0), w: num(0.0, 12.0) },
+                    2 => Kind::Rect {
+                        x: num(LO, GRID),
+                        y: num(LO, GRID),
+                        w: num(0.0, GRID),
+                        h: num(0.0, GRID),
+                        r: num(0.0, 12.0),
+                    },
+                    3 => Kind::Line { a: pt(&mut num), b: pt(&mut num), w: num(0.0, 10.0) },
+                    _ => Kind::Path(vec![
+                        Seg::Move(pt(&mut num)),
+                        Seg::Line(pt(&mut num)),
+                        Seg::Quad(pt(&mut num), pt(&mut num)),
+                        Seg::Cubic(pt(&mut num), pt(&mut num), pt(&mut num)),
+                        Seg::Close,
+                    ]),
+                };
+                let c = (num(0.0, 1.0).to_bits() as u64 ^ (round as u64) << 7).to_le_bytes();
+                shapes.push(Shape { colour: [c[0], c[1], c[2], if round % 3 == 0 { 255 } else { c[3] }], kind });
+            }
+            let back = (round % 4 != 0).then_some(([10, 200, 90, 255], [200, 30, round as u8, 128 + round as u8]));
+            let icon = Icon { back, shapes };
+            for px in [1u32, 3, 4, 31, 96, 104] {
+                let fast = draw_with(&icon, px, 11.0, [40, 40, 40, 255], true);
+                let slow = draw_with(&icon, px, 11.0, [40, 40, 40, 255], false);
+                assert!(fast == slow, "round {round}, {px} px: the pictures differ");
+            }
+        }
+    }
+
+    /// The two loops alone, on every length and coverage, broken floats in the picture included.
+    #[test]
+    fn blend_and_pack_match_their_references() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for len in [0usize, 1, 3, 4, 5, 8, 63, 64, 1000] {
+            for round in 0..12 {
+                let mut val = || match (round, rnd() % 30) {
+                    (0, 0) => f32::NAN,
+                    (0, 1) => f32::INFINITY,
+                    (0, 2) => -3.0,
+                    (0, 3) => 1e30,
+                    _ => (rnd() % 1001) as f32 / 1000.0,
+                };
+                let acc: Vec<[f32; 4]> = (0..len).map(|_| [val(), val(), val(), val()]).collect();
+                let src = [val(), val(), val(), val()];
+                // Round 1: no coverage in long runs (the step over a bare group); round 2: all full.
+                let cov: Vec<u8> = (0..len)
+                    .map(|i| match round {
+                        1 if (i / 9) % 2 == 0 => 0,
+                        2 => 255,
+                        _ => rnd() as u8,
+                    })
+                    .collect();
+                let (mut fast, mut slow) = (acc.clone(), acc.clone());
+                blend(&mut fast, &cov, src);
+                blend_ref(&mut slow, &cov, src);
+                let bits = |v: &[[f32; 4]]| -> Vec<u32> {
+                    // A NaN is a NaN whatever its bits; +0 and -0 are the same value.
+                    v.iter().flatten().map(|f| if f.is_nan() { 1 } else { (f + 0.0).to_bits() }).collect()
+                };
+                assert_eq!(bits(&fast), bits(&slow), "blend, len {len} round {round}");
+                let (mut a, mut b) = (vec![7u8], vec![7u8]);
+                pack(&acc, &cov, &mut a);
+                pack_ref(&acc, &cov, &mut b);
+                assert_eq!(a, b, "pack, len {len} round {round}");
+            }
+        }
     }
 
     #[test]

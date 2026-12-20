@@ -57,6 +57,8 @@ Release builds abort on a panic: a panic in a daemon ends it, a panic in `lumen-
 - Shared memory can change under you: read a value once, check it, use that copy.
 - A file descriptor number is ours only when the kernel installed it for us; never use one a peer wrote as data.
 - Every `unsafe` block has a `// SAFETY:` line saying why it holds. New parser = a test with broken input.
+- Assembly (D129, D134): keep the Rust reference; the Rust check before it proves each bound with the loop's own
+  arithmetic; a test on random and broken input runs as arm64 in the check (`ASM_CRATES` in xtask).
 - Open CRITICAL items in docs/AUDIT.md come before any new feature.
 - Before picking the next task, look at the open items in docs/AUDIT.md; items marked DECISION are asked to the
   maintainer as a prompt first. When unsure whether a step is inside an agreed design: ask, don't guess.

@@ -36,8 +36,9 @@ pub struct Presenter {
     target_slots: Slots,
     /// The last frame's present fence: signals when it is on the glass.
     on_glass: i32,
-    /// When [`Presenter::present`] last saw `on_glass` signal by waiting for it itself (monotonic ns).
-    waited_at: Option<u64>,
+    /// How long after the composer's vsync time a frame is on the glass (ns, under a period): measured from
+    /// each present fence. The two need not be in step (on the reference phone they are not).
+    phase_ns: Option<u64>,
     /// The display's refresh period (ns), as the composer reports it.
     period_ns: u64,
     /// When the frame in `on_glass` was sent, and the last frame seen on the glass: (sent, on the glass), ns.
@@ -75,7 +76,7 @@ impl Presenter {
             layer_slots: Slots::default(),
             target_slots: Slots::default(),
             on_glass: -1,
-            waited_at: None,
+            phase_ns: None,
             period_ns,
             sent_at: 0,
             glass: None,
@@ -96,50 +97,40 @@ impl Presenter {
         self.glass.take()
     }
 
-    /// Nanoseconds to the next vsync; None before the composer reported one.
+    /// Nanoseconds to the next vsync on the glass: the composer's next vsync time, moved by how far the glass
+    /// was seen to run behind it (where present fences told; else the composer's time as it is). None before the
+    /// composer reported a vsync.
     pub fn to_next_vsync(&self) -> Option<u64> {
-        to_next_vsync(crate::vsync(), lsys::monotonic_ns(), self.period_ns)
+        let to = to_next_vsync(crate::vsync(), lsys::monotonic_ns(), self.period_ns)?;
+        Some(on_glass(to, self.phase_ns, self.period_ns))
+    }
+
+    /// How long after the composer's vsync time frames reach the glass (ns), where it was measured.
+    pub fn phase_ns(&self) -> Option<u64> {
+        self.phase_ns
     }
 
     /// Show `buf` once `acquire` (a GPU fence, taken; -1: ready now) signals. Waits for the frame before to be on
     /// the glass (one frame in flight: the display paces the caller). Returns when the buffer shown before is free:
     /// its release fence (ours; -1: free now).
     ///
-    /// After the first frame after a pause (the frame before long on the glass) the caller waits for the next
-    /// vsync: otherwise the next frame would start at once, mid-period, its input a fraction of a period after this
-    /// one's (an uneven step), and its GPU work straight behind this one's. Waiting puts the next frame's start on a
-    /// vsync, as in a steady stream, and that frame waits for this one on the glass as every frame does. (Waiting
-    /// for this frame itself to be on the glass, as before, took 1.5–2 periods: a whole frame lost at every touch.)
-    /// With no vsync seen yet it waits for the frame itself.
-    /// A frame before that this waited for itself is on the glass by then: that is a pause only when the caller
-    /// has been away longer than a period since (else every frame after one pause would wait for itself, and the
-    /// stream would run at half the display's rate where the glass shows a frame two periods after it is sent).
+    /// The first frame after a pause (the frame before long on the glass) waits for nothing and returns at once:
+    /// the next frame is drawn while this one is on its way, and waits here for it to be on the glass, so it is
+    /// handed to the GPU at the start of a period as every frame of a stream is. (Waiting for the next vsync
+    /// first, as before, handed the second frame over 5 to 6 ms into its period: one whose GPU part takes 11 ms
+    /// then missed its vsync, at the start of every pull of the glass panel on the cheapest phone. Waiting for
+    /// the first frame itself, before that, took 1.5 to 2 periods.)
     pub fn present(&mut self, buf: &Buffer, acquire: i32) -> Result<i32, String> {
-        let shown = lsys::fence_wait(self.on_glass, 0);
-        let paused = shown && is_pause(self.waited_at, lsys::monotonic_ns(), self.period_ns);
         lsys::fence_wait(self.on_glass, 50);
         if let Some(at) = lsys::fence_signalled_ns(self.on_glass) {
             self.glass = Some((self.sent_at, at));
+            self.phase_ns = phase(crate::vsync(), at, self.period_ns).or(self.phase_ns);
         }
         lsys::close_fd(std::mem::replace(&mut self.on_glass, -1));
         self.sent_at = lsys::monotonic_ns();
         let r = self.submit(buf, acquire);
         lsys::close_fd(acquire);
         let (present, release) = r?;
-        self.waited_at = None;
-        if paused {
-            match self.to_next_vsync() {
-                // poll, not a sleep call: what the callers' system call filters let through (rounded up: the
-                // next frame starts within a millisecond after the vsync, never before it).
-                Some(ns) => {
-                    let _ = lsys::poll(&mut [], ns.div_ceil(1_000_000).min(100) as i32);
-                }
-                None => {
-                    lsys::fence_wait(present, 50);
-                }
-            }
-            self.waited_at = Some(lsys::monotonic_ns());
-        }
         self.on_glass = present;
         self.presents += 1;
         // No release fence (a client-composed frame): the buffer before is free once this one is on the glass.
@@ -207,18 +198,49 @@ fn to_next_vsync((seen, last): (u64, i64), now: u64, period_ns: u64) -> Option<u
     Some(period_ns - (now - last) % period_ns)
 }
 
-/// Whether a frame before that is already on the glass marks a pause: always, unless [`Presenter::present`] waited
-/// for it itself at `waited_at` and the caller came back within a period (`now`, `period_ns`; all ns).
-fn is_pause(waited_at: Option<u64>, now: u64, period_ns: u64) -> bool {
-    waited_at.is_none_or(|t| now.saturating_sub(t) > period_ns)
+/// How long after a composer vsync the glass showed a frame: `glass` (a present fence's time) against the
+/// composer's (vsyncs seen, last vsync time), under a period. None before the first vsync.
+fn phase((seen, last): (u64, i64), glass: u64, period_ns: u64) -> Option<u64> {
+    let last = u64::try_from(last).ok().filter(|&l| l > 0)?;
+    if seen == 0 || period_ns == 0 {
+        return None;
+    }
+    // The fence may be older than the newest vsync: the distance either way, as a place in the period.
+    Some(if glass >= last { (glass - last) % period_ns } else { (period_ns - (last - glass) % period_ns) % period_ns })
+}
+
+/// `to_vsync` (to the composer's next vsync) as the time to the next vsync on the glass, which runs `phase_ns`
+/// behind the composer's: more than 0, at most a period.
+fn on_glass(to_vsync: u64, phase_ns: Option<u64>, period_ns: u64) -> u64 {
+    let Some(phase) = phase_ns.filter(|_| period_ns > 0) else { return to_vsync };
+    match to_vsync.saturating_add(phase) % period_ns {
+        0 => period_ns,
+        t => t,
+    }
 }
 
 #[cfg(test)]
 mod pause_tests {
-    use super::{is_pause, to_next_vsync};
+    use super::{on_glass, phase, to_next_vsync};
 
     #[test]
-    fn the_wait_after_a_pause_ends_at_the_next_vsync() {
+    fn the_glass_runs_a_measured_step_behind_the_composers_vsync() {
+        let p = 16_666_667;
+        // A frame on the glass 6 ms after a vsync, whichever of the two times is newer.
+        assert_eq!(phase((9, 100_000_000), 100_000_000 + 6_000_000, p), Some(6_000_000));
+        assert_eq!(phase((9, 100_000_000 + 2 * p as i64), 100_000_000 + 6_000_000, p), Some(6_000_000));
+        assert_eq!(phase((9, 100_000_000), 100_000_000 + 5 * p, p), Some(0));
+        assert_eq!(phase((0, 0), 5, p), None);
+        assert_eq!(phase((9, 100), 5, 0), None);
+        // 4 ms to the composer's vsync, the glass 6 ms behind it: 10 ms; 12 ms to it: the glass's comes first.
+        assert_eq!(on_glass(4_000_000, Some(6_000_000), p), 10_000_000);
+        assert_eq!(on_glass(12_000_000, Some(6_000_000), p), 18_000_000 - p);
+        assert_eq!(on_glass(p - 6_000_000, Some(6_000_000), p), p, "never 0: the next one");
+        assert_eq!(on_glass(4_000_000, None, p), 4_000_000, "not measured: the composer's time");
+    }
+
+    #[test]
+    fn the_next_vsync_is_counted_on_from_the_last_one_seen() {
         let p = 16_666_667;
         assert_eq!(to_next_vsync((5, 1_000), 1_000 + 4_000_000, p), Some(p - 4_000_000));
         assert_eq!(to_next_vsync((5, 1_000), 1_000 + 3 * p + 1, p), Some(p - 1), "vsyncs not reported still count");
@@ -226,13 +248,5 @@ mod pause_tests {
         assert_eq!(to_next_vsync((5, 9_000), 5_000, p), None, "a time from the future is not taken");
         assert_eq!(to_next_vsync((5, -3), 5_000, p), None);
         assert_eq!(to_next_vsync((5, 1_000), 5_000, 0), None);
-    }
-
-    #[test]
-    fn a_frame_the_presenter_waited_for_is_no_pause_when_the_next_comes_within_a_period() {
-        let p = 16_666_667;
-        assert!(is_pause(None, 1_000, p), "on the glass without our wait: the caller was away");
-        assert!(!is_pause(Some(1_000), 1_000 + 3_000_000, p), "the next frame of a stream: no wait for itself");
-        assert!(is_pause(Some(1_000), 1_000 + 2 * p, p), "away longer than a period: a pause again");
     }
 }

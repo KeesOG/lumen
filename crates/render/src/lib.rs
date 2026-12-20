@@ -814,6 +814,12 @@ pub trait Renderer {
     /// toolkit building a new page): time the frame cannot spend painting ahead (D36). Holds for the next
     /// [`Renderer::frame`] only.
     fn used(&mut self, _ms: f32) {}
+
+    /// Bytes of GPU memory in the layers' caches (their own textures and the shared pages), where the renderer
+    /// can tell: what keeping layers ready costs.
+    fn cache_bytes(&self) -> usize {
+        0
+    }
 }
 
 #[cfg(test)]

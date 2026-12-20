@@ -1146,6 +1146,9 @@ fn run(a: Args) -> Result<(), String> {
     pacer.reset();
     // A frame held back by the pacer starts at this time (monotonic ns).
     let mut hold_until: Option<u64> = None;
+    let mut was_following = false;
+    // When the frame before the last reached the glass, inside a stream of frames.
+    let mut glass_before: Option<u64> = None;
     // Frames drawn one after another, this one included.
     let mut stream = 0u32;
     // What handling the last round's events took (ns): a slow frame says so.
@@ -1372,13 +1375,26 @@ fn run(a: Args) -> Result<(), String> {
                 // The next frame starts as late as this one's kind allows; not while layers wait to be painted
                 // ahead (that work takes the frame's spare time).
                 let period = screen.period_ns().unwrap_or(0);
+                let following = ui.following();
+                if following && !was_following {
+                    pacer.gesture();
+                }
+                was_following = following;
                 pacer.frame(t1.saturating_sub(now), frame_gpu);
                 // Late or on time is judged only inside a stream of frames: this frame's news is of the frame
                 // before it, which counts when it had a frame before it too (a lone frame, a sky step or the
                 // first after a pause, is sent at any moment of a period and says nothing about the pace).
+                // Late is: the glass showed the frame before it for more than a period (not: long from sent to
+                // shown, which a frame sent early in a period is without being late).
                 stream = if last_drawn.is_some() { stream + 1 } else { 1 };
-                if let Some((sent, on)) = frame_glass.filter(|_| stream >= 3) {
-                    pacer.shown(on.saturating_sub(sent) > period + period / 2, period);
+                if stream < 2 {
+                    glass_before = None;
+                }
+                if let Some((_, on)) = frame_glass.filter(|_| stream >= 2) {
+                    if let Some(b) = glass_before.filter(|_| stream >= 3) {
+                        pacer.shown(on.saturating_sub(b) > period + period / 2, period);
+                    }
+                    glass_before = Some(on);
                 }
                 // The vsync the next frame is sent on: a period after the frame before this one reached the glass
                 // (the kernel's time of its present fence, just waited for). The composer's own vsync times
@@ -1387,7 +1403,12 @@ fn run(a: Args) -> Result<(), String> {
                     .map(|(_, on)| (on + period).saturating_sub(t))
                     .filter(|to| *to > 0 && *to <= period)
                     .or_else(|| screen.to_next_vsync());
-                if let Some(to_vsync) = next_vsync.filter(|_| r.waiting().is_empty() && !a.finish) {
+                // Only a frame that follows a moving finger starts late: it is the one that gains (the finger
+                // shown nearer to where it is), and its cost is known from the frames before it. A finger that
+                // only presses may lift in the next frame, and that frame may build a page (X1: opening
+                // Settings by a tap was a frame late, held 12 ms for a frame of 7 ms where 2 were expected).
+                let held_frame = following && r.waiting().is_empty() && !a.finish;
+                if let Some(to_vsync) = next_vsync.filter(|_| held_frame) {
                     let wait = pacer.wait_ns(to_vsync, period);
                     hold_until = (wait >= 1_000_000).then(|| t + wait);
                 }
@@ -1486,7 +1507,12 @@ fn run(a: Args) -> Result<(), String> {
             // Nothing moves: sleep until input, the next minute, a shot or the end.
             last_drawn = None;
             if let Some(line) = run.end() {
-                println!("{line}; pace: {}", pacer.describe());
+                let phase = screen.phase_ns().map_or("?".into(), |p| format!("{:.1}", p as f64 / 1e6));
+                println!(
+                    "{line}; pace: {}; glass {phase} ms behind the composer's vsync; caches {:.1} MiB",
+                    pacer.describe(),
+                    r.cache_bytes() as f64 / (1024.0 * 1024.0)
+                );
             }
             let mut wait = 1.0f64;
             if let Some(f) = &mut floor {
@@ -1707,6 +1733,7 @@ fn run(a: Args) -> Result<(), String> {
         pick(0.95),
         pick(1.0)
     );
+    println!("caches   {:.1} MiB of GPU memory", r.cache_bytes() as f64 / (1024.0 * 1024.0));
     println!(
         "app      {} taps; open {:?}; list scrolled to {furthest:.0} units",
         ui.app.taps,

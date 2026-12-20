@@ -44,12 +44,19 @@ pub struct Pacer {
     gpu_known: bool,
     /// Extra room after late frames.
     room: u64,
+    /// Frames still to be measured before any is held ([`Pacer::gesture`]).
+    blind: u32,
 }
+
+/// Frames at a gesture's start that are measured and not held: the GPU time of a frame is known a frame or two
+/// after it, so after these the largest seen is of this gesture's own frames.
+const GESTURE_FRAMES: u32 = 4;
 
 impl Pacer {
     /// A frame was drawn: its processor time from its start to the end of the renderer's calls, and the GPU time
     /// of the newest frame seen done (where the kernel tells).
     pub fn frame(&mut self, cpu_ns: u64, gpu_ns: Option<u64>) {
+        self.blind = self.blind.saturating_sub(1);
         self.cpu.add(cpu_ns);
         if let Some(g) = gpu_ns {
             self.gpu.add(g);
@@ -83,10 +90,18 @@ impl Pacer {
         self.cpu.add(u64::MAX / 4);
     }
 
+    /// A finger starts to move something: the frames to come are of another kind than those before (a glass
+    /// panel pulled down costs the GPU 11 ms where the home at rest cost 5), so what was measured says nothing
+    /// about them. The first frames of the gesture start at once and are measured; then frames are held again.
+    pub fn gesture(&mut self) {
+        (self.cpu, self.gpu, self.gpu_known) = (Recent::default(), Recent::default(), false);
+        self.blind = GESTURE_FRAMES;
+    }
+
     /// How long to wait before starting the next frame, `to_vsync_ns` before the vsync it will be sent on (the
     /// frame before it is on the glass then). 0: start now.
     pub fn wait_ns(&self, to_vsync_ns: u64, period_ns: u64) -> u64 {
-        if period_ns == 0 {
+        if period_ns == 0 || self.blind > 0 {
             return 0;
         }
         // A quarter more than the largest seen: the next frame may be the largest yet.
@@ -169,6 +184,24 @@ mod tests {
             p.shown(true, P);
         }
         assert_eq!(p.wait_ns(16 * MS, P), 0);
+    }
+
+    #[test]
+    fn a_gesture_starts_unheld_and_is_held_by_its_own_frames() {
+        let mut p = Pacer::default();
+        for _ in 0..20 {
+            p.frame(MS, Some(3 * MS));
+        }
+        let light = p.wait_ns(16 * MS, P);
+        assert!(light > 10 * MS);
+        p.gesture();
+        for _ in 0..GESTURE_FRAMES {
+            assert_eq!(p.wait_ns(16 * MS, P), 0, "not held while its first frames are measured");
+            p.frame(3 * MS, Some(12 * MS));
+        }
+        // By this gesture's frames, not the light ones before it: 3.75 ms of processor and 2 spare before the
+        // vsync (the GPU's 12 ms fit the period after it).
+        assert_eq!(p.wait_ns(16 * MS, P), 16 * MS - 5 * MS - 3 * MS / 4);
     }
 
     #[test]

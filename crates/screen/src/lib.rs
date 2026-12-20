@@ -402,6 +402,12 @@ impl Screen {
         h.presenter.to_next_vsync()
     }
 
+    /// How long after the composer's vsync time frames reach the glass (ns), where it was measured.
+    pub fn phase_ns(&self) -> Option<u64> {
+        let Path::Composer(h) = &self.path else { return None };
+        h.presenter.phase_ns()
+    }
+
     /// The display's refresh period (ns), where the screen can tell.
     pub fn period_ns(&self) -> Option<u64> {
         match &self.path {

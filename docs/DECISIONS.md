@@ -943,3 +943,21 @@ recommended option).** Settings moves off its solid page onto the sky, as the ho
 text, as on the home. Light look: near-white frosted rows with dark text over the dark sky; what sits on the
 sky itself (the title, notes) is white in both. Not chosen: the home's clear glass in both looks (Light would
 then change apps only), keeping Settings opaque (cheapest on the GPU).
+
+**D133 · 2026-12-20 · Ready before it shows: the renderer paints ahead a screen past the screen, and the quick
+panel waits above it (extends D36; maintainer on the X1 proposal: "whatever is best, do that").** A layer that
+comes onto the screen with a finger must not be painted in the frame that brings it: that frame was late at
+every pull of the quick panel (24 caches, 10.7 ms). So: (1) the renderer paints ahead, in frames that have room
+and after the hidden layers of D36, every stale layer that lies within one screen of the screen on any side;
+(2) the quick panel is always in the home's tree, parked above the screen, taking no touch and letting every
+touch through, not under the lock screen or the first start (D84). The same rule readies a list's next rows.
+The cost is memory (about 6 MiB of caches for the panel on the reference phone), named in BENCH.md.
+
+**D134 · 2026-12-20 · Assembly: written in doubt, kept under 2x where it runs for everyone, and bounded by what
+the loop itself computes (sharpens D129; maintainer: "rather too much assembly than not").** A NEON routine
+that measures under D129's 2x stays when it runs in every start or every frame and gives the reference's bytes
+(start-up light 1.3x, sky 1.2x, app icons 1.4x). Each routine: the Rust reference kept, a test on random and
+broken input that runs as arm64 in the check, a BENCH line. From the security audit of all assembly (X1): the
+Rust code that decides a row may go to the assembly proves every load and store with the same arithmetic the
+loop does (a bound from one multiplication is not a bound on a loop that adds), leaves spare where rounding can
+differ, treats NaN as outside, and has a test that walks the loop's own indices. Never for crypto (D16).

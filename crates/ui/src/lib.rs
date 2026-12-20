@@ -217,6 +217,9 @@ pub struct Ui<A: App> {
     /// The view a finger drags now (path, from the drag's start to its end): it and what it holds follow the
     /// finger exactly, no spring (a spring trails the finger); let go, they settle on their springs.
     dragging: Option<u64>,
+    /// A finger is down and moving (a drag of any kind: a view's own, a list's scroll), from the drag's start
+    /// to its end.
+    following: bool,
     /// Colour changes in flight, by the layer they belong to.
     ghosts: HashMap<(u64, Role), Ghost>,
     /// Colour changes being made ready, by the layer they will replace.
@@ -280,6 +283,7 @@ impl<A: App> Ui<A> {
             press: None,
             lifted: None,
             dragging: None,
+            following: false,
             ghosts: HashMap::new(),
             fresh: HashMap::new(),
             hold: None,
@@ -399,6 +403,13 @@ impl<A: App> Ui<A> {
         Some(Rect::new(it.centre[0] - w * 0.5, it.centre[1] - h * 0.5, w, h))
     }
 
+    /// A finger is down and moving: what is drawn follows it, and a frame is the better the later it starts
+    /// (it shows the finger nearer to where it is). Not so for a finger that only presses, or for motion nobody
+    /// holds: the frame after a tap may build a whole page.
+    pub fn following(&self) -> bool {
+        self.following
+    }
+
     /// Sends the app a message; the view is rebuilt on the next frame.
     pub fn send(&mut self, m: A::Msg) {
         self.app.update(m);
@@ -455,6 +466,7 @@ impl<A: App> Ui<A> {
                     }
                 }
                 Gesture::Drag { phase, dx, dy, vx, vy } => {
+                    self.following = phase != Phase::End;
                     // A finger that moves is not pressing what it went down on.
                     if phase == Phase::Start {
                         self.hold = None;
@@ -466,6 +478,7 @@ impl<A: App> Ui<A> {
                     self.dragged(phase, dx, dy, vx, vy);
                 }
                 Gesture::Cancel => {
+                    self.following = false;
                     self.dragging = None;
                     self.hold = None;
                     self.release();
@@ -1792,6 +1805,7 @@ mod tests {
         }
         let held = u.scrolled(7).unwrap();
         assert!(held > 180.0 && held <= 200.0, "{held}");
+        assert!(u.following(), "a finger is down and moving");
         // Every row's layer is clipped to the viewport and placed on whole pixels.
         let rows: Vec<_> = u.scene.layers().filter(|(_, l)| l.clip.is_some()).map(|(_, l)| l.clone()).collect();
         assert!(!rows.is_empty());
@@ -1801,6 +1815,7 @@ mod tests {
         }
         // Lifted moving: it glides on and comes to rest further down, then stops drawing.
         let end = swipe(&mut u, 2000, 500.0, 300.0, 80);
+        assert!(!u.following(), "lifted: the glide follows no finger");
         let released = u.scrolled(7).unwrap();
         assert!(u.frame((end + 100) * MS));
         let later = u.scrolled(7).unwrap();

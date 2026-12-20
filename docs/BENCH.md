@@ -401,12 +401,57 @@ before it to reach the glass: the picture was built from a finger position a who
 - **Late start (`screen/src/pace.rs`).** A frame starts so that its processor part ends 2 ms before the vsync it is
   sent on and its GPU part 4 ms before the vsync it is shown on, from the largest of the last 12 frames (×1.25
   for the processor part); a late frame adds 2 ms of room, given back 5 µs a frame. The next vsync is the kernel
-  time of the last frame's present fence plus a period: the composer's vsync callback times are not in phase
-  with the glass on this phone. Lone frames (a sky step, the first after a pause) are not judged late.
+  time of the last frame's present fence plus a period. (Written here first: "the composer's vsync times are
+  not in phase with the glass on this phone". Measured in the second pass below: they are, within 0.5 ms.)
 - **Touch at frame time (D27, `input/src/resample.rs`).** The shell had the resampler but gave the toolkit raw
   samples. Moves now go through it: the position at the frame's time, at most 8 ms past the newest sample.
 - Floor on this phone: a frame sent at a vsync is on the glass a period later (sent to glass 16.7 ms), the GPU
   needs 9–11 ms of the period before that. 28–32 ms is ~5 ms above that floor; the margins are the rest.
+
+### Second pass: no late frame left in the script (2026-12-20, 37 runs after the last install)
+The same script, five times: slow and fast pulls and pushes of the quick panel, Settings opened by a tap,
+scrolled and closed. The trace now also says how long the glass showed each frame (present fence to present
+fence): that is what "late" means, a frame shown for more than a period.
+
+| run | runs | late | on the glass, mean / worst | touch to glass, mean (worst) | painted in the run |
+|---|---|---|---|---|---|
+| pull down, 900 ms | 5 | 0 | 16.8 / 17.3 | 28.9–29.9 (41.6) | 0–1 |
+| push up, 900 ms | 5 | 0 | 16.8 / 17.3 | 27.8–28.9 (47.0) | 0–2 |
+| pull down, 150 ms | 5 | 0 | 16.8 / 17.2 | 29.8–32.9 (41.7) | 0 |
+| push up, 150 ms | 5 | 0 | 16.8 / 17.2 | 30.9–32.2 (38.2) | 0 |
+| Settings scrolled | 5 | 0 | 16.8 / 17.3 | 29.7–31.0 (44.3) | 0–1 |
+| Settings opened or closed by a tap | 11 | 0 | 16.8 / 17.6 | not a follow-the-finger run | 18–24 |
+
+What was late before, and why:
+- **The first frame of every pull painted the panel's 24 caches** (draw 10.7 ms, gap 32.5 ms). The closed panel
+  now waits above the screen and the renderer paints ahead what lies within a screen of the screen (D133):
+  a pull paints 0–1 layers. Cost: home caches 13.9 MiB on the phone with the panel ready; in the host window
+  (the phone's size) 8.0 MiB without the panel in the tree, 14.1 with it open: about 6 MiB, of which the
+  full-screen shade is 4.3 (a flat colour kept at full size: open, see tasks/X1.md).
+- **The frame that opens Settings was held 12 ms for a frame expected to take 2 and taking 7.** Only frames that
+  follow a moving finger start late now (`Ui::following`); a press, a tap and motion nobody holds start at once.
+  Each gesture's first 4 frames are measured, not held (`Pacer::gesture`): a panel pull costs the GPU 11 ms
+  where the home at rest cost 5.
+- **After a pause the presenter waited for the next vsync before returning.** The second frame of every gesture
+  was then handed to the GPU 5–6 ms into its period; with 11 ms of GPU work it missed its vsync (3 of 6 pulls).
+  The first frame now returns at once and the second waits in `present` for it, as every frame of a stream
+  does: handed over at the start of a period. A touch's first frame is sent 3.5–7 ms after it where the
+  finger was at rest before (was ~15).
+- **"Late" was judged by how long a frame took from sent to shown.** Two frames sent within one period made the
+  third look late, and each such case moved every later frame's start 2 ms earlier (the room reached 9 ms and
+  the latency gain was gone). Judged now by the glass: shown more than a period after the frame before it.
+- The composer's vsync times and the glass are in step on this phone: 0.0–0.5 ms apart in every run (measured
+  from each present fence; the shell's `frames` line prints it). The presenter corrects by the measured step
+  where a phone's are not.
+
+### NEON, fourth pass: app icons (D129, `lumicon`, `speedbench` on the phone)
+| | Rust | NEON | gain |
+|---|---|---|---|
+| app icon, 104 px, 6 shapes (once per icon at the shell's start) | 1.13 ms | 0.82 ms | 1.4x |
+Two loops in NEON, four pixels a step (a shape laid over the picture by its coverage; the picture to bytes), and
+each shape laid over its own rows only. The reference's bytes on random icons, sizes that are not whole groups
+of 4, and broken numbers (tests run as arm64). The rest of an icon's time is the edge accumulation of seven
+rasters, which is scalar work.
 
 ### NEON, second and third pass: the start-up light and the sky (D129, `glow`, `speedbench` on the phone)
 | | Rust | NEON | gain |
@@ -428,4 +473,4 @@ both run in the first process's start-up frames; a 2x there needs the tables gon
 | renderer: what changed (record + damage) | 0.01 |
 | read 95 glyph outlines from the font | 0.38 |
 | draw 95 glyphs at 26 px / 58 px | 1.13 / 2.01 |
-| draw an app icon, 104 px, 6 shapes | 1.12 |
+| draw an app icon, 104 px, 6 shapes | 1.13 (0.82 in NEON, above) |

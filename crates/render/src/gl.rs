@@ -1746,6 +1746,13 @@ impl Renderer for Gles {
         self.used = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
     }
 
+    fn cache_bytes(&self) -> usize {
+        let px = |w: i32, h: i32| (w.max(0) as usize).saturating_mul(h.max(0) as usize).saturating_mul(4);
+        let own: usize =
+            self.cache.values().filter(|cc| cc.page.is_none() && !cc.borrowed).map(|cc| px(cc.tw, cc.th)).sum();
+        own.saturating_add(self.pages.len().saturating_mul(px(PAGE, PAGE)))
+    }
+
     fn frame(
         &mut self,
         scene: &Scene,
@@ -1773,6 +1780,18 @@ impl Renderer for Gles {
             .filter(|(_, l)| l.paint().shown(scene.mode))
             .map(|(id, l)| (id, l, l.extent(scene.mode)))
             .filter(|(_, l, _)| l.shown(scene.mode).intersects(&screen))
+            .collect();
+        // Layers within a screen of the screen (D133): a panel waiting just above it, a list's next rows. They
+        // are painted ahead like the hidden ones, after them, so the frame that brings them in paints nothing.
+        let reach = Rect::new(-screen.w, -screen.h, 3.0 * screen.w, 3.0 * screen.h);
+        let near: Vec<(LayerId, &crate::Layer, Rect)> = scene
+            .layers()
+            .filter(|(_, l)| l.paint().shown(scene.mode) && !matches!(l.paint(), Paint::Group))
+            .filter(|(_, l)| {
+                let s = l.shown(scene.mode);
+                !s.intersects(&screen) && s.intersects(&reach)
+            })
+            .map(|(id, l)| (id, l, l.extent(scene.mode)))
             .collect();
         // What to paint (D36). What shows now is painted now: a layer composed on its own, and the members of a
         // showing group whose cache is out of date (it is made from them at once). Everything else that is stale
@@ -1819,6 +1838,7 @@ impl Renderer for Gles {
                 ahead.push((id, l, e));
             }
         }
+        ahead.extend(near.iter().filter(|(id, l, _)| self.stale(*id, l, scene.mode)));
         // Text is laid out and its new glyphs drawn on the processor, for what this frame paints only: first
         // what shows, then each layer painted ahead while the frame has room (what new glyphs cost is not
         // known before: opening a page of 24 lines of text took 11.8 ms in one frame on the cheapest phone).

@@ -67,7 +67,16 @@ pub struct Run {
     glass: Part,
     touch_glass: Part,
     touch_before: Option<u64>,
+    /// When the frame before the last reached the glass, and how long the glass showed each frame.
+    glass_before: Option<u64>,
+    glass_gap: Part,
+    /// The last frames (gap, held, processor, present wait, GPU; ns), and those up to the run's first late one.
+    recent: [[u64; 5]; KEPT],
+    first_late: Option<(u32, [[u64; 5]; KEPT])>,
 }
+
+/// Frames kept up to the first late one: it and those before it (a frame is late for what came before it).
+const KEPT: usize = 4;
 
 /// Runs shorter than this say nothing (a clock tick, one sky step).
 const WORTH: u32 = 8;
@@ -75,13 +84,36 @@ const WORTH: u32 = 8;
 impl Run {
     /// A frame was drawn. `period`: the display's (ns; 0 unknown: a frame is late past 20 ms).
     pub fn frame(&mut self, f: Frame, period: u64) {
+        let mut gap = 0;
+        let mut late = false;
         if self.frames == 0 {
             self.first = f.shown;
         } else {
-            let gap = f.shown.saturating_sub(self.last);
+            gap = f.shown.saturating_sub(self.last);
             self.gap.add(gap);
             let limit = if period > 0 { period + period / 2 } else { 20_000_000 };
-            self.late += u32::from(gap > limit);
+            late = gap > limit;
+            self.late += u32::from(late);
+        }
+        let gap_late = late;
+        // Where the display tells when frames reached the glass, that decides: a frame is late when the glass
+        // showed the one before it for more than a period (two frames sent within one period, as after a pause,
+        // leave a long gap between sends and none on the glass).
+        if let Some((_, on)) = f.glass.filter(|_| self.frames > 0) {
+            let shown_for = self.glass_before.map(|b| on.saturating_sub(b));
+            if let Some(g) = shown_for {
+                self.glass_gap.add(g);
+            }
+            late = shown_for.is_some_and(|g| g > period.saturating_add(period / 2));
+            self.late = self.late.saturating_sub(u32::from(gap_late)).saturating_add(u32::from(late));
+            self.glass_before = Some(on);
+        }
+        self.recent.rotate_left(1);
+        if let Some(slot) = self.recent.last_mut() {
+            *slot = [gap, f.held, f.toolkit.saturating_add(f.draw), f.present, f.gpu.unwrap_or(0)];
+        }
+        if late && self.first_late.is_none() {
+            self.first_late = Some((self.frames, self.recent));
         }
         self.last = f.shown;
         self.frames += 1;
@@ -116,9 +148,18 @@ impl Run {
         (r.frames >= WORTH).then(|| {
             let ms = r.last.saturating_sub(r.first) as f64 / 1e6;
             let first = r.first_touch.map_or("-".into(), |t| format!("{:.1}", t as f64 / 1e6));
+            // The first late frame and the three before it: gap, held, processor, present wait, GPU (ms).
+            let late = r.first_late.map_or(String::new(), |(at, frames)| {
+                let each: Vec<String> = frames
+                    .iter()
+                    .map(|f| f.map(|v| format!("{:.1}", v as f64 / 1e6)).join(" "))
+                    .collect();
+                format!("; frames up to the first late one (number {at}; gap held cpu present gpu): {}", each.join(" | "))
+            });
             format!(
                 "frames   {} in {ms:.0} ms, {} late; ms mean/max: gap {}, held {}, toolkit {}, draw {}, present {}, gpu {}; \
-                 touch to frame sent: first {first}, then {}; sent to glass {}, touch to glass {}; {} painted",
+                 touch to frame sent: first {first}, then {}; sent to glass {}, on the glass for {}, touch to glass {}; \
+                 {} painted{late}",
                 r.frames,
                 r.late,
                 r.gap.show(),
@@ -129,6 +170,7 @@ impl Run {
                 r.gpu.show(),
                 r.touch.show(),
                 r.glass.show(),
+                r.glass_gap.show(),
                 r.touch_glass.show(),
                 r.painted
             )
@@ -155,6 +197,27 @@ mod tests {
         assert!(line.contains("gap 18.5/33.3"), "{line}");
         assert!(line.contains("first 30.0, then 5.0/5.0"), "{line}");
         assert!(line.contains("gpu -"), "{line}");
+        assert!(line.contains("number 5; gap held cpu present gpu): 16.7 0.0 3.0 0.0 0.0 | "), "{line}");
+        assert!(line.ends_with("| 33.3 0.0 3.0 0.0 0.0"), "{line}");
+        // With the glass's own times: frames 1 and 2 sent within one period and frame 3 held up behind them are
+        // on the glass a period apart each, none late; frame 7 is on the glass two periods after frame 6.
+        let mut sent = 1_000_000_000u64;
+        let mut glass = vec![];
+        for i in 0..10u64 {
+            sent += match i {
+                2 => 5_000_000,
+                3 => 2 * p - 5_000_000,
+                _ => p,
+            };
+            let on = 1_000_000_000 + (i + 2) * p + if i >= 7 { p } else { 0 };
+            // Each frame reports the one before it.
+            r.frame(Frame { shown: sent, glass: glass.last().copied(), ..Frame::default() }, p);
+            glass.push((sent, on));
+        }
+        let line = r.end().expect("ten frames");
+        assert!(line.contains("10 in 150 ms, 1 late"), "{line}");
+        assert!(line.contains("on the glass for 18.8/33.3"), "{line}");
+        assert!(line.contains("number 8;"), "the frame that reports frame 7's time on the glass: {line}");
         // A short run says nothing, and the run before left nothing behind.
         r.frame(Frame::default(), p);
         assert!(r.end().is_none());

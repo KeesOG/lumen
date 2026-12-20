@@ -19,6 +19,9 @@ pub const PULL: f32 = 80.0;
 const FLING: f32 = 600.0;
 /// About the panel's height (units): where it starts above the screen while pulled.
 const HEIGHT: f32 = 360.0;
+/// How far above its closed place the panel waits when not pulled (units): clear of the screen whatever its
+/// real height is against [`HEIGHT`].
+const PARK: f32 = 40.0;
 /// The panel's blur (units): frosted, unlike the home's clear panes; controls over an app's content must read
 /// alone, without the text behind them showing through as smudges.
 const FROST: f32 = 32.0;
@@ -154,8 +157,9 @@ impl Home {
         (self.width - 2.0 * 10.0 - 2.0 * 18.0).max(100.0)
     }
 
-    /// The panel and the shade under it, while it shows.
-    pub(crate) fn quick_panel(&self, q: &Quick) -> View<Msg> {
+    /// The panel and the shade under it. `parked`: not pulled, it waits a little above the screen, takes no
+    /// touch and lets every touch through to what is under it.
+    pub(crate) fn quick_panel(&self, q: &Quick, parked: bool) -> View<Msg> {
         let n = &self.night;
         let (ink, dim) = (n.color(Role::OnGlass), n.color(Role::OnGlassDim));
         let size = |t: TextRole| n.text(t).size;
@@ -253,9 +257,12 @@ impl Home {
             Radius::Xl,
             true,
         )
-        .key(QUICK_PANEL);
+        .key(QUICK_PANEL)
+        .disabled(parked);
         // Pulled: from above the screen down with the finger; open: at its place, pushed up with the finger.
-        let (y, shown) = if q.open {
+        let (y, shown) = if parked {
+            (-HEIGHT - PARK, 0.0)
+        } else if q.open {
             (q.pull.min(0.0), 1.0 + q.pull.min(0.0) / HEIGHT)
         } else {
             ((q.pull - HEIGHT).min(0.0), (q.pull / HEIGHT).min(1.0))
@@ -269,9 +276,9 @@ impl Home {
             .cross(Cross::Stretch)
             .padding_each(10.0, 8.0, 10.0, 0.0)
             .grow(1.0)
-            .on_tap(Msg::QuickClose)
-            .on_drag(Msg::QuickPush)
             .key(QUICK);
+        // Parked, nothing here takes a touch: a tap falls through to the home.
+        let over = if parked { over } else { over.on_tap(Msg::QuickClose).on_drag(Msg::QuickPush) };
         let all = ui::stack(vec![shade, over]).grow(1.0);
         // Under the finger the panel and its shade follow it exactly; let go, they settle on the usual spring.
         if q.held { all.spring(Spring::NONE) } else { all }
@@ -310,6 +317,37 @@ mod tests {
         // A short fast flick down opens it too.
         h.update_msg(Msg::QuickPull(drag(Phase::End, 0.0, 20.0, 2000.0)));
         assert!(h.quick.as_ref().is_some_and(|q| q.open));
+    }
+
+    /// D133: not pulled, the panel is in the tree above the screen (so its layers are painted before the finger
+    /// comes), and takes no touch: a tap anywhere on the screen never reaches it or closes anything.
+    #[test]
+    fn not_pulled_the_panel_waits_above_the_screen_and_takes_no_touch() {
+        let (w, hh) = (360.0, 780.0);
+        let mut h = home();
+        h.width = w;
+        let mut ui = ui::Ui::new(h, [w, hh], 1.0, render::Mode::Beautiful);
+        // Until the springs rest (the first frame places everything at once).
+        for f in 0..120 {
+            ui.frame(f * 16_666_667);
+        }
+        let r = ui.rect(QUICK_PANEL).expect("the panel is in the tree");
+        assert!(r.y + r.h <= 0.0, "it lies above the screen: {r:?}");
+        assert!(r.y + r.h > -hh, "within a screen of it, where the renderer paints ahead: {r:?}");
+        let finger = |x: f32, y: f32| vec![input::Point { id: 1, x, y, pressure: 1.0 }];
+        let mut t = 3_000_000_000u64;
+        for y in [100.0, 400.0, 700.0] {
+            ui.touch(t, &finger(180.0, y));
+            ui.frame(t);
+            ui.touch(t + 50_000_000, &[]);
+            ui.frame(t + 50_000_000);
+            t += 500_000_000;
+        }
+        assert!(ui.app.quick.is_none());
+        // Under the lock screen it is not in the tree at all (D84).
+        ui.with(|h| h.lock_now());
+        ui.frame(t);
+        assert!(ui.rect(QUICK_PANEL).is_none());
     }
 
     #[test]

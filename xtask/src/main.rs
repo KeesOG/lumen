@@ -243,7 +243,7 @@ fn check() -> R<()> {
 
 /// Crates with hand-written arm64 assembly (D129): each keeps its Rust loop as the reference and a test that
 /// holds the assembly to it.
-const ASM_CRATES: [&str; 2] = ["text", "glow"];
+const ASM_CRATES: [&str; 3] = ["text", "glow", "lumicon"];
 const ARM64_TEST_TARGET: &str = "aarch64-unknown-linux-musl";
 
 /// qemu's user-mode emulator for arm64 programs, if this PC has one.

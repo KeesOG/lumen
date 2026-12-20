@@ -460,6 +460,25 @@ pub fn light_with(m: &Mode, g: &Gamma, base: &[u8], buf: &mut [u8], cx: f32, cy:
     }
 }
 
+/// Whether a row of `n` pixels, its first `dx`, `dy` table steps from the centre and each `scale` further along,
+/// reads only inside a table of `len` steps (each pixel reads its step and the one after).
+#[cfg_attr(not(any(test, target_arch = "aarch64")), allow(dead_code))]
+fn row_inside(n: usize, dx: f32, dy: f32, scale: f32, len: usize) -> bool {
+    // The farthest pixel of the row is its first or its last: both must lie inside the table (with the step
+    // after them).
+    let far = |dx: f32| (dx * dx + dy * dy).sqrt();
+    let last = dx + scale * n.saturating_sub(1) as f32;
+    let reach = far(dx).max(far(last));
+    // The loop reaches its last pixel by adding `scale` n - 1 times, not by the one multiplication above (X1,
+    // the assembly's security audit: the two differ). Each add is off by at most 2^-24 of a number no larger
+    // than `reach`, so the loop's distances stay within `drift` of the row's true ones; under half a step is
+    // asked, and a whole step is left spare in the table.
+    let drift = n as f32 * reach * f32::EPSILON;
+    // `max` passes over a NaN: a row with a broken end must not count as its good end.
+    let whole = far(dx).is_finite() && far(last).is_finite();
+    whole && drift < 0.5 && ((reach + 1.0) as usize).saturating_add(2) <= len
+}
+
 /// What every row of one frame of the light shares: the radial table (coloured, white by distance in table
 /// steps), the gamma tables, where the channels sit in a pixel and the table steps per pixel.
 struct Row<'a> {
@@ -477,17 +496,13 @@ impl Row<'_> {
         #[cfg(target_arch = "aarch64")]
         {
             let n = (src.len().min(dst.len())) / 4;
-            // The farthest pixel of the row is its first or its last: both must lie inside the table (with the
-            // step after them), every channel shift inside the pixel, and the output table whole.
-            let far = |dx: f32| (dx * dx + dy * dy).sqrt();
-            let last = dx + self.scale * n.saturating_sub(1) as f32;
-            let reach = far(dx).max(far(last));
-            let inside = reach.is_finite() && (reach as usize).saturating_add(2) <= self.table.len();
+            let inside = row_inside(n, dx, dy, self.scale, self.table.len());
             if n > 0 && inside && self.shifts.iter().all(|s| *s <= 24) && self.g.to_srgb.len() == SRGB_STEPS {
-                // SAFETY: `src` and `dst` hold `n` pixels of 4 bytes; every distance in the row is at most
-                // `reach` (a row's distance from the centre has no maximum between its ends), so the loop
-                // reads table steps `i` and `i + 1` with `i + 1 < table.len()`; `to_lin` has 256 entries for
-                // a byte, `to_srgb` 4096 for an index clamped to 0..=4095 (checked above).
+                // SAFETY: `src` and `dst` hold `n` pixels of 4 bytes; the loop's distances are monotonic from
+                // the row's nearest pixel outwards (adding `scale` keeps their order), so none is larger than
+                // at its ends, which are under `reach + 1` (above): the loop reads table steps `i` and `i + 1`
+                // with `i + 1 < table.len()`; `to_lin` has 256 entries for a byte, `to_srgb` 4096 for an
+                // index clamped to 0..=4095 (checked above).
                 unsafe { self.draw_neon(src.as_ptr(), dst.as_mut_ptr(), n, dx, dy) };
                 return;
             }
@@ -763,6 +778,58 @@ mod tests {
     }
 
     /// D129: the NEON row gives the reference's bytes, for every pose, pixel layout, row length and start.
+    /// X1, the assembly's security audit: whenever a row is given to the NEON loop, every table step the loop
+    /// reads (found here as the loop finds it: `dx` stepped by adding) is inside the table. Rows that end near
+    /// the table's end, long rows and far ones (where adding drifts most) are what this looks for.
+    #[test]
+    fn a_row_given_to_the_neon_loop_reads_only_inside_the_table() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut given, mut refused) = (0, 0);
+        for round in 0..200_000 {
+            let n = 1 + (rnd() % 3000) as usize;
+            let scale = [0.37f32, 1.0, 2.9, -1.3, 0.001, 7.77][(rnd() % 6) as usize];
+            let len = 2 + (rnd() % 20_000) as usize;
+            // Half of the rows end within two steps of the table's end, either side of it.
+            let end = if round % 2 == 0 {
+                len as f32 - 3.0 + (rnd() % 4000) as f32 / 1000.0
+            } else {
+                (rnd() % 30_000) as f32
+            };
+            let dy = (rnd() % 1000) as f32 / 1000.0 * end.max(0.0);
+            let dx_end = (end * end - dy * dy).max(0.0).sqrt() * if scale < 0.0 { -1.0 } else { 1.0 };
+            let dx = dx_end - scale * (n - 1) as f32;
+            if !row_inside(n, dx, dy, scale, len) {
+                refused += 1;
+                continue;
+            }
+            given += 1;
+            let mut x = dx;
+            for k in 0..n {
+                let r = (x * x + dy * dy).sqrt();
+                assert!(
+                    (r as usize) + 1 < len,
+                    "round {round}: pixel {k} of {n} reads step {} of {len}",
+                    r as usize + 1
+                );
+                x += scale;
+            }
+        }
+        assert!(given > 10_000 && refused > 10_000, "{given} given, {refused} refused");
+        // Broken numbers are never given.
+        for bad in [f32::NAN, f32::INFINITY, -f32::INFINITY, 1e30] {
+            assert!(!row_inside(8, bad, 0.0, 1.0, 100));
+            assert!(!row_inside(8, 0.0, bad, 1.0, 100));
+            assert!(!row_inside(8, 0.0, 0.0, bad, 100));
+        }
+        assert!(!row_inside(8, 0.0, 0.0, 1.0, 0));
+    }
+
     #[test]
     fn the_light_in_neon_is_the_reference_byte_for_byte() {
         use display::PixelFormat;
