@@ -179,7 +179,12 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - O3 `text` and `glow` are read (S7) but not under the no-panic lints: their index spots are in the inner
   drawing loops, on buffers whose bounds are argued in place (coordinates clamped onto the bitmap, two spare
   cells). Moving them to checked access is a speed question to measure first (D2).
-- O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
+- O5 A wiped calibration folder (read again 12-20: narrower than it sounded). Init's own calibration step
+  then fails with the reason in the log, the start goes on, and the maker's helper is started in its
+  place; that helper waits for the maker's calibration keeper, which Lumen never runs (it writes
+  partitions Lumen must not write). So nothing hangs but Wi-Fi stays without calibration on such a phone.
+  The cure would be reading the factory copy from the read-only backup partition; it cannot be proven on
+  the reference phone (its calibration folder may not be wiped). Left open, not a start-up fault.
 - O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
   such writes. The tool should ask init's property socket.
 - Not read yet: glow, the installer (runs on the computer), binder's own reader (under the lints since
