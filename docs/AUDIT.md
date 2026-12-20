@@ -129,6 +129,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - S4 Boot-image reader (`bootimg`, used on the computer only: installer, xtask, corpus): every part of a
   phone's image is cut with a checked range after the size and page checks; its index spots are in the
   packers and the header writer, on our own buffers.
+- S5 Shell and composer, every index and `expect`: an app's buffer number is checked against what the app
+  holds before it is used; the composer's `expect` on a reply rests on the binder code's own rule (a two-way
+  call returns a reply or an error). The rest index Lumen's own tables.
 
 ## Open (found, not fixed yet)
 - **O8 Wi-Fi and sleep (needs a design, ask first).** With the screen off and no cable the phone sleeps and
@@ -146,8 +149,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
 - O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
   such writes. The tool should ask init's property socket.
-- Not read yet: render/gles, shell/ui, appproto/lumenc, bootimg/lp/avb/installer, the rest of
-  userdata/pinscreen/diskcrypt, binder's own reader (under the lints since 12-13).
+- Not read yet: render/gles, ui, text, glow (they draw Lumen's own data), appproto/lumenc, lp/avb, the
+  installer (runs on the computer), the rest of userdata/pinscreen/diskcrypt, binder's own reader (under
+  the lints since 12-13).
 
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
 
