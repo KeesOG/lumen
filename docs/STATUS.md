@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D119
+**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D120
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -21,8 +21,8 @@
 ## Next, in order
 1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A32 fixed.
    S1 to S11 read and found sound. Left: glow, the installer; open O3, O5, O6, O9.
-2. Wi-Fi and sleep (AUDIT O8, ask first): asleep the phone is woken by every broadcast and loses its link.
-   A debug image stays awake while its network bridge listens. Then: speed items, text shaping (D31 (3)).
+2. W2 (D120): asleep, Wi-Fi stays joined and only packets for this phone wake it. Not built; first the
+   facts (tasks/W2.md). A debug image stays awake while its network bridge listens. Then: speed, text shaping.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.

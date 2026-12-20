@@ -848,3 +848,12 @@ fifth such end on, init starts it after a wait of 1 s, 2 s, 4 s … up to 60 s, 
 maker's alike, each time with a log line naming the ends; the waits go back to none once a run lasts 60 s. No
 busy loop (D18: the wait is not a retry of a call, it is the rule for a program that keeps ending), no dead
 phone. Replaces D39's "a crash loop stops".
+
+**D120 · 2026-12-20 · Asleep, Wi-Fi stays connected and only packets for this phone wake it.**
+Asked after the audit (O8): with the screen off and no cable the phone slept but was woken several times a
+second, by every broadcast on the network, and lost and re-joined its link around those sleeps (41 sleeps in
+100 s). Chosen over leaving the network during sleep: the phone stays joined, so messages and notifications
+arrive, and Lumen tells the Wi-Fi driver what may wake the phone. First the kernel's own wake-on-wireless
+interface (nl80211); a maker's driver command only on a phone that offers nothing else, in the vendor edge
+(D78), picked from what the driver reports (D15). Lease times are counted across sleep. Until this is built a
+debug image stays awake while its network bridge listens; a release image has the fault. Task: tasks/W2.md.
