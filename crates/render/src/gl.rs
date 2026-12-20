@@ -156,8 +156,8 @@ void main() {
 }";
 
 /// Living glass (D121), drawn where a pane's pieces are composed: its blurred backdrop, bent outward near the
-/// rounded edge as a lens does (the three colours a little apart there), its tint over it, and a rim lit from the
-/// scene's light. Inside, away from the edge, a pixel is one fetch and a mix.
+/// rounded edge as a lens does (the three colours a little apart there), its tint over it, a rim lit from the
+/// scene's light and a sheen toward it. Inside, away from the edge, a pixel is one fetch, a mix and the sheen.
 const FS_GLASS: &str = "#version 300 es
 precision mediump float;
 uniform sampler2D u_tex; uniform vec4 u_back; uniform vec2 u_centre; uniform vec3 u_box; uniform vec4 u_tint;
@@ -189,9 +189,15 @@ void main() {
   }
   c = mix(c, u_tint.rgb, u_tint.a);
   // The rim: bright where the edge faces the light, a fainter glint on the far side (light through the glass).
-  float rim = 1.0 - smoothstep(0.0, 2.0, abs(d + 1.0));
+  float rim = 1.0 - smoothstep(0.0, 2.5, abs(d + 1.0));
   float facing = dot(n, u_light.xy);
-  float lit = rim * (0.55 * max(facing, 0.0) + 0.18 * max(-facing, 0.0)) + e * e * 0.06 * max(facing, 0.0);
+  float lit = rim * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0)) + e * e * 0.12 * max(facing, 0.0);
+  // Its thickness: just inside the rim, the side turned from the light is a little darker (the slab's inner wall).
+  float wall = (1.0 - smoothstep(1.5, 5.0, -d)) * smoothstep(1.0, 2.5, -d) * max(-facing, 0.0);
+  c *= 1.0 - 0.22 * wall;
+  // The sheen: the face a little brighter toward the light, so a turn of the light slides over the whole pane.
+  float f = clamp(dot(p / half_, u_light.xy) * 0.5 + 0.5, 0.0, 1.0);
+  lit += 0.1 * f * f * f;
   c += lit * (1.0 - c);
   vec4 t = vec4(c, 1.0) * cov * u_opacity;
   o = u_bgr > 0.5 ? t.bgra : t;
@@ -861,12 +867,15 @@ impl Gles {
                     }
                 }
                 p @ (Paint::Card { .. } | Paint::Glass { .. }) => {
-                    // A glass pane's cache is what it is where it cannot be glass (Minimal mode, in a group): a
-                    // card of its tint, opaque enough to read text on.
+                    // A glass pane's cache is what it is where it cannot be glass. In Minimal mode: a card of its
+                    // tint, opaque enough to read text on. In a group fading in or out (Beautiful mode): its tint as
+                    // it is, see-through like the glass it stands for (an opaque one flashed near white while the
+                    // home faded in after an unlock).
                     let (color, radius, elevation) = match p {
                         Paint::Card { color, radius, elevation } => (*color, *radius, *elevation),
                         Paint::Glass { tint, radius, .. } => {
-                            ([tint[0], tint[1], tint[2], tint[3].max(0.85)], *radius, 0.0)
+                            let a = if mode == Mode::Minimal { tint[3].max(0.85) } else { tint[3] };
+                            ([tint[0], tint[1], tint[2], a], *radius, 0.0)
                         }
                         _ => return,
                     };

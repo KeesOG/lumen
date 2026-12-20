@@ -217,6 +217,14 @@ pub struct Home {
     pub wifi_icons: std::cell::RefCell<Vec<(u8, render::Pixels)>>,
     /// App icons drawn so far (D86), by the icon they show.
     pub app_icons: std::cell::RefCell<Vec<(std::rc::Rc<lumicon::Icon>, render::Pixels)>>,
+    /// Quick settings (D131), while pulled down or open.
+    pub quick: Option<crate::quick::Quick>,
+    /// The backlight as a share of its top (0 to 1), as the quick panel's slider shows it.
+    pub brightness: f32,
+    /// A brightness the slider asks for, for the main loop.
+    pub brightness_ask: Option<f32>,
+    /// The screen's width in units (the slider's length).
+    pub width: f32,
     /// The power menu is open (the power key held, D71).
     pub power_menu: bool,
     /// What the user chose in it, for the main loop.
@@ -412,7 +420,9 @@ impl Home {
         let (white, track) = (n.color(ink), n.color_at(ink, 0.34));
         let time = text(self.clock.clone(), &self.semibold, 14.0).color(white).key(STATUS + 1);
         let mut items = vec![time, spacer().grow(1.0)];
-        if let Some(w) = self.wifi.as_ref().filter(|w| w.state != wifiproto::State::Off) {
+        if let Some(w) =
+            self.wifi.as_ref().filter(|w| !matches!(w.state, wifiproto::State::Off | wifiproto::State::Disabled))
+        {
             // The tap target is wider than the icon (≥ 48 px).
             let target =
                 column(vec![self.wifi_icon(w, !page)]).cross(Cross::Center).main(Main::Center).size(44.0, 40.0);
@@ -756,6 +766,13 @@ pub enum Msg {
     /// First start (D106): on from the Wi-Fi page (joined or skipped), and its last button.
     FirstNext,
     FirstDone,
+    /// Quick settings (D131): pulled down from the status bar, pushed back up, closed by a tap beside it, a tile
+    /// tapped, the brightness slider dragged.
+    QuickPull(Drag),
+    QuickPush(Drag),
+    QuickClose,
+    QuickTile(crate::quick::Tile),
+    Brightness(Drag),
 }
 
 /// The network list (W1 1d).
@@ -776,6 +793,8 @@ pub enum WifiAsk {
     JoinOpen(Vec<u8>),
     /// A new network with its password (typed on the keyboard, D81).
     Join(Vec<u8>, String),
+    /// The owner's switch (D131): on or off.
+    Power(bool),
 }
 
 /// Never shows a password (in a log or a test's failure).
@@ -786,6 +805,7 @@ impl std::fmt::Debug for WifiAsk {
             WifiAsk::Connect(n) => write!(f, "Connect({})", String::from_utf8_lossy(n)),
             WifiAsk::JoinOpen(n) => write!(f, "JoinOpen({})", String::from_utf8_lossy(n)),
             WifiAsk::Join(n, _) => write!(f, "Join({}, …)", String::from_utf8_lossy(n)),
+            WifiAsk::Power(on) => write!(f, "Power({on})"),
         }
     }
 }
@@ -842,7 +862,7 @@ impl App for Home {
     type Msg = Msg;
 
     fn update(&mut self, m: Msg) {
-        if self.system_update(&m) {
+        if self.system_update(&m) || self.quick_update(&m) {
             return;
         }
         match m {
@@ -945,7 +965,12 @@ impl App for Home {
             | Msg::Allow(_)
             | Msg::Forget
             | Msg::FirstNext
-            | Msg::FirstDone => {}
+            | Msg::FirstDone
+            | Msg::QuickPull(_)
+            | Msg::QuickPush(_)
+            | Msg::QuickClose
+            | Msg::QuickTile(_)
+            | Msg::Brightness(_) => {}
             Msg::SearchOpen => {
                 self.taps += 1;
                 if self.search.is_none() {
@@ -1219,7 +1244,8 @@ impl App for Home {
         if let Some(l) = &self.lock {
             layers = vec![self.lock_screen(l)];
         }
-        layers.push(self.status_bar().key(STATUS));
+        // Pulled down, the bar draws down quick settings (D131); not over the lock screen (it says no there).
+        layers.push(self.status_bar().on_drag(Msg::QuickPull).key(STATUS));
         if self.lock.is_none() {
             layers.extend(self.banner());
         }
@@ -1230,10 +1256,20 @@ impl App for Home {
             (None, Some(w)) => layers.push(self.wifi_list(w)),
             (None, None) => {}
         }
+        if let Some(q) = self.quick.as_ref().filter(|_| self.lock.is_none()) {
+            layers.push(self.quick_panel(q));
+        }
         if self.power_menu {
             layers.push(self.power_sheet());
         }
         stack(layers).key(0)
+    }
+}
+
+impl Home {
+    /// A message handled as the toolkit would hand it over (from the shell's own modules).
+    pub(crate) fn update_msg(&mut self, m: Msg) {
+        App::update(self, m);
     }
 }
 
@@ -1263,6 +1299,10 @@ pub(crate) mod tests {
             outbox: vec![],
             picker: None,
             picked: None,
+            quick: None,
+            brightness: 1.0,
+            brightness_ask: None,
+            width: 360.0,
             power_menu: false,
             power_choice: None,
             battery: None,

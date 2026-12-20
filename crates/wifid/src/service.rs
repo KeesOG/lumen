@@ -23,6 +23,8 @@ use crate::{dhcp, net, wireless, wpa};
 
 /// The saved networks: on encrypted /data, in the directory init makes for the service (its own, 0700).
 const SAVED: &str = "/data/lumen/wifid/networks";
+/// Present while the owner has Wi-Fi turned off (D131): kept across restarts, as the owner left it.
+const TURNED_OFF: &str = "/data/lumen/wifid/off";
 /// A scan of every channel takes a few seconds; the supplicant tells when it is done.
 const SCAN_TIME: Duration = Duration::from_secs(15);
 /// Association, the WPA handshake (with the supplicant's own retries) and DHCP.
@@ -59,13 +61,11 @@ pub fn run() -> Result<(), String> {
         },
     };
     s.publish();
-    match Radio::start(&mut s.saved) {
-        Ok(r) => {
-            println!("wifid: on {}, {} saved networks", r.iface, s.saved.list.len());
-            s.radio = Some(r);
-            s.status.state = State::Searching;
-        }
-        Err(e) => println!("wifid: no Wi-Fi: {e}"),
+    if Path::new(TURNED_OFF).exists() {
+        println!("wifid: turned off by the owner");
+        s.status.state = State::Disabled;
+    } else {
+        s.start();
     }
     s.publish();
     loop {
@@ -305,6 +305,15 @@ impl Service {
                 let r = self.sleep_filter(false);
                 answer(stream, r)
             }
+            // The owner's switch (D131).
+            ["off"] => {
+                let r = self.turn_off();
+                answer(stream, r.map(|()| String::new()));
+            }
+            ["on"] => {
+                let r = self.turn_on();
+                answer(stream, r.map(|()| String::new()));
+            }
             ["scan"] => self.scan(stream),
             ["join", name, rest @ ..] if rest.len() <= 1 => {
                 let name = unhex(name);
@@ -329,6 +338,68 @@ impl Service {
             },
             _ => answer(stream, Err("unknown request".into())),
         }
+    }
+
+    /// Powers the chip, starts the supplicant on it and gives it the saved networks; the status says how it went.
+    fn start(&mut self) {
+        match Radio::start(&mut self.saved) {
+            Ok(r) => {
+                println!("wifid: on {}, {} saved networks", r.iface, self.saved.list.len());
+                self.radio = Some(r);
+                self.set(|s| s.state = State::Searching);
+            }
+            Err(e) => {
+                println!("wifid: no Wi-Fi: {e}");
+                self.set(|s| s.state = State::Off);
+            }
+        }
+    }
+
+    /// The owner turns Wi-Fi off (D131), as Android does: off the network, the supplicant ended, the chip stopped
+    /// through the HAL. Kept so across restarts. Every step is tried; the first failure is the answer.
+    fn turn_off(&mut self) -> Result<(), String> {
+        std::fs::write(TURNED_OFF, b"").map_err(|e| format!("{TURNED_OFF}: {e}"))?;
+        self.answer_all(|_| true, &Err("Wi-Fi was turned off".into()));
+        self.drop_address();
+        self.bssid.clear();
+        let mut first: Result<(), String> = Ok(());
+        let mut keep = |r: Result<(), String>| {
+            if let Err(e) = r {
+                println!("wifid: turning off: {e}");
+                if first.is_ok() {
+                    first = Err(e);
+                }
+            }
+        };
+        if let Some(r) = self.radio.take() {
+            keep(r.ok("DISCONNECT"));
+            keep(r.ctrl.ok(&format!("INTERFACE_REMOVE {}", r.iface)));
+            // The supplicant ends on it; it may close the socket before its "OK", so no answer is no failure.
+            let _ = r.ctrl.request("TERMINATE");
+        }
+        for e in &mut self.saved.list {
+            e.id = None;
+        }
+        match wifihal::Chip::open() {
+            Ok(Some(chip)) => keep(chip.power_off().and_then(|r| r.map_err(|e| e.to_string()))),
+            Ok(None) => {}
+            Err(e) => keep(Err(e)),
+        }
+        self.set(|s| *s = Status { state: State::Disabled, ..Status::default() });
+        first
+    }
+
+    /// The owner turns Wi-Fi on again (D131).
+    fn turn_on(&mut self) -> Result<(), String> {
+        match std::fs::remove_file(TURNED_OFF) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{TURNED_OFF}: {e}")),
+        }
+        if self.radio.is_none() {
+            self.start();
+        }
+        if self.radio.is_some() { Ok(()) } else { Err("the Wi-Fi chip did not start".into()) }
     }
 
     /// Tells the radio that the phone sleeps or is awake; the reply says what the radio made of it.

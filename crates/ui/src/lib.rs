@@ -100,6 +100,10 @@ struct Live {
     kept: Option<([f32; 2], Rect)>,
 }
 
+/// How the light glides to each new reading: quick and without overshoot (a light swinging past where the phone
+/// points would look wrong).
+const LIGHT_SPRING: Spring = Spring { response: 0.12, damping: 1.0 };
+
 /// Where a shadow of blur `blur` sits from its card's centre under `light` (where the light comes from): away from
 /// it, as far as 0.6 of the blur for the light of a scene nobody tilts (from above), more when the light is low.
 fn drop(light: [f32; 2], blur: f32) -> [f32; 2] {
@@ -188,6 +192,8 @@ pub struct Ui<A: App> {
     built: bool,
     /// The last frame moved something (the frame after it must be drawn too: it settles).
     moved: bool,
+    /// The scene's light on its way to the last one measured ([`Ui::set_light`]): x and y, drawn every frame.
+    light: [Value; 2],
     gestures: Recogniser,
     /// What the leading finger is on: its tap message, its drag handler and that view's path.
     tap: Option<A::Msg>,
@@ -257,6 +263,7 @@ impl<A: App> Ui<A> {
             dirty: true,
             built: false,
             moved: false,
+            light: render::LIGHT.map(Value::new),
             gestures: Recogniser::new(8.0 * unit),
             tap: None,
             drag: None,
@@ -525,23 +532,40 @@ impl<A: App> Ui<A> {
 
     /// Brings the scene to time `now_ns`: rebuilds and diffs the view if the state changed, then moves every layer
     /// along its springs. True when the scene changed (draw it); false when it is as last time (draw nothing).
-    /// Turns the scene's one light (D121): glass rims follow it in the renderer, shadows move away from it here,
-    /// at once (the light is smoothed where it is measured). Nothing is laid out again.
+    /// Turns the scene's one light (D121) toward `light`: glass rims follow it in the renderer, shadows move away
+    /// from it here. It glides there on a short spring, a step every frame: a sensor measures more slowly than
+    /// the screen draws, and a light jumping from reading to reading shows. Nothing is laid out again.
     pub fn set_light(&mut self, light: [f32; 2]) {
-        let was = self.scene.light;
-        if was == light {
+        if self.light.iter().zip(light).all(|(v, x)| v.target() == x) {
             return;
         }
-        self.scene.light = light;
-        // (The next frame places the layers and draws.)
+        let t = self.now;
+        for (v, x) in self.light.iter_mut().zip(light) {
+            v.retarget(x, LIGHT_SPRING, t);
+        }
+        // (The next frame moves it and draws.)
         self.moved = true;
+    }
+
+    /// The light where its spring is at `t`: the scene lit from there, the shadows shifted by its turn.
+    fn step_light(&mut self, t: f64) -> bool {
+        let [x, y] = self.light.each_ref().map(|v| v.at(t).0);
+        let len = (x * x + y * y).sqrt();
+        // (Between two directions the springs cut the corner, a little short of length 1: made whole again.)
+        let now = if (len - 1.0).abs() < 1e-3 || len < 1e-3 { [x, y] } else { [x / len, y / len] };
+        let was = self.scene.light;
+        if was == now {
+            return false;
+        }
+        self.scene.light = now;
         for (_, l) in self.live.iter_mut().filter(|(k, _)| k.1 == Role::Shadow) {
             let Some(&Paint::Shadow { blur, .. }) = self.scene.get(l.id).map(|x| x.paint()) else { continue };
-            let (a, b) = (drop(was, blur), drop(light, blur));
+            let (a, b) = (drop(was, blur), drop(now, blur));
             for (v, d) in l.v.iter_mut().zip([b[0] - a[0], b[1] - a[1]]) {
                 v.shift(d);
             }
         }
+        true
     }
 
     pub fn frame(&mut self, now_ns: u64) -> bool {
@@ -583,6 +607,7 @@ impl<A: App> Ui<A> {
             self.dirty = false;
             self.rebuild(t);
         }
+        let lit = self.step_light(t);
         // A dragged view let go is drawn in its place again once it has come to rest.
         if let Some(p) = self.lifted
             && !matches!(self.drag, Some(Target::App(..)))
@@ -595,7 +620,7 @@ impl<A: App> Ui<A> {
                 self.dirty = true;
             }
         }
-        let mut moving = waiting;
+        let mut moving = waiting || lit || self.light.iter().any(|v| !v.settled(t));
         for l in self.live.values().chain(self.dying.iter().map(|(_, l)| l)) {
             moving |= l.v.iter().any(|v| !v.settled(t));
         }
@@ -1507,9 +1532,18 @@ mod tests {
         // Light from straight above, then from the right: the shadow goes left by as much as it dropped.
         u.set_light([0.0, -1.0]);
         u.frame(3016 * MS);
+        u.frame(4000 * MS);
         let (above, _) = shadow(&u);
+        // A new reading: the light glides there, a step each frame (a sensor measures more slowly than the
+        // screen draws), and the frames keep coming until it is there.
         u.set_light([1.0, 0.0]);
-        assert!(u.frame(3032 * MS), "a turn of the light is a frame to draw");
+        assert!(u.frame(4016 * MS), "a turn of the light is a frame to draw");
+        let mid = u.scene.light;
+        assert!(mid[0] > 0.0 && mid[0] < 0.9 && ((mid[0] * mid[0] + mid[1] * mid[1]).sqrt() - 1.0).abs() < 1e-3);
+        assert!(u.frame(4032 * MS));
+        u.frame(5000 * MS);
+        u.frame(5016 * MS);
+        assert!(!u.frame(5032 * MS), "there: nothing more to draw");
         let (right, _) = shadow(&u);
         let k = 0.6 * blur / -render::LIGHT[1];
         assert!((above[0] - at[0] + 0.45 * k).abs() < 0.01, "{at:?} -> {above:?}");

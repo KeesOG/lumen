@@ -196,7 +196,8 @@ pub const NIGHT: Color = [0.085, 0.06, 0.19, 1.0];
 /// The smallest side of anything a finger is meant to hit, in units (WCAG 2.2 asks 24 for AA, 44 for AAA).
 pub const TOUCH_MIN: f32 = 48.0;
 /// Living glass (D121): how far what lies behind a pane is blurred, and how far its edge bends it, in units.
-pub const GLASS: [f32; 2] = [18.0, 10.0];
+/// Clear rather than frosted: what lies behind stays readable, and the bend at the edge shows on it.
+pub const GLASS: [f32; 2] = [12.0, 14.0];
 
 /// How much of its opacity a disabled control keeps (the same in every app and the system, K1 step 2): plainly
 /// out of reach, still readable.

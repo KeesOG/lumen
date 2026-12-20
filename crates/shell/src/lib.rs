@@ -5,6 +5,7 @@ pub mod appdlink;
 pub mod budget;
 pub mod home;
 pub mod keyboard;
+pub mod quick;
 /// Starting an app in its sandbox: appd's (D50 (2)); the shell uses it itself only for `--app` dev runs and the PC.
 pub use appd::launch;
 pub mod remote;
@@ -46,6 +47,10 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         outbox: vec![],
         picker: None,
         picked: None,
+        quick: None,
+        brightness: 1.0,
+        brightness_ask: None,
+        width: w / unit.max(0.1),
         power_menu: false,
         power_choice: None,
         battery: None,

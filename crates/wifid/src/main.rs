@@ -30,6 +30,8 @@ fn main() -> ExitCode {
         ["serve"] => service::run(),
         ["status"] => status(),
         // What the shell says before the phone sleeps and after it woke (W2); here for trying it by hand.
+        // The owner's switch (D131), as the quick panel sends it.
+        [what @ ("off" | "on")] => wifiproto::ask(what).map(|_| println!("Wi-Fi {what}")),
         [what @ ("asleep" | "awake")] => wifiproto::ask(what).map(|r| println!("{what}: {}", r.trim())),
         // What happened to the link and the sleep filter (W2), oldest first: seconds since start, sleep counted.
         ["events"] => wifiproto::ask("events").map(|r| print!("{r}")),
@@ -38,7 +40,9 @@ fn main() -> ExitCode {
         ["join", name, "-"] => join(name, true),
         ["forget", name] => wifiproto::ask(&format!("forget {}", hex(name.as_bytes()))).map(|_| println!("forgotten")),
         _ => {
-            eprintln!("usage: wifid serve | status | scan | join <name> [-] | forget <name> | asleep | awake | events");
+            eprintln!(
+                "usage: wifid serve | status | scan | join <name> [-] | forget <name> | off | on | asleep | awake | events"
+            );
             return ExitCode::from(2);
         }
     };

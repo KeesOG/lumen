@@ -910,6 +910,13 @@ encode/decode) and rewritten in hand-written ARM NEON (SVE where present) wherev
 Each keeps its Rust version as the reference: a test checks both give the same output on random and broken
 input, and the timing goes in docs/BENCH.md. Extras are picked at runtime by HWCAP: one image for every phone
 (D15). Never the crypto primitives: those stay verified libcrux/HACL* (D16). GPU-bound work is not a target.
+Scope (maintainer, 2026-12-20: "only for topics i ask i want assembly. like UI and system"): UI and system code
+(renderer, toolkit, text, shell, init, system services), not dev tools, tests or apps. Rewrites only at logical
+steps and on the maintainer's request ("only assembly rewrites at logical steps and things i ask for"); the first
+is an audit of all UI and system code, measured on the phone, after V1 step 1 (answered as a prompt, 2026-12-20).
+That audit optimises the whole of it as far as it goes, not only by assembly (maintainer: "whole UI and system
+needs to be optimized as much as possible since its always running"): CPU time per frame and when idle, wakeups,
+memory and GPU time of every always-running part, each measured before and after.
 
 **D130 · 2026-12-20 · Motion sensors: one service, two backends (chose the recommended option).** The light on
 glass (D121) follows the phone's tilt. A small Lumen service, `sensors` (its own uid, no capabilities, a measured
@@ -921,3 +928,11 @@ that ship no such module. The service gets the groups the vendor's sensor servic
 D15). It gives out one thing: the light direction on the screen, to the shell's uid alone, and only while the
 screen is on (the sensor is off otherwise). No app sees raw motion (D90: motion data reveals typing and place).
 
+
+**D131 · 2026-12-20 · Quick settings: a glass panel pulled down from the top edge (chose the recommended
+options).** Maintainer: "can you also add a sliding top menu? where there are some quick settings". A finger
+pulling down from the status bar, over the home or any app, draws down a glass panel lit by the one light
+(D121); it follows the finger on a spring and can be caught and pushed back at any point (D122). It holds what
+Lumen controls today: Wi-Fi on/off and its network, a brightness slider, the dark/light look, lock now, the time
+and battery, and a way into Settings. The system draws it (D49); no app reaches it. Not chosen: a system-info
+row (health, storage, developer mode), a minimal set, opening it on the home only.

@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D130
+**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D131
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -10,7 +10,8 @@
 - Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
 - Built: living glass in the renderer (2.5 ms GPU per sky step, BENCH.md); light from the tilt (D130); new home:
-  Today card, search, app library, all glass (V1 step 4 first half, on the phone 12-20).
+  Today card, search, app library, all glass (V1 step 4 first half); quick settings pulled from the top (D131):
+  Wi-Fi, look, lock, Settings, brightness (tests + host shot; Wi-Fi on/off needs wifid requests, next).
 ## Next, in order
 1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
    (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
@@ -21,8 +22,7 @@
    ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. D129 asm hunt: profile hot CPU paths on the phone; NEON at a measured ≥2x, Rust kept as the tested reference.
-6. I8 try notice: done, a real try shot on the phone (12-20). K1: state looks done.
+5. D129 audit after V1 step 1: optimise all UI and system code (CPU, wakeups, memory, GPU; NEON at ≥2x).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

@@ -222,6 +222,7 @@ impl Home {
     /// The screen went off: the lock screen covers everything until the PIN (D84). Each wake starts at the clock:
     /// a pad left open is closed (what was typed wiped), and a check still in flight no longer opens it.
     pub fn lock_now(&mut self) {
+        self.quick = None;
         self.lock = Some(Lock::default());
         self.search = None;
         // init holds the lock (it answers with the state, now locked): the shell only shows it.
@@ -759,7 +760,8 @@ impl Home {
                         format!("Connected to {}", String::from_utf8_lossy(&w.network))
                     }
                     Some(w) if w.state == wifiproto::State::Online => "Connected".into(),
-                    Some(w) if w.state == wifiproto::State::Off => "Off".into(),
+                    Some(w) if w.state == wifiproto::State::Disabled => "Off".into(),
+                    Some(w) if w.state == wifiproto::State::Off => "Not working".into(),
                     Some(_) => "Not connected".into(),
                 };
                 let pin = if state.pin { "The PIN that unlocks this phone" } else { "This phone keeps no PIN" };

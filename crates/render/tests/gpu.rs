@@ -782,6 +782,32 @@ fn glass_shows_what_lies_behind_blurred_lit_from_the_light_and_kept_while_still(
     let (_, tilted) = draw(&ctx, &mut screen, &mut r, &s, None);
     assert!(sum(px(&tilted, 180, 298)) > sum(px(&tilted, 180, 161)), "lit from below now");
     assert_eq!(r.backdrops_made(), 2);
+    // The sheen slides with it over the face, inside the edge's band too: the upper part was brighter lit from
+    // above, the lower part is brighter lit from below.
+    let (up, down) = ((166, 185), (166, 268));
+    assert!(sum(px(&whole, up.0, up.1)) > sum(px(&tilted, up.0, up.1)) + 8, "upper face");
+    assert!(sum(px(&tilted, down.0, down.1)) > sum(px(&whole, down.0, down.1)) + 8, "lower face");
+}
+
+#[test]
+fn glass_fading_in_a_group_stays_see_through() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, _, pane) = glassy(Mode::Beautiful);
+    // The pane arrives in a group (the home fading in after an unlock), half faded in.
+    let g = s.add([20.0, 160.0], [320.0, 140.0], Paint::Group);
+    s.place(pane).unwrap().group = Some(g);
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    s.place(g).unwrap().opacity = 0.5;
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    // The red card under it shows through: not a near-white card over it.
+    let p = px(&shot, 100, 200);
+    assert!(p[0] > 150 && p[1] < 60 && p[2] < 60, "red through the fading pane: {p:?}");
 }
 
 #[test]

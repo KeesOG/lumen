@@ -10,6 +10,11 @@
 /// The least turn worth sending (radians, about 1°): below it no frame is drawn for the light.
 pub const STEP: f32 = 0.017;
 
+/// How much more the light turns than the phone rolls.
+const GAIN: f32 = 3.0;
+/// The most the light turns from where it rests (radians), approached smoothly: never quite to the bottom.
+const MAX_TURN: f32 = 2.6;
+
 /// From gravity (m/s², the phone's axes: x right, y top, z out of the screen) to the light on the screen.
 pub fn from_gravity(g: crate::Gravity, rest: [f32; 2]) -> [f32; 2] {
     let rest = unit(rest).unwrap_or([0.0, -1.0]);
@@ -22,11 +27,15 @@ pub fn from_gravity(g: crate::Gravity, rest: [f32; 2]) -> [f32; 2] {
     let up = [x / len, -y / len];
     let upright = (up[0] * up[0] + up[1] * up[1]).sqrt();
     let Some(dir) = unit(up) else { return rest };
-    // Turned as `rest` is turned from straight up (0, -1): upright, the light is `rest` itself.
-    let (s, c) = (rest[0], -rest[1]);
-    let turned = [dir[0] * c - dir[1] * s, dir[0] * s + dir[1] * c];
+    // How far the light turns from where it rests: the phone's roll made larger (a hand tilts a phone 10-30°, and
+    // a light turned only that much barely moves along a rim: cos 20° is 0.94), easing into its limit, never a
+    // stop. Taken from the roll's sine (`dir[0]`), so it has no seam where the roll wraps (upside down: at rest).
+    // Faded out as the phone lies flat, where the direction of up is noise. Angles are blended, not directions:
+    // two nearly opposite directions blended nearly cancel and the light would flip.
     let w = smoothstep(0.15, 0.5, upright);
-    unit([rest[0] + (turned[0] - rest[0]) * w, rest[1] + (turned[1] - rest[1]) * w]).unwrap_or(rest)
+    let a = MAX_TURN * (GAIN * dir[0] / MAX_TURN).tanh() * w;
+    let (s, c) = a.sin_cos();
+    unit([rest[0] * c - rest[1] * s, rest[0] * s + rest[1] * c]).unwrap_or(rest)
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -74,13 +83,28 @@ mod tests {
         assert!(near(from_gravity([0.0, 9.8, 0.0], REST), r));
         // Flat on a table: up is out of the screen; the design's light.
         assert!(near(from_gravity([0.3, 0.1, 9.8], REST), r));
-        // Turned a quarter to the left (its top to the left: up is the phone's +x, the screen's right)... the light
-        // comes from the right, turned as at rest.
-        let l = from_gravity([9.8, 0.0, 0.0], REST);
-        assert!(near(l, [0.893, -0.45]), "{l:?}");
-        // Upside down: from below.
-        let l = from_gravity([0.0, -9.8, 0.0], REST);
-        assert!(near(l, [0.45, 0.893]), "{l:?}");
+        // Rolled 10° (its top to the left: up leans to the phone's +x): the light turns about three times that,
+        // clockwise on the screen, so a hand's small tilt shows along the rims.
+        let a = 10f32.to_radians();
+        let l = from_gravity([9.8 * a.sin(), 9.8 * a.cos(), 0.0], REST);
+        assert!((turn(l, r) - 3.0 * a).abs() < 0.02 && l[0] > r[0], "{l:?}");
+        // Upside down: no seam where the roll wraps, the light at rest.
+        assert!(near(from_gravity([0.0, -9.8, 0.0], REST), r));
+        // Smooth all the way round and as the phone is laid flat: no step between nearby readings.
+        let mut last = from_gravity([0.0, 9.8, 0.0], REST);
+        for i in 1..=3600 {
+            let a = (i as f32 / 10.0).to_radians();
+            let l = from_gravity([9.8 * a.sin(), 9.8 * a.cos(), 0.0], REST);
+            assert!(turn(l, last) < 0.02, "at {i}: {last:?} -> {l:?}");
+            last = l;
+        }
+        let mut last = from_gravity([3.0, 3.0, 0.0], REST);
+        for i in 1..=1000 {
+            let z = i as f32 / 100.0;
+            let l = from_gravity([3.0, 3.0, z], REST);
+            assert!(turn(l, last) < 0.02, "laying it flat, z {z}: {last:?} -> {l:?}");
+            last = l;
+        }
         // No reading worth the name: the design's light.
         assert!(near(from_gravity([0.0, 0.0, 0.0], REST), r));
         assert!(near(from_gravity([f32::NAN, 9.8, 0.0], REST), r));

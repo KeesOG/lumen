@@ -7,7 +7,8 @@
 //!
 //! Requests: `status`, `scan`, `join <name> [<password>]`, `connect <name>` (a saved one), `forget <name>`, names
 //! and passwords in hex (any bytes, no spaces to quote); `asleep` and `awake` (W2, D120): the shell says so before
-//! the phone sleeps and after it woke for good, and the radio passes on only this phone's packets in between. A reply's first line is `ok` or `error <why>`; a scan adds one `net` line per network.
+//! the phone sleeps and after it woke for good, and the radio passes on only this phone's packets in between;
+//! `off` and `on` (D131): the owner turns Wi-Fi off (the chip powered down, kept so across restarts) or on. A reply's first line is `ok` or `error <why>`; a scan adds one `net` line per network.
 //! Both sides read what the other wrote as foreign bytes: checked parsing, never a panic.
 // AUDIT S22: this crate reads foreign bytes, so the compiler holds the rule (tests are exempt).
 #![cfg_attr(
@@ -36,6 +37,8 @@ pub enum State {
     /// No Wi-Fi: no chip, or it failed to start.
     #[default]
     Off,
+    /// Turned off by the owner (D131): the chip is powered down until they turn it on.
+    Disabled,
     /// On, looking for a saved network.
     Searching,
     /// Joining a network or asking it for an address.
@@ -48,6 +51,7 @@ impl State {
     pub fn word(self) -> &'static str {
         match self {
             State::Off => "off",
+            State::Disabled => "disabled",
             State::Searching => "searching",
             State::Joining => "joining",
             State::Online => "online",
@@ -55,7 +59,9 @@ impl State {
     }
 
     fn parse(w: &str) -> Option<State> {
-        [State::Off, State::Searching, State::Joining, State::Online].into_iter().find(|s| s.word() == w)
+        [State::Off, State::Disabled, State::Searching, State::Joining, State::Online]
+            .into_iter()
+            .find(|s| s.word() == w)
     }
 }
 
@@ -223,6 +229,8 @@ mod tests {
         assert_eq!(s.bars(), 2);
         let off = Status::default();
         assert_eq!(Status::parse(&off.text()), Some(off));
+        let disabled = Status { state: State::Disabled, ..Status::default() };
+        assert_eq!(Status::parse(&disabled.text()), Some(disabled));
     }
 
     #[test]

@@ -56,6 +56,7 @@ struct Args {
     wifi: Option<u8>,
     /// The network list open from the start (UI shots).
     wifi_list: bool,
+    quick: bool,
     /// Host shots: the password sheet open over the list, this typed.
     wifi_join: Option<String>,
     /// Seconds without a touch before the screen turns off (D70; default 60).
@@ -806,6 +807,7 @@ fn args() -> Result<Args, String> {
         battery: None,
         wifi: None,
         wifi_list: false,
+        quick: false,
         wifi_join: None,
         screen_off: 60,
         awake: false,
@@ -827,6 +829,7 @@ fn args() -> Result<Args, String> {
             "--pick" => a.pick = true,
             "--watch" => a.watch = true,
             "--wifi-list" => a.wifi_list = true,
+            "--quick" => a.quick = true,
             "--wifi-join" => {
                 a.wifi_join = Some(next()?);
                 i += 1;
@@ -1006,6 +1009,10 @@ fn run(a: Args) -> Result<(), String> {
             Err(e) => println!("battery  no kernel events ({e}): read each minute"),
         }
     }
+    // Dev (shots): quick settings open (D131).
+    if a.quick {
+        ui.with(|h| h.quick = Some(shell::quick::Quick { open: true, ..Default::default() }));
+    }
     // Wi-Fi (W1): the service's status, read now and whenever it replaces it (inotify on its directory).
     if let Some(bars) = a.wifi {
         let dbm = [-90, -75, -65, -50][usize::from(bars)];
@@ -1048,6 +1055,13 @@ fn run(a: Args) -> Result<(), String> {
         }
     }
     let mut sleep = Power::new(&a);
+    // The quick panel's slider starts where the backlight is (D131).
+    if let Some(p) = &sleep
+        && let Some(l) = &p.light
+    {
+        let share = (l.get().unwrap_or(p.level) as f32 / l.max.max(1) as f32).clamp(0.0, 1.0);
+        ui.with(|h| h.brightness = share);
+    }
     if let Some(p) = &mut sleep
         && let Some(s) = p.suspend.take()
     {
@@ -1178,6 +1192,19 @@ fn run(a: Args) -> Result<(), String> {
         }
         let off = sleep.as_ref().is_some_and(Power::off);
         power_menu(&mut ui, sleep.as_mut(), off);
+        // The quick panel's slider (D131): the backlight's level, kept as the level it comes back to after a dim.
+        if let Some(share) = ui.app.brightness_ask {
+            ui.with(|h| h.brightness_ask = None);
+            if let Some(p) = sleep.as_mut()
+                && let Some(l) = &p.light
+            {
+                let level = ((l.max as f32 * share).round() as u32).clamp(1, l.max.max(1));
+                p.level = level;
+                if !off && let Err(e) = l.set(level) {
+                    slog!("backlight: {e}");
+                }
+            }
+        }
         if let Some(ask) = ui.app.wifi_ask.clone() {
             ui.with(|h| h.wifi_ask = None);
             ask_wifi(ask, a.wifi.is_some(), &ask_tx, &mut sources);
@@ -1621,7 +1648,13 @@ fn ask_wifi(ask: home::WifiAsk, fake: bool, tx: &Tx, sources: &mut Sources) {
         home::WifiAsk::Connect(n) => format!("connect {}", hex(n)),
         home::WifiAsk::JoinOpen(n) => format!("join {}", hex(n)),
         home::WifiAsk::Join(n, p) => format!("join {} {}", hex(n), hex(p.as_bytes())),
+        home::WifiAsk::Power(true) => "on".to_string(),
+        home::WifiAsk::Power(false) => "off".to_string(),
     };
+    if fake && let home::WifiAsk::Power(_) = ask {
+        let _ = tx.send(Wake::WifiAnswer(ask, Ok(String::new())));
+        return;
+    }
     if !(fake && ask == home::WifiAsk::Scan) {
         // Sent now, answered as an event (FL3): a scan takes seconds.
         return sources.ask(wifiproto::begin(&line), Asked::Wifi(ask), wifiproto::ANSWER_TIME);
@@ -1652,6 +1685,14 @@ fn ask_wifi(ask: home::WifiAsk, fake: bool, tx: &Tx, sources: &mut Sources) {
 fn wifi_answer(h: &mut Home, ask: &home::WifiAsk, r: Result<String, String>) {
     if let home::WifiAsk::Join(..) = ask {
         return h.joined(r);
+    }
+    // The switch (D131): shown at once; the service's status file says the truth right after.
+    if let home::WifiAsk::Power(on) = ask {
+        match r {
+            Ok(_) => h.wifi_switched(*on),
+            Err(e) => slog!("wifi: turning {}: {e}", if *on { "on" } else { "off" }),
+        }
+        return;
     }
     let Some(sheet) = &mut h.wifi_sheet else { return };
     match (ask, r) {
