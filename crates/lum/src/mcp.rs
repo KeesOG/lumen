@@ -165,7 +165,8 @@ fn call_tool(tcp: Option<&str>, name: &str, a: &Value) -> Value {
 const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
-const INSTRUCTIONS: &str = "Tools to inspect and drive a Lumen OS phone connected over USB.";
+const INSTRUCTIONS: &str =
+    "Tools to inspect and drive a Lumen OS phone, over USB or (LUM_NET / LUM_NET_FILE) over Wi-Fi.";
 
 type RpcError = (i64, String, Value);
 

@@ -2,7 +2,8 @@
   "mcpServers": {
     "lumen": {
       "command": "cargo",
-      "args": ["run", "-q", "-p", "lum", "--", "mcp"]
+      "args": ["run", "-q", "-p", "lum", "--", "mcp"],
+      "env": { "LUM_NET_FILE": ".private/phone-ip" }
     }
   }
 }

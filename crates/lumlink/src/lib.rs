@@ -26,9 +26,18 @@ pub struct Conn {
 /// `net:HOST:PORT`). Without it an address is a plain TCP one (lumd on this machine).
 pub const NET: &str = "net:";
 
-/// The phone's address on a network from the environment (`LUM_NET=HOST[:PORT]`), in the form [`open`] takes.
+/// The phone's address on a network from the environment, in the form [`open`] takes: `LUM_NET=HOST[:PORT]`,
+/// else the first line of the file `LUM_NET_FILE` names (so a launcher such as `.mcp.json` can point at the
+/// address without holding it). A missing or empty file means: not on a network (USB).
 pub fn net_from_env() -> Option<String> {
-    std::env::var("LUM_NET").ok().filter(|a| !a.is_empty()).map(|a| format!("{NET}{a}"))
+    let file = || std::fs::read_to_string(std::env::var_os("LUM_NET_FILE")?).ok();
+    let addr = std::env::var("LUM_NET").ok().filter(|a| !a.is_empty()).or_else(|| first_line(&file()?));
+    addr.map(|a| format!("{NET}{a}"))
+}
+
+/// The first line of `text`, trimmed; `None` when it is empty.
+fn first_line(text: &str) -> Option<String> {
+    Some(text.lines().next()?.trim()).filter(|l| !l.is_empty()).map(str::to_string)
 }
 
 /// How long connecting and the key exchange may take on a network.
@@ -279,6 +288,19 @@ pub fn try_call(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod addr_tests {
+    use super::first_line;
+
+    #[test]
+    fn address_file_first_line() {
+        assert_eq!(first_line("10.0.0.7\n").as_deref(), Some("10.0.0.7"));
+        assert_eq!(first_line("  host:5040 \nsecond\n").as_deref(), Some("host:5040"));
+        assert_eq!(first_line(""), None);
+        assert_eq!(first_line("\nlater"), None);
     }
 }
 

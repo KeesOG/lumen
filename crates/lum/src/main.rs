@@ -50,7 +50,7 @@ const USAGE: &str = "usage: lum [--net HOST | --tcp HOST:PORT] [--auth] <command
                           logs, tap, swipe, key, input, push, pull, reboot). Add to Claude Code: claude mcp add lumen -- lum mcp
   udev                    print the udev rule that lets your user open Lumen phones
 Env: LUM_NET=HOST the phone on the network instead of USB (encrypted, this computer's key must be allowed on the
-phone); LUM_TCP=HOST:PORT a plain connection (lumd on this machine, 127.0.0.1:5038); LUM_KEY=FILE another key
+phone; LUM_NET_FILE=FILE: the address is the file's first line); LUM_TCP=HOST:PORT a plain connection (lumd on this machine, 127.0.0.1:5038); LUM_KEY=FILE another key
 than ~/.config/lumen/host-key (made on first use).";
 
 /// `--auth`: sign in even when the bridge is open.
