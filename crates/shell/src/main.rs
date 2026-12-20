@@ -42,6 +42,8 @@ struct Args {
     finish: bool,
     /// Start on the simpler glass (D121), to see and measure it.
     glass_lite: bool,
+    /// `--tilt X,Y`: the light's direction as the phone's tilt would set it (host shots, D121).
+    tilt: Option<[f32; 2]>,
     apps: Vec<(String, String)>,
     /// `--icon NAME=FILE`: an icon file for an `--app` tile (dev, D86).
     icons: Vec<(String, std::rc::Rc<lumicon::Icon>)>,
@@ -801,6 +803,7 @@ fn args() -> Result<Args, String> {
         host: false,
         finish: false,
         glass_lite: false,
+        tilt: None,
         apps: vec![],
         icons: vec![],
         play: None,
@@ -845,6 +848,15 @@ fn args() -> Result<Args, String> {
             }
             "--finish" => a.finish = true,
             "--glass-lite" => a.glass_lite = true,
+            "--tilt" => {
+                let v = next()?;
+                let (x, y) = v.split_once(',').ok_or("--tilt X,Y")?;
+                let p = |s: &str| s.trim().parse::<f32>().map_err(|_| "--tilt X,Y");
+                let (x, y) = (p(x)?, p(y)?);
+                let n = (x * x + y * y).sqrt();
+                a.tilt = Some(if n > 0.0 { [x / n, y / n] } else { [0.0, 0.0] });
+                i += 1;
+            }
             "--host" => {
                 a.host = true;
                 a.want = Want::Memory(720, 1560);
@@ -1138,7 +1150,7 @@ fn run(a: Args) -> Result<(), String> {
     let mut sky = shell::sky::Background::find(&ui.scene);
     // Shown for the first time: it moves as if just woken.
     let mut was_off = true;
-    let mut light_to: Option<[f32; 2]> = None;
+    let mut light_to: Option<[f32; 2]> = a.tilt;
     // A PC run's developer mode (its fake PIN answers).
     let mut fake_dev = false;
     // What init says about the PIN and the lock, before the first frame (D84): init holds the lock, so a shell
