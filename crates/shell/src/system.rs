@@ -223,7 +223,7 @@ impl Home {
     /// a pad left open is closed (what was typed wiped), and a check still in flight no longer opens it.
     pub fn lock_now(&mut self) {
         self.lock = Some(Lock::default());
-        self.drag = None;
+        self.search = None;
         // init holds the lock (it answers with the state, now locked): the shell only shows it.
         self.pin_ask = Some((PinFor::State, pinproto::Request::Lock));
     }

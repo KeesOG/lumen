@@ -197,6 +197,10 @@ void main() {
   o = u_bgr > 0.5 ? t.bgra : t;
 }";
 
+/// A cache's version before its first painting: no layer's (they count up from 0), so it is stale until painted
+/// and a backdrop made from it is made again once it is.
+const UNPAINTED: u64 = u64::MAX;
+
 struct Cached {
     tex: GLuint,
     fbo: GLuint,
@@ -694,8 +698,21 @@ impl Gles {
                 self.release(&old);
             }
             let (tw, th) = (texels.min(i32::MAX as u32) as i32, rows.min(i32::MAX as u32) as i32);
-            let cc =
-                Cached { tex, fbo: 0, x: 0, y: 0, w, h, tw, th, page: None, borrowed: true, version: 0, mode, used };
+            let cc = Cached {
+                tex,
+                fbo: 0,
+                x: 0,
+                y: 0,
+                w,
+                h,
+                tw,
+                th,
+                page: None,
+                borrowed: true,
+                version: UNPAINTED,
+                mode,
+                used,
+            };
             self.cache.insert(id, cc);
             return Ok(());
         }
@@ -723,10 +740,38 @@ impl Gles {
             };
             let Some(p) = self.pages.get(i) else { return Err("page lost".into()) };
             let (tex, fbo) = (p.tex, p.fbo);
-            Cached { tex, fbo, x, y, w, h, tw: PAGE, th: PAGE, page: Some(i), borrowed: false, version: 0, mode, used }
+            Cached {
+                tex,
+                fbo,
+                x,
+                y,
+                w,
+                h,
+                tw: PAGE,
+                th: PAGE,
+                page: Some(i),
+                borrowed: false,
+                version: UNPAINTED,
+                mode,
+                used,
+            }
         } else {
             let (tex, fbo) = self.target(w, h)?;
-            Cached { tex, fbo, x: 0, y: 0, w, h, tw: w, th: h, page: None, borrowed: false, version: 0, mode, used }
+            Cached {
+                tex,
+                fbo,
+                x: 0,
+                y: 0,
+                w,
+                h,
+                tw: w,
+                th: h,
+                page: None,
+                borrowed: false,
+                version: UNPAINTED,
+                mode,
+                used,
+            }
         };
         self.cache.insert(id, cc);
         Ok(())
@@ -1023,8 +1068,12 @@ impl Gles {
                 [region.x, region.y, region.w, region.h, down].map(f32::to_bits).hash(&mut hs);
                 for (uid, u, _) in &under {
                     let clip = u.clip.map(|c| [c.x, c.y, c.w, c.h].map(f32::to_bits));
-                    (uid, scene.version_of(*uid, u), u.at.map(f32::to_bits), u.size.map(f32::to_bits)).hash(&mut hs);
-                    (u.scale.to_bits(), u.opacity.to_bits(), clip, self.cache.contains_key(uid)).hash(&mut hs);
+                    // What its cache holds now, not what the scene wants it to be: a layer not painted yet this
+                    // frame (painted ahead later, or waiting for room) is used as it is, and its painting must
+                    // then make the backdrop again.
+                    let held = self.cache.get(uid).map(|cc| (cc.version, cc.used.map(f32::to_bits)));
+                    (uid, held, u.at.map(f32::to_bits), u.size.map(f32::to_bits)).hash(&mut hs);
+                    (u.scale.to_bits(), u.opacity.to_bits(), clip).hash(&mut hs);
                 }
                 let key = hs.finish();
                 out.insert(i, id);

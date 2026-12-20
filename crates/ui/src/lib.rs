@@ -117,7 +117,8 @@ struct Group {
     /// Leaving: its layers go with it when it has faded out.
     leaving: bool,
     /// Faded in, it stays whole (composed as one layer, its members not) until something in it changes: then it
-    /// splits into its members, which shows the same pixels. What it held when it came to rest.
+    /// splits into its members, which shows the same pixels (at once if it holds glass, which a group cannot show).
+    /// What it held when it came to rest.
     rest: Option<u64>,
     /// The renderer is still painting it ahead (D36): it stays hidden, its fade not started.
     waiting: bool,
@@ -684,6 +685,12 @@ impl<A: App> Ui<A> {
             layer.live = !g.leaving || g.stage == 2;
             self.scene.resize(g.id, [(x1 - x0).max(1.0), (y1 - y0).max(1.0)]);
             if g.stage == 2 && !g.leaving && g.fade.settled(t) {
+                // Glass cannot stay inside one: in a group's picture it is a card of its tint, not glass (D121).
+                let glass = self.scene.members(g.id).any(|(_, m)| matches!(m.paint(), Paint::Glass { .. }));
+                if glass {
+                    ended.push((g.id, false));
+                    continue;
+                }
                 let held = self.scene.get(g.id).map(|l| self.scene.version_of(g.id, l));
                 match g.rest {
                     None => g.rest = held,
@@ -1457,6 +1464,39 @@ mod tests {
         let dmg = render::damage(&rest, &u.scene.record(), Rect::new(0.0, 0.0, 360.0, 640.0));
         let label = u.scene.layers().last().unwrap().1.bounds();
         assert!(dmg.len() == 1 && dmg[0].contains(&label.inner()) && dmg[0].area() < label.area() * 2.0, "{dmg:?}");
+    }
+
+    /// A pane of glass that comes and goes (D121).
+    struct Pane(bool, FontRef);
+    impl App for Pane {
+        type Msg = ();
+        fn update(&mut self, _: ()) {
+            self.0 = !self.0;
+        }
+        fn view(&self) -> View<()> {
+            let pane = column(vec![text("Today", &self.1, 14.0).key(3)])
+                .size(200.0, 80.0)
+                .glass([1.0, 1.0, 1.0, 0.1], 20.0, 12.0, 8.0)
+                .key(2);
+            column(if self.0 { vec![pane] } else { vec![] }).padding(20.0).key(1)
+        }
+    }
+
+    #[test]
+    fn glass_that_faded_in_is_glass_again_not_a_group_picture() {
+        let mut u = Ui::new(Pane(false, inter()), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        u.send(());
+        u.frame(10 * MS);
+        let group = |u: &Ui<Pane>| u.scene.layers().any(|(_, l)| matches!(l.paint(), Paint::Group));
+        assert!(group(&u), "it fades in as a group (D35)");
+        u.frame(26 * MS);
+        u.frame(3000 * MS);
+        u.frame(3016 * MS);
+        // At rest a group would stay whole, but its picture shows glass as a card of its tint: it splits.
+        assert!(!group(&u));
+        let pane = u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Glass { .. })).unwrap().1;
+        assert!(pane.group.is_none() && pane.opacity == 1.0);
     }
 
     #[test]

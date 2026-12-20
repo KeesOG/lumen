@@ -6,7 +6,7 @@
 //! banner warns once when the battery runs low and again when it is nearly empty.
 
 use style::{Elevation, Radius, Role, Space, TextRole};
-use ui::{App, Cross, Drag, FontRef, Main, Phase, Size, Spring, View, column, list, row, spacer, stack, text};
+use ui::{App, Cross, Drag, FontRef, Main, Size, View, column, list, row, spacer, stack, text};
 
 /// The dev demo's built-in tiles (`--demo`): never on a phone's home (D85).
 pub const APPS: [(&str, [f32; 3]); 16] = [
@@ -42,10 +42,9 @@ const ICON_COLOURS: [[f32; 3]; 8] = [
     [0.84, 0.34, 0.70],
     [0.58, 0.40, 0.90],
 ];
-/// Room on the home: the dock's four and five rows of four.
-pub const GRID: usize = 24;
+/// The most apps the library holds (D123: it scrolls; a bound on what the shell keeps, not on the screen).
+pub const LIBRARY_MAX: usize = 512;
 /// Apps in the dock (the first ones, once there are more than this).
-pub const DOCK: usize = 4;
 /// An icon's side and corner (units).
 const ICON: f32 = 60.0;
 const ICON_CORNER: f32 = 17.0;
@@ -118,7 +117,7 @@ impl Tile {
 }
 
 /// The home's apps: installed ones first, then `--app` programs (name, program); with `demo`, the built-in tiles
-/// too (an `--app` program takes the place of the built-in tile of its name); at most [`GRID`]. `icons`: icons for
+/// too (an `--app` program takes the place of the built-in tile of its name); at most [`LIBRARY_MAX`]. `icons`: icons for
 /// `--app` programs by name (dev).
 pub fn tiles(
     installed: &[Own],
@@ -157,10 +156,10 @@ pub fn tiles(
         icon: settings_icon.clone(),
     });
     let built_in = dev.chain(built_in).chain(settings);
-    // The `--app` tiles stay on the grid however many apps are installed (the dev script taps them).
+    // The `--app` tiles stay in the library however many apps are installed (the dev script taps them).
     let mut all: Vec<Tile> = own.chain(built_in).collect();
     // Over the room, the last built-in tile goes first, then the last installed app.
-    while all.len() > GRID {
+    while all.len() > LIBRARY_MAX {
         let last = |k: fn(&Kind) -> bool| all.iter().rposition(|t| k(&t.kind));
         let Some(i) = last(|k| *k == Kind::Demo).or(last(|k| matches!(k, Kind::Installed(_)))) else { break };
         all.remove(i);
@@ -188,13 +187,12 @@ pub struct Home {
     pub date: String,
     /// The open app window.
     pub open: Option<usize>,
-    /// The tile under a finger, and how far it has been dragged (units).
-    pub drag: Option<(usize, f32, f32)>,
-    /// Taps and drags handled (for logs).
+    /// Taps handled (for logs).
     pub taps: u32,
-    pub drags: u32,
-    /// The grid's tiles.
+    /// The library's apps (D123), in the order they came.
     pub tiles: Vec<Tile>,
+    /// The library's search: open (the keyboard up) with what is typed.
+    pub search: Option<Search>,
     /// The running app's committed UI, shown in its window.
     pub remote: Option<crate::remote::Shown>,
     /// Tap tags for the running app, sent by the main loop.
@@ -293,6 +291,20 @@ pub fn fan_pixels(bars: u8, dot_lit: bool, unit: f32, lit: [f32; 3], dim: [f32; 
 
 impl Home {
     /// Tile `t`'s own icon in pixels (D86): drawn once at this screen's size, then kept.
+    /// The library's apps as shown: by name, those whose name holds what is searched (any case).
+    pub fn found(&self) -> Vec<usize> {
+        let q = self.search.as_ref().map(|s| s.text.to_lowercase()).unwrap_or_default();
+        let mut found: Vec<(String, usize)> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.name.to_lowercase(), i))
+            .filter(|(name, _)| name.contains(q.trim()))
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, i)| i).collect()
+    }
+
     fn app_icon(&self, t: &Tile) -> Option<render::Pixels> {
         let icon = t.icon.as_ref()?;
         let mut drawn = self.app_icons.borrow_mut();
@@ -340,6 +352,17 @@ pub const STATUS: u64 = 4000;
 pub const BANNER: u64 = 4100;
 /// The try notice on the home screen (D102, task I8).
 pub const TRY_NOTE: u64 = 4200;
+/// The home's Today card, its search field and keyboard, and its library (D123).
+pub const TODAY: u64 = 4300;
+pub const SEARCH: u64 = 4310;
+pub const SEARCH_KEYS: u64 = 4320;
+pub const LIBRARY: u64 = 4330;
+
+/// The battery in words for the Today card: its charge, and whether it is charging.
+fn power_words(b: &battery::Battery) -> Option<String> {
+    let p = b.percent?;
+    Some(if b.plugged { format!("Battery {p}%, charging") } else { format!("Battery {p}%") })
+}
 
 /// The try notice's words: what this is and when the phone goes back to its own system; in the last minute,
 /// that it is about to.
@@ -693,7 +716,9 @@ fn size_text(n: u64) -> String {
 pub enum Msg {
     Open(usize),
     Close,
-    Drag(usize, Drag),
+    /// The library's search field tapped, and its Cancel.
+    SearchOpen,
+    SearchClose,
     /// A tap on a node of the app's UI that carries this tag.
     Remote(u32),
     /// The picker's answer: a file's index, or none.
@@ -765,6 +790,13 @@ impl std::fmt::Debug for WifiAsk {
     }
 }
 
+/// The library's search (D123): what is typed, and its keyboard.
+#[derive(Clone, Default, PartialEq)]
+pub struct Search {
+    pub text: String,
+    pub keyboard: crate::keyboard::Keyboard,
+}
+
 /// The password sheet for a new network (D81): what is typed stays here until Join hands it to wifid.
 #[derive(Clone, Default, PartialEq)]
 pub struct JoinSheet {
@@ -820,6 +852,8 @@ impl App for Home {
             Msg::Open(i) => {
                 self.taps += 1;
                 self.open = Some(i);
+                // The window takes the screen: the search and its keyboard step away.
+                self.search = None;
             }
             Msg::Close => {
                 self.taps += 1;
@@ -853,6 +887,15 @@ impl App for Home {
                     self.wifi_ask = Some(WifiAsk::JoinOpen(n.name.clone()));
                 } else {
                     self.join = Some(JoinSheet { name: n.name.clone(), ..Default::default() });
+                }
+            }
+            Msg::Key(k) if self.join.is_none() => {
+                let Some(s) = &mut self.search else { return };
+                // Enter opens the first app found.
+                if s.keyboard.press(k, &mut s.text, 40)
+                    && let Some(&i) = self.found().first()
+                {
+                    self.update(Msg::Open(i));
                 }
             }
             Msg::Key(k) => {
@@ -903,13 +946,15 @@ impl App for Home {
             | Msg::Forget
             | Msg::FirstNext
             | Msg::FirstDone => {}
-            Msg::Drag(i, d) => {
-                if d.phase == Phase::End {
-                    self.drags += 1;
-                    self.drag = None;
-                } else {
-                    self.drag = Some((i, d.dx, d.dy));
+            Msg::SearchOpen => {
+                self.taps += 1;
+                if self.search.is_none() {
+                    self.search = Some(Search::default());
                 }
+            }
+            Msg::SearchClose => {
+                self.taps += 1;
+                self.search = None;
             }
         }
     }
@@ -919,22 +964,14 @@ impl App for Home {
     }
 
     fn view(&self) -> View<Msg> {
-        // The date, large, floating on the sky (the time is in the status bar).
-        let (day, rest) = self.date.split_once(", ").unwrap_or((&self.date, ""));
-        // The home screen lies on the wallpaper: the dark style's glass roles.
+        // The home (D123): glass cards on the sky, then every app in one library with search first. The home
+        // screen lies on the wallpaper: the dark style's glass roles.
         let n = &self.night;
-        let header = column(vec![
-            text(day.to_string(), &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlassDim)),
-            text(rest.to_string(), &self.semibold, n.text(TextRole::Display).size).color(n.color(Role::OnGlass)),
-        ])
-        .spacing(2.0)
-        .padding_each(10.0, 0.0, 10.0, 0.0)
-        .key(1);
-        let icon = |i: usize, labelled: bool| -> View<Msg> {
+        let glass = |v: View<Msg>, r: Radius| {
+            v.glass(n.color(Role::GlassStrong), n.radius(r), style::GLASS[0], style::GLASS[1])
+        };
+        let icon = |i: usize| -> View<Msg> {
             let Some(t) = self.tiles.get(i) else { return spacer().grow(1.0) };
-            // Picked up, an icon brightens (and fades back to its colour when it lands).
-            let held = self.drag.is_some_and(|(j, _, _)| j == i);
-            let c = if held { t.colour.map(|x| x + (1.0 - x) * 0.18) } else { t.colour };
             let inside = match self.app_icon(t) {
                 // The app's own icon, drawn at the screen's pixels; the card under it gives the shadow.
                 Some(p) => row(vec![]).size(p.width as f32 / self.unit, p.height as f32 / self.unit).pixels(p),
@@ -944,89 +981,140 @@ impl App for Home {
                     text(initial, &self.semibold, 27.0).color(n.color(Role::OnGlass))
                 }
             };
+            let c = t.colour;
             let face = column(vec![inside]).cross(Cross::Center).main(Main::Center).size(ICON, ICON).fill(
                 [c[0], c[1], c[2], 1.0],
                 ICON_CORNER,
                 5.0,
             );
-            let mut items = vec![face];
-            if labelled {
-                items.push(
-                    text(t.name.clone(), &self.regular, n.text(TextRole::Small).size)
-                        .color(n.color(Role::OnGlass))
-                        .align(ui::Align::Center)
-                        .width(Size::Grow(1.0)),
-                );
-            }
+            let name = text(t.name.clone(), &self.regular, n.text(TextRole::Small).size)
+                .color(n.color(Role::OnGlass))
+                .align(ui::Align::Center)
+                .width(Size::Grow(1.0));
             // The whole cell takes the tap (wider than the icon, ≥ 48 px).
-            let mut v = column(items)
+            let mut v = column(vec![face, name])
                 .cross(Cross::Center)
                 .main(Main::Center)
                 .spacing(7.0)
                 .grow(1.0)
                 .key(100 + i as u64)
-                .on_tap(Msg::Open(i))
-                .on_drag(move |d| Msg::Drag(i, d));
-            if let Some((j, dx, dy)) = self.drag
-                && j == i
-            {
-                v = v.offset(dx, dy).scale(1.08).spring(Spring::NONE);
-            }
+                .on_tap(Msg::Open(i));
             if self.open == Some(i) {
                 // Its window has taken over: the icon steps back.
                 v = v.scale(0.9).opacity(0.4);
             }
             v
         };
-        // The dock takes the first four once there are more apps than it holds; until then all have their names
-        // in the grid, and there is no empty dock.
-        let docked = if self.tiles.len() > DOCK { DOCK } else { 0 };
-        let rest = self.tiles.len() - docked;
-        let rows = rest.div_ceil(4);
-        let grid = column(
-            (0..rows).map(|r| row((0..4).map(|c| icon(docked + r * 4 + c, true)).collect()).spacing(4.0)).collect(),
-        )
-        .spacing(22.0)
-        .key(2);
-        // The dock: frosted glass, the sky showing through it, its icons without names.
-        let dock = row((0..DOCK).map(|i| if i < docked { icon(i, false) } else { spacer().grow(1.0) }).collect())
-            .cross(Cross::Center)
-            .spacing(4.0)
-            .padding_each(10.0, 0.0, 10.0, 0.0)
-            .height(Size::Fixed(88.0))
-            .glass(n.color(Role::GlassStrong), n.radius(Radius::Xl), style::GLASS[0], style::GLASS[1])
-            .key(3);
-        // A try: a calm notice above the date (it moves the apps down, never covers them).
-        let header = match self.try_left {
-            Some(left) => {
-                let (title, when) = try_words(left);
-                let ending = left <= 60;
-                let dot = row(vec![]).size(10.0, 10.0).fill(n.color(Role::Warning), 5.0, 0.0);
-                let words = column(vec![
-                    text(title, &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlass)),
-                    text(when, &self.regular, n.text(TextRole::Label).size).color(n.color(if ending {
-                        Role::OnGlass
-                    } else {
-                        Role::OnGlassDim
-                    })),
-                ])
-                .spacing(2.0)
-                .grow(1.0);
-                let note = row(vec![dot, words])
-                    .cross(Cross::Center)
-                    .spacing(14.0)
-                    .padding_each(18.0, 12.0, 18.0, 12.0)
-                    .glass(n.color(Role::GlassStrong), n.radius(Radius::L), style::GLASS[0], style::GLASS[1])
-                    .key(TRY_NOTE);
-                column(vec![note, header]).spacing(18.0).key(TRY_NOTE + 1)
-            }
-            None => header,
-        };
-        let mut parts = vec![header, grid, spacer().grow(1.0)];
-        if docked > 0 {
-            parts.push(dock);
+
+        // Today: the system's own card, the date and what the phone knows itself. Apps' cards (data in a fixed
+        // shape the system draws) come with the app life cycle (D96).
+        let (day, date) = self.date.split_once(", ").unwrap_or((&self.date, ""));
+        let mut lines = vec![
+            text(day.to_string(), &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlassDim)),
+            text(date.to_string(), &self.semibold, n.text(TextRole::Display).size).color(n.color(Role::OnGlass)),
+        ];
+        if let Some(w) = self.battery.as_ref().and_then(power_words) {
+            lines.push(text(w, &self.regular, n.text(TextRole::Label).size).color(n.color(Role::OnGlassDim)));
         }
-        let home = column(parts).padding_each(14.0, 58.0, 14.0, 14.0).spacing(30.0).key(10);
+        let today = glass(column(lines).spacing(3.0).padding_each(22.0, 18.0, 22.0, 20.0), Radius::Xl).key(TODAY);
+
+        // Search first: a tap on the field brings the keyboard, the library narrows as letters come.
+        let query = self.search.as_ref().map(|s| s.text.as_str());
+        let mut field = vec![
+            match query {
+                Some(q) if !q.is_empty() => {
+                    text(q.to_string(), &self.regular, n.text(TextRole::BodyLarge).size).color(n.color(Role::OnGlass))
+                }
+                _ => text("Search apps".to_string(), &self.regular, n.text(TextRole::BodyLarge).size)
+                    .color(n.color(Role::OnGlassDim)),
+            }
+            .width(Size::Grow(1.0)),
+        ];
+        if query.is_some() {
+            field.push(
+                column(vec![
+                    text("Cancel".to_string(), &self.semibold, n.text(TextRole::Body).size)
+                        .color(n.color(Role::OnGlass)),
+                ])
+                .main(Main::Center)
+                .padding_each(12.0, 0.0, 4.0, 0.0)
+                .height(Size::Fixed(52.0))
+                .key(SEARCH + 1)
+                .on_tap(Msg::SearchClose),
+            );
+        }
+        let search = glass(
+            row(field).cross(Cross::Center).padding_each(22.0, 0.0, 14.0, 0.0).height(Size::Fixed(52.0)),
+            Radius::Full,
+        )
+        .key(SEARCH)
+        .on_tap(Msg::SearchOpen);
+
+        // The library: every app, by name.
+        let found = self.found();
+        let title = match query {
+            Some(q) if !q.is_empty() => format!("{} found", found.len()),
+            _ => "Apps".to_string(),
+        };
+        let mut shelf = vec![
+            text(title, &self.semibold, n.text(TextRole::Label).size)
+                .color(n.color(Role::OnGlassDim))
+                .padding_each(8.0, 0.0, 0.0, 0.0),
+        ];
+        if found.is_empty() {
+            let q = query.unwrap_or_default();
+            shelf.push(
+                text(format!("No app called \u{201c}{q}\u{201d}"), &self.regular, n.text(TextRole::Body).size)
+                    .color(n.color(Role::OnGlass))
+                    .padding_each(8.0, 0.0, 0.0, 6.0),
+            );
+        }
+        shelf.extend(found.chunks(4).map(|c| {
+            row((0..4).map(|k| c.get(k).map_or_else(|| spacer().grow(1.0), |&i| icon(i))).collect()).spacing(4.0)
+        }));
+        let library = glass(column(shelf).spacing(18.0).padding_each(10.0, 16.0, 10.0, 18.0), Radius::Xl).key(LIBRARY);
+
+        // A try: a calm notice above the cards (it moves them down, never covers them).
+        let notice = self.try_left.map(|left| {
+            let (title, when) = try_words(left);
+            let ending = left <= 60;
+            let dot = row(vec![]).size(10.0, 10.0).fill(n.color(Role::Warning), 5.0, 0.0);
+            let words = column(vec![
+                text(title, &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlass)),
+                text(when, &self.regular, n.text(TextRole::Label).size).color(n.color(if ending {
+                    Role::OnGlass
+                } else {
+                    Role::OnGlassDim
+                })),
+            ])
+            .spacing(2.0)
+            .grow(1.0);
+            glass(
+                row(vec![dot, words]).cross(Cross::Center).spacing(14.0).padding_each(18.0, 12.0, 18.0, 12.0),
+                Radius::L,
+            )
+            .key(TRY_NOTE)
+        });
+        let mut parts: Vec<View<Msg>> = notice.into_iter().collect();
+        if query.is_none() {
+            parts.push(today);
+        }
+        parts.extend([search, library]);
+        let mut home =
+            vec![column(parts).spacing(14.0).padding_each(14.0, 58.0, 14.0, 14.0).scroll().grow(1.0).key(10)];
+        if let Some(s) = &self.search {
+            // The keyboard on its own raised sheet, as everywhere in the system; Enter opens the first app found.
+            let st = &self.style;
+            let keys = s.keyboard.view(st, &self.regular, &self.semibold, "Open", !found.is_empty(), Msg::Key);
+            home.push(
+                column(vec![keys])
+                    .cross(Cross::Stretch)
+                    .padding_each(0.0, 10.0, 0.0, 10.0)
+                    .fill(st.color(Role::SurfaceRaised), st.radius(Radius::Xl), st.elevation(Elevation::High))
+                    .key(SEARCH_KEYS),
+            );
+        }
+        let home = column(home).cross(Cross::Stretch).key(11);
         let mut layers = vec![home];
         if let Some(t) = self.open.and_then(|i| self.tiles.get(i).map(|t| (i, t))) {
             let (i, name, c) = (t.0, t.1.name.clone(), t.1.colour);
@@ -1168,9 +1256,8 @@ pub(crate) mod tests {
             clock: String::new(),
             date: String::new(),
             open: None,
-            drag: None,
             taps: 0,
-            drags: 0,
+            search: None,
             tiles: vec![],
             remote: None,
             outbox: vec![],
@@ -1431,14 +1518,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_library_searches_by_name_and_enter_opens_the_first_found() {
+        let mut h = home();
+        h.tiles = tiles(&[], &[], &[], true);
+        let names = |h: &Home| h.found().iter().map(|&i| h.tiles[i].name.clone()).collect::<Vec<_>>();
+        let all = names(&h);
+        assert_eq!(all.len(), h.tiles.len());
+        assert!(all.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "by name: {all:?}");
+        h.update(Msg::SearchOpen);
+        for c in "ma".chars() {
+            h.update(Msg::Key(crate::keyboard::Key::Char(c)));
+        }
+        assert_eq!(names(&h), ["Mail", "Maps"]);
+        // Any case, and nothing found says so (Enter then opens nothing).
+        h.update(Msg::Key(crate::keyboard::Key::Char('z')));
+        assert!(h.found().is_empty());
+        h.update(Msg::Key(crate::keyboard::Key::Enter));
+        assert_eq!(h.open, None);
+        h.update(Msg::Key(crate::keyboard::Key::Back));
+        h.update(Msg::Key(crate::keyboard::Key::Enter));
+        let mail = h.tiles.iter().position(|t| t.name == "Mail");
+        assert_eq!(h.open, mail, "Enter opens the first found");
+        assert!(h.search.is_none(), "the window takes the screen");
+        // Cancel closes the search and shows every app again.
+        h.update(Msg::Close);
+        h.update(Msg::SearchOpen);
+        h.update(Msg::Key(crate::keyboard::Key::Char('x')));
+        h.update(Msg::SearchClose);
+        assert!(h.search.is_none());
+        assert_eq!(names(&h), all);
+    }
+
+    #[test]
     fn only_installed_apps_unless_the_demo() {
         let t = tiles(&[], &[], &[], false);
         assert!(t.len() == 1 && t[0].kind == Kind::Settings, "no placeholder apps on a phone (D85): only Settings");
         let t = tiles(&[], &[], &[], true);
         assert_eq!(t.len(), APPS.len());
         assert!(t.iter().all(|t| t.kind == Kind::Demo || (t.name == "Settings" && t.kind == Kind::Settings)));
-        let installed: Vec<Own> =
-            (0..30).map(|i| Own { id: format!("org.x.a{i}"), name: format!("A{i}"), icon: None }).collect();
+        let installed: Vec<Own> = (0..LIBRARY_MAX + 10)
+            .map(|i| Own { id: format!("org.x.a{i}"), name: format!("A{i}"), icon: None })
+            .collect();
         let t = tiles(&installed[..2], &[("Mail".into(), "/bin/hello".into())], &[], false);
         assert_eq!(t.len(), 4);
         assert_eq!(t[3].kind, Kind::Settings);
@@ -1449,11 +1569,11 @@ pub(crate) mod tests {
         let t = tiles(&installed[..2], &[("Mail".into(), "/bin/hello".into())], &[], true);
         assert_eq!(t.iter().filter(|t| t.name == "Mail").count(), 1);
         assert!(t.iter().any(|t| t.name == "Mail" && t.kind == Kind::Program("/bin/hello".into())));
-        // A full home keeps the `--app` tile and Settings; installed apps past the room are left out (paging comes later).
+        // A full library keeps the `--app` tile and Settings; installed apps past its bound are left out.
         let t = tiles(&installed, &[("Mail".into(), "/bin/hello".into())], &[], true);
-        assert_eq!(t.len(), GRID);
+        assert_eq!(t.len(), LIBRARY_MAX);
         assert!(t.iter().any(|t| t.name == "Mail"));
-        assert_eq!(t.iter().filter(|t| matches!(t.kind, Kind::Installed(_))).count(), GRID - 2);
+        assert_eq!(t.iter().filter(|t| matches!(t.kind, Kind::Installed(_))).count(), LIBRARY_MAX - 2);
         // Settings has the system's own icon.
         assert!(t.iter().any(|t| t.kind == Kind::Settings && t.icon.is_some()));
         // An app keeps its colour.

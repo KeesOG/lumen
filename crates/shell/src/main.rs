@@ -1467,10 +1467,9 @@ fn run(a: Args) -> Result<(), String> {
         if let Some(r) = &app {
             show_frames(&mut ui, r);
         }
-        // The installed apps, once no window is open and nothing is dragged (tiles are known by their place).
+        // The installed apps, once no window is open (tiles are known by their place).
         if let Some(d) = &appd
             && ui.app.open.is_none()
-            && ui.app.drag.is_none()
             && app.is_none()
             && let Some(listed) = d.listed.take()
         {
@@ -1528,9 +1527,8 @@ fn run(a: Args) -> Result<(), String> {
         pick(1.0)
     );
     println!(
-        "app      {} taps, {} drags; open {:?}; list scrolled to {furthest:.0} units",
+        "app      {} taps; open {:?}; list scrolled to {furthest:.0} units",
         ui.app.taps,
-        ui.app.drags,
         ui.app.open.and_then(|i| ui.app.tiles.get(i)).map(|t| t.name.as_str())
     );
     Ok(())
