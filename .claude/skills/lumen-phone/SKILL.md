@@ -38,7 +38,11 @@ back about 20 s after a restart). Over USB: watch `lsusb` for `1d6b:0104` to go 
   Check layout, touch targets of at least 48 px, motion.
 - Logs: `phone_logs` / `lum run dmesg`. The kernel ring holds only about 25 s when idle (a maker's audio-clock
   line floods it): read right after the event.
-- Input: `lum tap`, `swipe`, `key`, `input --recent 5`.
+- Input: `lum tap`, `swipe`, `key`, `input --recent 5`. Settings closes with its Done button (top right), not
+  the back key.
+- A second shell from the bridge (`cargo xtask run shell -- …`) runs as root: init's lock does not answer it, so
+  it stays at the lock screen; on exit it leaves the backlight at 255 and screenshots stale. Afterwards set
+  the backlight to 40 and restart the service shell (`lum run kill <shell pid>`; init starts it again).
 
 ## Never
 - Write any partition outside CLAUDE.md's list (`boot`, `recovery`, `super`/`system`, `userdata`, `logo`;
