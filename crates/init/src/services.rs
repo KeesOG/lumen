@@ -958,7 +958,8 @@ impl Supervisor {
     fn start_vendor_own(&mut self, name: &str, poller: &Poller) {
         let Some((scripts, _)) = &self.vendor else { return };
         let Some(sv) = scripts.service(name) else { return };
-        if self.svcs.iter().any(|s| s.name == name) {
+        // Among the maker's services (one may carry the name of one of Lumen's own).
+        if self.svcs.iter().any(|s| !matches!(s.origin, Origin::Own { .. }) && s.name == name) {
             return;
         }
         self.svcs.push(Svc {
@@ -1198,7 +1199,10 @@ impl Supervisor {
         let Some(sv) = scripts.serving(iface) else {
             return log(&format!("{iface}: no vendor service serves it"));
         };
-        let i = match self.svcs.iter().position(|s| s.name == sv.name) {
+        // Among the maker's services only: a script that names its service as one of Lumen's own does not get
+        // Lumen's program started (or held back) in its place.
+        let theirs = |s: &Svc| !matches!(s.origin, Origin::Own { .. }) && s.name == sv.name;
+        let i = match self.svcs.iter().position(theirs) {
             Some(i) => i,
             None => {
                 self.svcs.push(Svc {

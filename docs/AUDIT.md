@@ -116,6 +116,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   Reference phone, over Wi-Fi: `boot` written whole and read back on the phone in 7.6 s; it started from it.
   (The first build answered "unknown service": the service was missing from those that take input. Fixed,
   with a test through a real session.)
+- **A30 A maker's service named as one of Lumen's own was taken for it**: asked for on demand, Lumen's
+  program was started in its place (or the maker's driver helper was never started). Services are now looked
+  up among the maker's only.
 
 ## Read and found sound
 - S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and
@@ -140,8 +143,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's
   wake-on-wireless interface first, a maker's driver command where a phone has only that), the lease clock
   counted across sleep. Until then a debug image stays awake while its network bridge listens.
-- O1 `services.rs` (1,590 lines): restart rules, output handling and the HAL-on-demand path not read line by
-  line in this audit.
+- O1 `services.rs`: restart rules (D119), output handling (only Lumen's own managers are listened to; a
+  line is bounded) and the on-demand start are read. Not read line by line: the command builder (users,
+  groups, capabilities, security domain of a maker's program).
 - O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's
   contract in this audit.
 - O3 `text` and `glow` (init draws its PIN screen and splash with them) are not under the no-panic lints: 51
