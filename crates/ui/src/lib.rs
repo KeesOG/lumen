@@ -4,6 +4,9 @@
 //!
 //! In-process first (D32 (4)): the shell runs `Ui` itself; in M3 the same tree crosses the D9 protocol.
 
+// The shell runs this: a panic here ends the shell (it starts again at the lock screen). Tests exempt (O9).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 pub mod gesture;
 pub mod layout;
 pub mod scroll;
@@ -279,7 +282,7 @@ impl<A: App> Ui<A> {
             let r = Rect::new(cx - w * k * 0.5 + o0[0], cy - h * k * 0.5 + o0[1], w * k, h * k);
             let clip = outer.map_or(r, |o| o.1.intersect(&r));
             let mut o = o0;
-            o[s.axis] -= (s.s.at(t).0 * k).round();
+            *along_mut(&mut o, s.axis) -= (s.s.at(t).0 * k).round();
             fx.insert(*p, (o, clip));
         }
         fx
@@ -387,31 +390,28 @@ impl<A: App> Ui<A> {
         for g in self.gestures.touch(time_ns, points) {
             match g {
                 Gesture::Down { x, y } => {
-                    let hit = self.hit(x, y);
-                    let tapped = hit.iter().rev().find(|&&i| self.items[i].on_tap.is_some()).copied();
-                    self.tap = tapped.and_then(|i| self.items[i].on_tap.clone());
-                    let held = hit.iter().rev().find_map(|&i| self.items[i].on_hold.clone());
+                    let items = &self.items;
+                    let hit: Vec<&Item<A::Msg>> = self.hit(x, y).into_iter().filter_map(|i| items.get(i)).collect();
+                    let tapped = hit.iter().rev().find(|it| it.on_tap.is_some()).copied();
+                    self.tap = tapped.and_then(|it| it.on_tap.clone());
+                    let held = hit.iter().rev().find_map(|it| it.on_hold.clone());
                     self.hold = held.map(|m| (m, self.now + view::HOLD_FIRST, false));
                     // The innermost thing a finger moves: a draggable view, or a scrolling one.
-                    self.drag = hit.iter().rev().find_map(|&i| {
-                        let it = &self.items[i];
-                        match (&it.on_drag, it.scroll) {
-                            (Some(f), _) => Some(Target::App(f.clone(), it.path)),
-                            (None, Some(_)) => Some(Target::Scroll(it.path, None)),
-                            _ => None,
-                        }
+                    self.drag = hit.iter().rev().find_map(|it| match (&it.on_drag, it.scroll) {
+                        (Some(f), _) => Some(Target::App(f.clone(), it.path)),
+                        (None, Some(_)) => Some(Target::Scroll(it.path, None)),
+                        _ => None,
                     });
                     // A gliding list stops under the finger; that touch is not a tap on what glides by.
-                    let list = hit.iter().rev().find(|&&i| self.items[i].scroll.is_some()).map(|&i| self.items[i].path);
+                    let list = hit.iter().rev().find(|it| it.scroll.is_some()).map(|it| it.path);
                     self.held = None;
                     let wait = if list.is_some() { PRESS_WAIT } else { 0.0 };
                     let screen = self.size[0] * self.size[1];
                     // Big views are not controls; nor is an app's own surface (D65), which draws its own feedback.
-                    let control = |i: &usize| {
-                        let it = &self.items[*i];
+                    let control = |it: &&Item<A::Msg>| {
                         it.size[0] * it.size[1] * it.scale * it.scale <= screen * PRESS_AREA && it.pixels.is_none()
                     };
-                    self.press = tapped.filter(control).map(|i| (self.items[i].path, self.now + wait, false));
+                    self.press = tapped.filter(control).map(|it| (it.path, self.now + wait, false));
                     if let Some(s) = list.and_then(|p| self.scrolls.get_mut(&p)) {
                         if s.s.moving(self.now) {
                             self.tap = None;
@@ -466,7 +466,7 @@ impl<A: App> Ui<A> {
             }
             Some(Target::Scroll(p, base)) => {
                 let Some(s) = self.scrolls.get_mut(&p) else { return };
-                let (d, v) = ([dx, dy][s.axis], [vx, vy][s.axis]);
+                let (d, v) = (along([dx, dy], s.axis), along([vx, vy], s.axis));
                 let base = base.unwrap_or(d);
                 // The content moves with the finger: a finger going up scrolls further down.
                 s.s.drag(base - d);
@@ -487,9 +487,10 @@ impl<A: App> Ui<A> {
     fn hit(&self, x: f32, y: f32) -> Vec<usize> {
         let t = self.now;
         let fx = self.scroll_fx(t);
-        (0..self.items.len())
-            .filter(|&i| {
-                let it = &self.items[i];
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| {
                 let (cx, cy, w, h) = match self.live.get(&(it.path, Role::Fill)) {
                     Some(l) => {
                         let [cx, cy, w, h, _, s] = l.v.map(|v| v.at(t).0);
@@ -505,6 +506,7 @@ impl<A: App> Ui<A> {
                 let inside = clip.is_none_or(|c| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h);
                 inside && (x - cx).abs() <= w * 0.5 && (y - cy).abs() <= h * 0.5
             })
+            .map(|(i, _)| i)
             .collect()
     }
 
@@ -626,7 +628,7 @@ impl<A: App> Ui<A> {
             self.scene.resize(g.id, o.1);
         }
         for k in &ended {
-            let g = self.ghosts.remove(k).expect("listed");
+            let Some(g) = self.ghosts.remove(k) else { continue };
             self.scene.remove(g.id);
             self.order.retain(|id| *id != g.id);
         }
@@ -782,7 +784,8 @@ impl<A: App> Ui<A> {
             self.groups.iter().filter(|g| !g.leaving && g.rest.is_none()).map(|g| (g.root, g.id)).collect();
         let mut sizes: HashMap<u64, usize> = HashMap::new();
         for it in items.iter().filter(|it| !old_lines.contains_key(&it.path) && fades(it)) {
-            *sizes.entry(top_new(it).expect("a new view is on its own line")).or_default() += layers_of(it);
+            // A new view is on its own line, so it has a top new path (its own at least).
+            *sizes.entry(top_new(it).unwrap_or(it.path)).or_default() += layers_of(it);
         }
         let mut grouped = std::collections::HashSet::new();
         let shade = self.app.shade().clamp(0.0, 1.0);
@@ -893,7 +896,9 @@ impl<A: App> Ui<A> {
                         let group = joins.or_else(|| {
                             let root = root?;
                             let g = self.scene.add([0.0; 2], [1.0; 2], Paint::Group);
-                            self.scene.place(g).expect("added").opacity = 0.0;
+                            if let Some(layer) = self.scene.place(g) {
+                                layer.opacity = 0.0;
+                            }
                             let (to, spring) = (1.0, it.spring);
                             self.groups.push(Group {
                                 id: g,
@@ -911,7 +916,9 @@ impl<A: App> Ui<A> {
                         });
                         if let Some(g) = group {
                             // Shown through its group only, at its own opacity.
-                            self.scene.place(id).expect("added").group = Some(g);
+                            if let Some(layer) = self.scene.place(id) {
+                                layer.group = Some(g);
+                            }
                             if grouped.insert(g) {
                                 order.push(g);
                             }
@@ -934,14 +941,14 @@ impl<A: App> Ui<A> {
         // In the order they were drawn in (they stay over each other as they were).
         let mut gone: Vec<_> = self.live.keys().filter(|k| !seen.contains(k)).copied().collect();
         let rank: HashMap<LayerId, usize> = self.order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        gone.sort_by_key(|k| rank.get(&self.live[k].id).copied().unwrap_or(usize::MAX));
+        gone.sort_by_key(|k| self.live.get(k).and_then(|l| rank.get(&l.id)).copied().unwrap_or(usize::MAX));
         let mut sizes: HashMap<u64, usize> = HashMap::new();
         for k in &gone {
             *sizes.entry(top_gone(k.0).unwrap_or(k.0)).or_default() += 1;
         }
         let mut leaving: HashMap<u64, LayerId> = HashMap::new();
         for k in gone {
-            let mut l = self.live.remove(&k).expect("listed");
+            let Some(mut l) = self.live.remove(&k) else { continue };
             if let Some(g) = self.ghosts.remove(&k) {
                 self.scene.remove(g.id);
             }
@@ -956,7 +963,7 @@ impl<A: App> Ui<A> {
                 continue;
             }
             let root = top_gone(k.0).unwrap_or(k.0);
-            if sizes[&root] < 2 {
+            if sizes.get(&root).is_none_or(|&n| n < 2) {
                 // Alone: fades on its own (out of any group it was arriving with).
                 l.group = None;
                 if let Some(layer) = self.scene.place(l.id) {
@@ -975,7 +982,9 @@ impl<A: App> Ui<A> {
                     return g.id;
                 }
                 let id = self.scene.add([0.0; 2], [1.0; 2], Paint::Group);
-                self.scene.place(id).expect("added").live = false;
+                if let Some(layer) = self.scene.place(id) {
+                    layer.live = false;
+                }
                 let fade = Value::new(1.0);
                 self.groups.push(Group {
                     id,
@@ -1064,7 +1073,7 @@ fn expand<M>(
     if let Some(lz) = &v.lazy {
         let a = (v.axis == Axis::Column) as usize;
         let ext = lz.extent * unit;
-        let (pos, view) = near(path).unwrap_or((0.0, screen[a]));
+        let (pos, view) = near(path).unwrap_or((0.0, along(screen, a)));
         let over = view * 0.5;
         let first = (((pos - over) / ext).floor().max(0.0) as usize).min(lz.count);
         let end = (((pos + view + over) / ext).ceil().max(0.0) as usize).min(lz.count).max(first);
@@ -1081,8 +1090,9 @@ fn expand<M>(
                 r
             })
             .collect();
-        v.padding[a] += first as f32 * lz.extent;
-        v.padding[a + 2] += (lz.count - end) as f32 * lz.extent;
+        let (lead, trail) = padding_mut(&mut v.padding, a);
+        *lead += first as f32 * lz.extent;
+        *trail += (lz.count - end) as f32 * lz.extent;
         built.insert(path, (lz.count, ext, first, end));
     }
     for (n, k) in v.children.iter_mut().enumerate() {
@@ -1091,7 +1101,8 @@ fn expand<M>(
 }
 
 fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mut Flat<M>) {
-    let (unit, f) = (fl.unit, fl.frames[fl.i]);
+    // `layout` made one frame per view, in this same order.
+    let (unit, f) = (fl.unit, fl.frames.get(fl.i).copied().unwrap_or_default());
     fl.i += 1;
     let path = path_of(v, sibling, cx.parent);
     let x = cx.x;
@@ -1147,16 +1158,43 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
     // A scrolling view's content ends after its last child and its own padding.
     let a = (v.axis == Axis::Column) as usize;
     let (start, len) = if a == 1 { (f.y, f.h) } else { (f.x, f.w) };
-    let mut end = start + v.padding[a] * unit;
+    let (lead, trail) = padding(v.padding, a);
+    let mut end = start + lead * unit;
     for (n, ch) in v.children.iter().enumerate() {
-        let r = fl.frames[fl.i];
+        let r = fl.frames.get(fl.i).copied().unwrap_or_default();
         end = end.max(if a == 1 { r.y + r.h } else { r.x + r.w });
         flatten(ch, n, child, &line, fl);
     }
     if scrolls {
-        let content = end + v.padding[a + 2] * unit - start;
-        fl.out[me].scroll = Some((a, content - len, len));
+        let content = end + trail * unit - start;
+        if let Some(it) = fl.out.get_mut(me) {
+            it.scroll = Some((a, content - len, len));
+        }
     }
+}
+
+/// A pair's value along axis `a` (0 across, 1 down).
+fn along(v: [f32; 2], a: usize) -> f32 {
+    let [x, y] = v;
+    if a == 1 { y } else { x }
+}
+
+/// [`along`], to change it.
+fn along_mut(v: &mut [f32; 2], a: usize) -> &mut f32 {
+    let [x, y] = v;
+    if a == 1 { y } else { x }
+}
+
+/// Padding `[left, top, right, bottom]` before and after along axis `a`.
+fn padding(p: [f32; 4], a: usize) -> (f32, f32) {
+    let [l, t, r, b] = p;
+    if a == 1 { (t, b) } else { (l, r) }
+}
+
+/// [`padding`], to change it.
+fn padding_mut(p: &mut [f32; 4], a: usize) -> (&mut f32, &mut f32) {
+    let [l, t, r, b] = p;
+    if a == 1 { (t, b) } else { (l, r) }
 }
 
 #[cfg(test)]

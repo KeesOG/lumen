@@ -125,7 +125,8 @@ fn place<M>(v: &View<M>, frame: Rect, unit: f32, tx: &mut Texts, out: &mut Vec<R
     // A scrolling view's children are as long as they want along it.
     let mut limit = [c.w, c.h];
     if v.scroll && v.axis != Axis::Stack {
-        limit[along as usize ^ 1] = f32::INFINITY;
+        // Unbounded along the scroll: across for a row, down for a column.
+        if along { limit[0] = f32::INFINITY } else { limit[1] = f32::INFINITY }
     }
     if v.axis == Axis::Stack {
         for k in &v.children {

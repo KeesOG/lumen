@@ -7,20 +7,19 @@
 - 0 late frames in the measured runs (docs/SPEED.md, BENCH.md).
 - Corpus: 393 phones, 378 Lineage devices read by Lumen's readers, 0 warnings. No second phone has run it.
 ## Done 2026-12-20: as few maker programs as possible (D116, docs/DRIVERS.md section 9)
-- No longer run: the thermal table loader, the connectivity chip's loader (`wmt_loader`), its firmware
-  feeder (`wmt_launcher`) and the Wi-Fi calibration helper (`wlan_assistant`). Lumen's own code does their
-  jobs; each falls back to the maker's program.
-- No longer started: `fuelgauged_nvram` (it only waited for the calibration keeper Lumen does not run).
+- No longer run: thermal table loader, `wmt_loader`, `wmt_launcher`, `wlan_assistant` (Lumen's code does their
+  jobs, each falls back to the maker's), `fuelgauged_nvram` (it only waited for a keeper Lumen does not run).
 - Still run: `fuelgauged`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi). None can hold more
   capabilities than its file grants or, started as root, than the vendor's policy allows it (D116).
 - Never started: `nvram_daemon` (job read: nothing on Lumen needs it; gap: a wiped calibration folder).
 ## Done 2026-12-20: debugging over Wi-Fi (D62 (3) built, D118)
 - `LUM_NET=<phone's address> lum …`: an encrypted session (X25519 + ML-KEM-768, sealed records), the PC's
-  approved key signed into it. Commands, files, screenshots and `cargo xtask install` run over it.
-- A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
+  approved key signed into it; `cargo xtask install` and the MCP tools (`LUM_NET_FILE`) run over it.
+  A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
 1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A33 fixed.
-   S1 to S13 read and found sound. Left: the installer (on the computer); open O3, O5, O9.
+   S1 to S13 read and found sound; A34–A35: `glow`, `render`, `ui` under the no-panic lints.
+   Left: the installer (on the computer); open O3 (`text`), O5.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
    down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger, second phone.
 ## Watch (seen, cause not found)
@@ -29,6 +28,7 @@
 - A stale, undated init panic in pstore ("failed to generate random data"); six later starts were normal.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
 - Init does not accept service paths under `/system/vendor/`.
+- `xtask run shell -- --script` runs as root; init's lock answers only the shell's uid: such benches stop locked.
 ## How to test
 - `cargo xtask check` must print `check: ok` (read its exit status, never through a pipe).
 - Promote: `cargo xtask install` (writes `boot`, keeps a backup, restarts the phone). Then `lum pin`,

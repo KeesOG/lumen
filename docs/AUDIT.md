@@ -17,6 +17,7 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 | `lsys` (kernel calls) | panic sites, path calls, plain-file opens | 2 fixed (A15, A16); 96 unsafe blocks open (O2) |
 | device-mapper (`dm`), battery, crypto wrapper | whole | no fault found; now under the no-panic lints |
 | display: framebuffer backend (`display/fbdev.rs`) | whole | 1 fixed (A17) |
+| drawing (`render`, `ui`), start-up light (`glow`) | panic sites | under the lints (A34, A35) |
 | input (`input`) | event reading | no fault found; made panic-free by type (A18) |
 | thermal table (`power/thermal_table.rs`) | whole | 1 fixed (A19); reader sound |
 | vendor policy reader, script reader (`vendorrc`) | policy capabilities, mount table | 1 fixed (A10) |
@@ -185,10 +186,17 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   lanes and a 256-entry table: now combined lane by lane with no index, the table read with `get`. Host
   measurement, 720×1600, 400 frames: same pixels (same checksum) and same time as before (base 11.3 ms,
   light and ring 3.11 ms a frame), so D2 costs nothing here. Tests: glow's 5.
+- A35 (was O9) `render` and `ui` are under the no-panic lints. The frame's lists of layers to paint hold the
+  layers, not places in another list; touch works on the views under the finger, not their numbers; the
+  axis and padding picks are named helpers; the glyph atlas upload takes a checked slice (before, its
+  unsafe call read from an unchecked offset); a cache, page or view not found is skipped for that frame.
+  A first rewrite of the damage merge cost 55 % at 5000 layers (scenebench, host: 263 to 412 µs); the
+  original order of work was kept instead (258 to 301 µs, as before). Phone (installed on `boot`):
+  scenebench as recorded (5000 layers: 4.1 and 5.5 ms; 1000: 0.43 ms); Settings and Phone health
+  opened by touch, a list flung and settled, closed, home: one shell process throughout. Tests: render's
+  31, ui's 32.
 
 ## Open (found, not fixed yet)
-- O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
-  bookkeeping ends the shell (it starts again at the lock screen), not the phone.
 - **O8 Wi-Fi and sleep (decided: D120, task W2; first part built, see the task).** With the screen off and no cable the phone sleeps and
   is woken again several times a second: the Wi-Fi driver is told nothing about what may wake the phone, so
   every broadcast does, and the link is lost and joined again around those sleeps (measured: 41 sleeps in

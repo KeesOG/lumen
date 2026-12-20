@@ -61,7 +61,8 @@ impl Recogniser {
                     }
                 }
                 None => {
-                    let &(_, x, y) = self.trail.last().expect("a trail from down");
+                    // The trail holds the last move at least; else the finger lifted where it went down.
+                    let &(_, x, y) = self.trail.last().unwrap_or(&(t0, x0, y0));
                     if self.dragging {
                         let (vx, vy) = self.velocity(time_ns);
                         out.push(Gesture::Drag { phase: Phase::End, dx: x - x0, dy: y - y0, vx, vy });

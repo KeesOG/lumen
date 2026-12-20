@@ -368,7 +368,8 @@ impl Gles {
     pub fn new(ctx: &Context) -> Result<Gles, String> {
         let gl = ctx.gl;
         let uni = |p: GLuint, n: &str| {
-            let n = std::ffi::CString::new(n).expect("uniform name");
+            // Our own names; one with a NUL would be no uniform (-1, which GL ignores on set).
+            let Ok(n) = std::ffi::CString::new(n) else { return -1 };
             // SAFETY: GL call on the current context with a valid program and C string.
             unsafe { (gl.glGetUniformLocation)(p, n.as_ptr()) }
         };
@@ -550,7 +551,11 @@ impl Gles {
             return;
         }
         match cc.page {
-            Some(p) => self.pages[p].free.push([cc.x, cc.y, cc.w, cc.h]),
+            Some(p) => {
+                if let Some(page) = self.pages.get_mut(p) {
+                    page.free.push([cc.x, cc.y, cc.w, cc.h]);
+                }
+            }
             None => free(&self.gl, cc.tex, cc.fbo),
         }
     }
@@ -581,16 +586,21 @@ impl Gles {
         }
         // Short layers share pages however wide (a label across the screen); a page is one render pass for them all.
         let cc = if w <= PAGE - 2 && h <= SHARED_MAX {
-            let mut at = self.pages.iter_mut().enumerate().find_map(|(i, p)| p.place(w, h).map(|xy| (i, xy)));
-            if at.is_none() {
-                let (tex, fbo) = self.target(PAGE, PAGE)?;
-                let mut p = Page { tex, fbo, x: 1, y: 1, shelf: 0, free: vec![] };
-                let xy = p.place(w, h).expect("a small layer fits an empty page");
-                self.pages.push(p);
-                at = Some((self.pages.len() - 1, xy));
-            }
-            let (i, (x, y)) = at.expect("placed");
-            let p = &self.pages[i];
+            let found = self.pages.iter_mut().enumerate().find_map(|(i, p)| p.place(w, h).map(|xy| (i, xy)));
+            let (i, (x, y)) = match found {
+                Some(at) => at,
+                None => {
+                    let (tex, fbo) = self.target(PAGE, PAGE)?;
+                    let mut p = Page { tex, fbo, x: 1, y: 1, shelf: 0, free: vec![] };
+                    let Some(xy) = p.place(w, h) else {
+                        free(&self.gl, tex, fbo);
+                        return Err(format!("a {w}x{h} layer does not fit an empty page"));
+                    };
+                    self.pages.push(p);
+                    (self.pages.len() - 1, xy)
+                }
+            };
+            let Some(p) = self.pages.get(i) else { return Err("page lost".into()) };
             let (tex, fbo) = (p.tex, p.fbo);
             Cached { tex, fbo, x, y, w, h, tw: PAGE, th: PAGE, page: Some(i), borrowed: false, version: 0, mode, used }
         } else {
@@ -613,7 +623,7 @@ impl Gles {
         let (used, w, h) = Self::extent_px(l, mode);
         let m = l.paint().margin(mode);
         let gl = self.gl;
-        let cc = self.cache.get_mut(&id).expect("placed before painting");
+        let Some(cc) = self.cache.get_mut(&id) else { return }; // `place` ran first in the same frame.
         cc.version = l.version();
         cc.mode = mode;
         cc.used = used;
@@ -657,12 +667,12 @@ impl Gles {
                     (gl.glUniform2f)(b.org, org.0, org.1);
                     (gl.glUniform3f)(b.top, top[0], top[1], top[2]);
                     (gl.glUniform3f)(b.bottom, bottom[0], bottom[1], bottom[2]);
-                    for i in 0..4 {
+                    for (i, (gp, gc)) in b.gp.iter().zip(&b.gc).enumerate() {
                         let g = glows.get(i).filter(|_| mode == Mode::Beautiful);
                         let (at, col, s, f) =
                             g.map_or(([0.0; 2], [0.0; 3], 0.0, 1.0), |g| (g.at, g.color, g.strength, g.falloff));
-                        (gl.glUniform4f)(b.gp[i], at[0], at[1], s, f);
-                        (gl.glUniform3f)(b.gc[i], col[0], col[1], col[2]);
+                        (gl.glUniform4f)(*gp, at[0], at[1], s, f);
+                        (gl.glUniform3f)(*gc, col[0], col[1], col[2]);
                     }
                 }
                 Paint::Sky(sky) => {
@@ -673,15 +683,15 @@ impl Gles {
                     (gl.glUniform2f)(k.org, org.0, org.1);
                     (gl.glUniform3f)(k.top, sky.top[0], sky.top[1], sky.top[2]);
                     (gl.glUniform3f)(k.bottom, sky.bottom[0], sky.bottom[1], sky.bottom[2]);
-                    for (i, g) in sky.glows.iter().enumerate() {
+                    for ((gp, gc), g) in k.gp.iter().zip(&k.gc).zip(&sky.glows) {
                         let s = if on { g.strength } else { 0.0 };
-                        (gl.glUniform4f)(k.gp[i], g.at[0], g.at[1], s, g.falloff);
-                        (gl.glUniform3f)(k.gc[i], g.color[0], g.color[1], g.color[2]);
+                        (gl.glUniform4f)(*gp, g.at[0], g.at[1], s, g.falloff);
+                        (gl.glUniform3f)(*gc, g.color[0], g.color[1], g.color[2]);
                     }
                     let b = &sky.band;
                     (gl.glUniform4f)(k.band, b.y, b.phase[0], b.phase[1], if on { b.strength } else { 0.0 });
-                    for (i, col) in b.colors.iter().enumerate() {
-                        (gl.glUniform3f)(k.bc[i], col[0], col[1], col[2]);
+                    for (bc, col) in k.bc.iter().zip(&b.colors) {
+                        (gl.glUniform3f)(*bc, col[0], col[1], col[2]);
                     }
                 }
                 Paint::Card { color, radius, elevation } => {
@@ -779,7 +789,7 @@ impl Gles {
     ) {
         let gl = self.gl;
         let (used, _, _) = Self::extent_px(g, mode);
-        let cc = self.cache.get_mut(&id).expect("placed before painting");
+        let Some(cc) = self.cache.get_mut(&id) else { return }; // `place` ran first in the same frame.
         (cc.version, cc.mode, cc.used) = (version, mode, used);
         let (x, y, w, h, tw, th, fbo) = (cc.x, cc.y, cc.w, cc.h, cc.tw, cc.th, cc.fbo);
         let boxed = Rect::new(g.at[0], g.at[1], g.size[0], g.size[1]);
@@ -878,7 +888,10 @@ impl Gles {
                             let n = self.atlas.size as usize;
                             for (row, src) in b.data.chunks(b.width).enumerate() {
                                 let at = (ay as usize + row) * n + ax as usize;
-                                self.atlas.cpu[at..at + b.width].copy_from_slice(src);
+                                // Inside: `place` gave a slot of the glyph's size within the atlas.
+                                if let Some(dst) = self.atlas.cpu.get_mut(at..at + src.len()) {
+                                    dst.copy_from_slice(src);
+                                }
                             }
                             let d = self.atlas.dirty.get_or_insert((ay, ay + h));
                             *d = (d.0.min(ay), d.1.max(ay + h));
@@ -938,7 +951,9 @@ impl Gles {
     fn upload_atlas(&mut self) {
         if let Some((y0, y1)) = self.atlas.dirty.take() {
             let n = self.atlas.size;
-            // SAFETY: the atlas texture is this backend's; rows y0..y1 of `cpu` are n * (y1 - y0) bytes.
+            let rows = (y0 * n) as usize..(y1 * n) as usize;
+            let Some(rows) = self.atlas.cpu.get(rows) else { return };
+            // SAFETY: the atlas texture is this backend's; `rows` is checked to hold n * (y1 - y0) bytes.
             unsafe {
                 let gl = &self.gl;
                 (gl.glBindTexture)(c::TEXTURE_2D, self.atlas.tex);
@@ -952,7 +967,7 @@ impl Gles {
                     y1 - y0,
                     c::RED,
                     c::UNSIGNED_BYTE,
-                    self.atlas.cpu[(y0 * n) as usize..].as_ptr().cast(),
+                    rows.as_ptr().cast(),
                 );
             }
         }
@@ -1031,8 +1046,9 @@ impl Renderer for Gles {
         let gl = self.gl;
         let gone: Vec<LayerId> = self.cache.keys().filter(|id| scene.get(**id).is_none()).copied().collect();
         for id in gone {
-            let cc = self.cache.remove(&id).expect("listed");
-            self.release(&cc);
+            if let Some(cc) = self.cache.remove(&id) {
+                self.release(&cc);
+            }
         }
         let screen = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
         // Layers on screen. Those still transparent are painted too, though not composed: a view that fades in is
@@ -1076,23 +1092,23 @@ impl Renderer for Gles {
             .sum();
         let mut spent = composing * COMPOSE;
         let fits = |spent: f32, c: f32| spent + c <= CAPACITY;
-        let mut stale = vec![];
-        let mut ahead = vec![];
-        for (i, (id, l, e)) in shown.iter().enumerate() {
-            if is_group(l) || !self.stale(*id, l, scene.mode) {
+        let mut stale: Vec<(LayerId, &crate::Layer, Rect)> = vec![];
+        let mut ahead: Vec<(LayerId, &crate::Layer, Rect)> = vec![];
+        for &(id, l, e) in &shown {
+            if is_group(l) || !self.stale(id, l, scene.mode) {
                 continue;
             }
-            if (showing(l) && !scene.grouped(l)) || urgent.contains(id) {
-                spent += cost(e);
-                stale.push(i);
+            if (showing(l) && !scene.grouped(l)) || urgent.contains(&id) {
+                spent += cost(&e);
+                stale.push((id, l, e));
             } else {
-                ahead.push(i);
+                ahead.push((id, l, e));
             }
         }
         // Text is laid out and its new glyphs drawn on the processor, for what this frame paints only: first
         // what shows, then each layer painted ahead while the frame has room (what new glyphs cost is not
         // known before: opening a page of 24 lines of text took 11.8 ms in one frame on the cheapest phone).
-        let must: Vec<(LayerId, &crate::Layer)> = stale.iter().map(|&i| (shown[i].0, shown[i].1)).collect();
+        let must: Vec<(LayerId, &crate::Layer)> = stale.iter().map(|&(id, l, _)| (id, l)).collect();
         let mut glyphs = self.prepare_text(&must, scene.mode)?;
         // The processor time comes off the room for them: what the frame has used so far (read again before
         // each layer, since text new to the atlas costs time nobody knows beforehand) and what the renderer's
@@ -1106,11 +1122,10 @@ impl Renderer for Gles {
         // One that has waited out its patience is painted all the same, alone.
         let mut left = vec![];
         let mut got = 0;
-        for (n, &i) in ahead.iter().enumerate() {
-            let (id, l, e) = &shown[i];
-            let c = cost(e);
+        for (n, &(id, l, e)) in ahead.iter().enumerate() {
+            let c = cost(&e);
             if !fits(spent + used(began, stale.len().saturating_add(1)), c) && !(got == 0 && self.starved >= PATIENCE) {
-                left.extend(ahead[n..].iter().map(|&i| shown[i].0));
+                left.extend(ahead.iter().skip(n).map(|a| a.0));
                 break;
             }
             if matches!(l.paint(), Paint::Text { .. }) {
@@ -1125,24 +1140,24 @@ impl Renderer for Gles {
                     }
                 }
                 let Some(q) = quads else {
-                    left.extend(ahead[n..].iter().map(|&i| shown[i].0));
+                    left.extend(ahead.iter().skip(n).map(|a| a.0));
                     break;
                 };
-                glyphs.insert(*id, q);
+                glyphs.insert(id, q);
             }
             (spent, got) = (spent + c, got + 1);
-            stale.push(i);
+            stale.push((id, l, e));
         }
         self.upload_atlas();
         let mut hungry = !ahead.is_empty() && got == 0;
         // Stale layers get their place first, then are painted grouped by texture: one render pass per page.
-        for &i in &stale {
-            self.place(shown[i].0, shown[i].1, scene.mode)?;
+        for &(id, l, _) in &stale {
+            self.place(id, l, scene.mode)?;
         }
-        stale.sort_by_key(|&i| self.cache[&shown[i].0].fbo);
+        stale.sort_by_key(|&(id, _, _)| self.cache.get(&id).map_or(0, |cc| cc.fbo));
         let mut bound = 0;
-        for &i in &stale {
-            self.paint(shown[i].0, shown[i].1, scene.mode, &mut glyphs, &mut bound);
+        for &(id, l, _) in &stale {
+            self.paint(id, l, scene.mode, &mut glyphs, &mut bound);
         }
         stats.painted += stale.len() as u32;
         // Groups (D35), from their members' caches once all are painted: a showing one at once, a hidden one ahead
@@ -1212,14 +1227,15 @@ impl Renderer for Gles {
         let mut draws = vec![]; // (visible index, first vertex, vertices)
         for (i, (id, l, e)) in visible.iter().enumerate() {
             let first = k.verts.len() / 4;
-            let cc = &self.cache[id];
+            let Some(cc) = self.cache.get(id) else { continue }; // Placed above, or a group that is ready.
+            let above = covers.get(i + 1..).unwrap_or_default();
             // Texels per screen pixel, and the slot's corner, in texture units.
             let (su, sv) = (cc.used[0] / e.w / cc.tw as f32, cc.used[1] / e.h / cc.th as f32);
             let (ou, ov) = (cc.x as f32 / cc.tw as f32, cc.y as f32 / cc.th as f32);
             let shown = l.shown(scene.mode);
             for r in clips.iter().filter(|r| shown.intersects(r)) {
                 let p = shown.intersect(r);
-                if covers[i + 1..].iter().flatten().any(|c| c.contains(&p)) {
+                if above.iter().flatten().any(|c| c.contains(&p)) {
                     stats.hidden += 1;
                     continue;
                 }
@@ -1264,15 +1280,16 @@ impl Renderer for Gles {
             (gl.glUniform1f)(k.bgr, if bgr { 1.0 } else { 0.0 });
             (gl.glBlendFunc)(c::ONE, c::ONE_MINUS_SRC_ALPHA);
             for (i, first, n) in draws {
-                let (id, l, _) = &visible[i];
+                let (Some((id, l, _)), Some(cover)) = (visible.get(i), covers.get(i)) else { continue };
+                let Some(cc) = self.cache.get(id) else { continue };
                 // Opaque over all it draws: no blending.
-                let opaque = covers[i].is_some_and(|c| c.contains(&l.shown(scene.mode)));
+                let opaque = cover.is_some_and(|c| c.contains(&l.shown(scene.mode)));
                 if opaque {
                     (gl.glDisable)(c::BLEND);
                 } else {
                     (gl.glEnable)(c::BLEND);
                 }
-                (gl.glBindTexture)(c::TEXTURE_2D, self.cache[id].tex);
+                (gl.glBindTexture)(c::TEXTURE_2D, cc.tex);
                 (gl.glUniform1f)(k.opacity, l.opacity);
                 (gl.glDrawArrays)(c::TRIANGLES, first, n);
             }

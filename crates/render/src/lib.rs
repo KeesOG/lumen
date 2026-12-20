@@ -9,6 +9,9 @@
 //! The scene and damage are plain data (tested on any host); [`Renderer`] is the backend trait, GLES 3.0 the one
 //! backend ([`gl::Gles`]).
 
+// The shell draws with this: a panic here ends the shell (it starts again at the lock screen). Tests exempt (O9).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 pub mod gl;
 
 /// A rectangle in pixels, y down.
@@ -565,23 +568,8 @@ pub fn damage(before: &[Drawn], after: &[Drawn], screen: Rect) -> Vec<Rect> {
     for b in before.iter().filter(|b| !in_after.contains_key(&b.id)) {
         out.push(b.extent);
     }
-    let mut rects: Vec<Rect> = out.iter().map(|r| r.intersect(&screen).snapped()).filter(|r| !r.is_empty()).collect();
-    // Merge until no two overlap.
-    let mut merged = true;
-    while merged {
-        merged = false;
-        'outer: for i in 0..rects.len() {
-            for j in i + 1..rects.len() {
-                if rects[i].intersects(&rects[j]) {
-                    rects[i] = rects[i].union(&rects[j]);
-                    rects.swap_remove(j);
-                    merged = true;
-                    break 'outer;
-                }
-            }
-        }
-    }
-    bound(rects, screen)
+    let rects: Vec<Rect> = out.iter().map(|r| r.intersect(&screen).snapped()).filter(|r| !r.is_empty()).collect();
+    bound(merge(rects), screen)
 }
 
 /// Rectangles covering most of the screen become the one rectangle around them.
@@ -636,21 +624,18 @@ impl History {
 
 /// Merges rectangles until no two overlap.
 fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
-    let mut merged = true;
-    while merged {
-        merged = false;
-        'outer: for i in 0..rects.len() {
-            for j in i + 1..rects.len() {
-                if rects[i].intersects(&rects[j]) {
-                    rects[i] = rects[i].union(&rects[j]);
-                    rects.swap_remove(j);
-                    merged = true;
-                    break 'outer;
-                }
-            }
+    // The first overlapping pair (in order) becomes one, and the search starts again.
+    loop {
+        let pair = rects.iter().enumerate().find_map(|(i, a)| {
+            rects.iter().enumerate().skip(i + 1).find(|(_, b)| a.intersects(b)).map(|(j, _)| (i, j))
+        });
+        let Some((i, j)) = pair else { return rects };
+        // j > i, both found in `rects`: removing j leaves i where it was.
+        let Some(b) = (j < rects.len()).then(|| rects.swap_remove(j)) else { return rects };
+        if let Some(a) = rects.get_mut(i) {
+            *a = a.union(&b);
         }
     }
-    rects
 }
 
 /// What a frame cost the renderer.
