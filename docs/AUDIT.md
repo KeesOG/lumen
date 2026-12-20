@@ -169,6 +169,11 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - A33 (was O6) `probe hal`, a dev tool, wrote the property area from a second process, which init no longer
   sees since A13. It now asks init's property socket as every program does. Not run on the phone: the
   tool starts a second hwbinder manager, which a running Lumen already has.
+- S12 `glow` (the start-up light, drawn inside init): no unsafe code. Every framebuffer access is a checked
+  range (`get`, whole-pixel chunks) clipped to the screen first; tables are read with `get`; the only plain
+  indexing is into fixed arrays of 3, 4 and 256 with indexes that cannot leave them. The screen's
+  description comes from the display crate, which checks sizes before use. Position sums could wrap only
+  at absurd sizes, and then the checked range refuses them.
 
 ## Open (found, not fixed yet)
 - O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
@@ -188,7 +193,7 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   partitions Lumen must not write). So nothing hangs but Wi-Fi stays without calibration on such a phone.
   The cure would be reading the factory copy from the read-only backup partition; it cannot be proven on
   the reference phone (its calibration folder may not be wiped). Left open, not a start-up fault.
-- Not read yet: glow, the installer (runs on the computer), binder's own reader (under the lints since
+- Not read yet: the installer (runs on the computer), binder's own reader (under the lints since
   12-13).
 
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
