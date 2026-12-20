@@ -147,7 +147,7 @@ void main() {
 /// what lies behind a glass pane, at a fraction of its size.
 const FS_BLUR: &str = "#version 300 es
 precision mediump float;
-uniform sampler2D u_tex; uniform vec2 u_step; uniform vec2 u_inv;
+uniform sampler2D u_tex; uniform vec2 u_step; uniform vec2 u_inv; uniform vec4 u_lim;
 out vec4 o;
 const float OFF[5] = float[5](-3.2307692308, -1.3846153846, 0.0, 1.3846153846, 3.2307692308);
 const float W[5] = float[5](0.0702702703, 0.3162162162, 0.2270270270, 0.3162162162, 0.0702702703);
@@ -157,7 +157,7 @@ void main() {
   vec4 acc = vec4(0.0);
   for (int j = 0; j < 5; j++) {
     for (int i = 0; i < 5; i++) {
-      acc += texture(u_tex, uv + vec2(OFF[i], OFF[j]) * s) * (W[i] * W[j]);
+      acc += texture(u_tex, clamp(uv + vec2(OFF[i], OFF[j]) * s, u_lim.xy, u_lim.zw)) * (W[i] * W[j]);
     }
   }
   o = acc;
@@ -185,6 +185,7 @@ const FS_GLASS: &str = "#version 300 es
 precision mediump float;
 uniform sampler2D u_tex; uniform highp vec4 u_back; uniform highp vec2 u_centre; uniform highp vec3 u_box;
 uniform vec4 u_tint; uniform highp vec4 u_light; uniform float u_opacity; uniform float u_bgr;
+uniform vec3 u_lens;
 in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen;
 out vec4 o;
 float sd(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
@@ -193,31 +194,74 @@ void main() {
   vec2 p = v_p;
   float d = sd(p, half_, r);
   float cov = clamp(0.5 - d, 0.0, 1.0);
-  // How deep in the edge's band: 1 at the edge, 0 from `band` inward.
+  // Read first, at the varying as it comes: the GPU fetches it before the shader runs (PowerVR); a coordinate
+  // worked out here waits for its read.
+  vec3 c = texture(u_tex, v_back).rgb;
+  // How deep in the edge's band: 1 at the edge, 0 from `band` inward. The lens's strength `k` eases to 0 where
+  // its shift would be under 1/8 texel of the backdrop (u_lens.x = that depth's e*e, u_lens.y = 1/(1 - it)):
+  // nothing to see there, and the ring the full shader runs on ends there.
   float e = 1.0 - smoothstep(0.0, band, -d);
-  vec3 c;
+  float k = max(e * e - u_lens.x, 0.0) * u_lens.y;
   vec2 n = vec2(0.0);
-  if (e < 0.004) {
-    c = texture(u_tex, v_back).rgb;
-  } else {
+  if (k > 0.0 || d > -6.0) {
     // The edge's outward normal (the rounded box's gradient).
     vec2 q = abs(p) - half_ + r;
     n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
     n *= sign(p);
-    vec2 off = n * bend * e * e * u_back.zw;
-    c.r = texture(u_tex, v_back + off * 1.06).r;
-    c.g = texture(u_tex, v_back + off).g;
-    c.b = texture(u_tex, v_back + off * 0.94).b;
+  }
+  if (k > 0.0) {
+    vec2 off = n * bend * k * u_back.zw;
+    // Colours split only where the split is half a texel or more (u_lens.z): under a heavy blur it never is,
+    // and two reads are saved.
+    if (u_lens.z > 0.5) {
+      c.r = texture(u_tex, v_back + off * 1.06).r;
+      c.g = texture(u_tex, v_back + off).g;
+      c.b = texture(u_tex, v_back + off * 0.94).b;
+    } else {
+      c = texture(u_tex, v_back + off).rgb;
+    }
   }
   c = mix(c, u_tint.rgb, u_tint.a);
   // The rim: bright where the edge faces the light, a fainter glint on the far side (light through the glass).
   float rim = 1.0 - smoothstep(0.0, 2.5, abs(d + 1.0));
   float facing = dot(n, u_light.xy);
-  float lit = rim * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0)) + e * e * 0.12 * max(facing, 0.0);
+  float lit = rim * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0)) + k * 0.12 * max(facing, 0.0);
   // Its thickness: just inside the rim, the side turned from the light is a little darker (the slab's inner wall).
   float wall = (1.0 - smoothstep(1.5, 5.0, -d)) * smoothstep(1.0, 2.5, -d) * max(-facing, 0.0);
   c *= 1.0 - 0.22 * wall;
   // The sheen: the face a little brighter toward the light, so a turn of the light slides over the whole pane.
+  float f = clamp(v_sheen, 0.0, 1.0);
+  lit += 0.1 * f * f * f;
+  c += lit * (1.0 - c);
+  vec4 t = vec4(c, 1.0) * cov * u_opacity;
+  o = u_bgr > 0.5 ? t.bgra : t;
+}";
+
+/// A straight stretch of a glass pane's edge band, between its corners: what [`FS_GLASS`] computes there, for a
+/// fraction of the work (the GE8320 is ALU-bound). The distance to the edge is a straight line (`u_axis.xy` the
+/// edge's axis, `u_axis.z` the half size along it) and the normal is the edge's own, so the lens shift
+/// (`u_shift`, the full shift in backdrop units) and how the edge faces the light (`u_face`: rim, glow, wall)
+/// are worked out once on the processor. Only without the colour split (one lens read).
+const FS_GLASS_EDGE: &str = "#version 300 es
+precision mediump float;
+uniform sampler2D u_tex; uniform highp vec4 u_light; uniform vec4 u_tint; uniform float u_opacity;
+uniform float u_bgr; uniform vec3 u_lens; uniform highp vec3 u_axis; uniform highp vec2 u_shift; uniform vec3 u_face;
+in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen;
+out vec4 o;
+void main() {
+  vec3 c = texture(u_tex, v_back).rgb;
+  float d = abs(dot(v_p, u_axis.xy)) - u_axis.z;
+  float cov = clamp(0.5 - d, 0.0, 1.0);
+  float e = 1.0 - smoothstep(0.0, u_light.w, -d);
+  float k = max(e * e - u_lens.x, 0.0) * u_lens.y;
+  if (k > 0.0) {
+    c = texture(u_tex, v_back + u_shift * k).rgb;
+  }
+  c = mix(c, u_tint.rgb, u_tint.a);
+  float rim = 1.0 - smoothstep(0.0, 2.5, abs(d + 1.0));
+  float lit = rim * u_face.x + k * u_face.y;
+  float wall = (1.0 - smoothstep(1.5, 5.0, -d)) * smoothstep(1.0, 2.5, -d) * u_face.z;
+  c *= 1.0 - 0.22 * wall;
   float f = clamp(v_sheen, 0.0, 1.0);
   lit += 0.1 * f * f * f;
   c += lit * (1.0 - c);
@@ -286,7 +330,39 @@ fn around(p: Rect, h: Rect) -> Vec<Rect> {
 /// A glass pane at `b` split for drawing: the middle where [`FS_GLASS`] has no lens, rim or wall (deeper than the
 /// band, the wall (5 px) and the rim, past the rounded corners), as a scissor box `[x, y, w, h]`, and the four
 /// boxes of the ring around it. `None` when the pane is too small to have such a middle.
-fn glass_split(b: &Rect, band: f32, radius: f32) -> Option<([i32; 4], [[i32; 4]; 4])> {
+/// What [`FS_GLASS`] needs to know of a pane's lens, worked out once on the processor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lens {
+    /// `e * e` where the lens's shift falls to 1/8 texel of the backdrop, and `1 / (1 - it)`: the strength
+    /// `k = (e * e - floor) * scale` is 1 at the edge and eases to 0 there, so the lens has no seam.
+    floor: f32,
+    scale: f32,
+    /// How deep from the edge the lens reaches, in pixels.
+    depth: f32,
+    /// Whether colours split by half a texel or more at the edge (else one read, not three).
+    split: bool,
+}
+
+impl Lens {
+    fn new(bend: f32, band: f32, down: f32) -> Lens {
+        let floor = if bend > 0.0 { down / 8.0 / bend } else { 1.0 };
+        if floor >= 1.0 {
+            return Lens { floor: 1.0, scale: 0.0, depth: 0.0, split: false };
+        }
+        // e = 1 - smoothstep(0, band, depth): the smoothstep's inverse at 1 - sqrt(floor).
+        let s = 1.0 - floor.sqrt();
+        let t = 0.5 - ((1.0 - 2.0 * s).asin() / 3.0).sin();
+        Lens { floor, scale: 1.0 / (1.0 - floor), depth: t * band, split: bend * 0.06 / down >= 0.5 }
+    }
+}
+
+/// A glass pane's edge band in scissor boxes: the corners (the full shader) and the straight edges between them.
+struct Ring {
+    corners: [[i32; 4]; 4],
+    edges: [([i32; 4], [f32; 2]); 4],
+}
+
+fn glass_split(b: &Rect, band: f32, radius: f32) -> Option<([i32; 4], Ring)> {
     // A point `m` inside both straight edges lies at least `m sqrt 2 - (sqrt 2 - 1) r` inside a corner of radius
     // `r`: `m = depth + 0.3 r` puts it `depth` deep everywhere.
     let m = band.max(6.0) + 0.3 * radius;
@@ -297,12 +373,21 @@ fn glass_split(b: &Rect, band: f32, radius: f32) -> Option<([i32; 4], [[i32; 4];
     if ix1 - ix0 < 16 || iy1 - iy0 < 16 {
         return None;
     }
-    let ring = [
-        [ox0, oy0, ox1 - ox0, iy0 - oy0],
-        [ox0, iy1, ox1 - ox0, oy1 - iy1],
-        [ox0, iy0, ix0 - ox0, iy1 - iy0],
-        [ix1, iy0, ox1 - ix1, iy1 - iy0],
-    ];
+    let ring = Ring {
+        corners: [
+            [ox0, oy0, ix0 - ox0, iy0 - oy0],
+            [ix1, oy0, ox1 - ix1, iy0 - oy0],
+            [ox0, iy1, ix0 - ox0, oy1 - iy1],
+            [ix1, iy1, ox1 - ix1, oy1 - iy1],
+        ],
+        // Top, bottom, left, right, with their outward normals (y grows down).
+        edges: [
+            ([ix0, oy0, ix1 - ix0, iy0 - oy0], [0.0, -1.0]),
+            ([ix0, iy1, ix1 - ix0, oy1 - iy1], [0.0, 1.0]),
+            ([ox0, iy0, ix0 - ox0, iy1 - iy0], [-1.0, 0.0]),
+            ([ix1, iy0, ox1 - ix1, iy1 - iy0], [1.0, 0.0]),
+        ],
+    };
     Some(([ix0, iy0, ix1 - ix0, iy1 - iy0], ring))
 }
 
@@ -479,18 +564,29 @@ struct BlurProg {
     prog: GLuint,
     step: GLint,
     inv: GLint,
+    lim: GLint,
+}
+
+/// A pane's textures with room to grow: a panel pulled down grows every frame, and new textures each frame cost
+/// the driver an allocation and the GPU fresh memory (the late first frames of a pull).
+fn roomy(v: i32) -> i32 {
+    (v + v / 8 + 15) & !15
 }
 
 struct GlassProg {
     prog: GLuint,
     size: GLint,
     back: GLint,
+    lens: GLint,
     centre: GLint,
     bx: GLint,
     tint: GLint,
     light: GLint,
     opacity: GLint,
     bgr: GLint,
+    axis: GLint,
+    shift: GLint,
+    face: GLint,
 }
 
 /// What lies behind one glass pane, blurred: two textures of its region at 1/`down` of its size (the blur goes
@@ -498,6 +594,8 @@ struct GlassProg {
 struct Pane {
     tex: [GLuint; 2],
     fbo: [GLuint; 2],
+    /// The textures' size; the backdrop uses `w` x `h` of it.
+    cap: [i32; 2],
     w: i32,
     h: i32,
     /// The region of the screen it holds, and how many pixels per texel.
@@ -564,9 +662,15 @@ pub struct Gles {
     glass: GlassProg,
     /// The same uniforms, for a pane's middle ([`FS_GLASS_INNER`]).
     glass_inner: GlassProg,
+    glass_edge: GlassProg,
+    /// Whether straight edges take [`FS_GLASS_EDGE`] (off only to test that it draws what the full shader does).
+    edge_shader: bool,
     panes: HashMap<LayerId, Pane>,
+    /// Textures of panes gone or grown out of them, for the next pane that fits (the panel pulled again).
+    spare: Vec<([GLuint; 2], [GLuint; 2], [i32; 2])>,
     /// Glass backdrops made so far (a kept one is not counted).
     made: u64,
+    pane_textures: u64,
     cache: HashMap<LayerId, Cached>,
     pages: Vec<Page>,
     /// Groups the last frame could not make ready yet (D36).
@@ -697,23 +801,28 @@ impl Gles {
             (gl.glBindVertexArray)(0);
         }
         let b = ctx.program(VS_FULL, FS_BLUR, &[])?;
-        let blur = BlurProg { prog: b, step: uni(b, "u_step"), inv: uni(b, "u_inv") };
+        let blur = BlurProg { prog: b, step: uni(b, "u_step"), inv: uni(b, "u_inv"), lim: uni(b, "u_lim") };
         let glass_prog = |fs: &str| -> Result<GlassProg, String> {
             let g = ctx.program(VS_GLASS, fs, &["a_pos", "a_uv"])?;
             Ok(GlassProg {
                 prog: g,
                 size: uni(g, "u_size"),
                 back: uni(g, "u_back"),
+                lens: uni(g, "u_lens"),
                 centre: uni(g, "u_centre"),
                 bx: uni(g, "u_box"),
                 tint: uni(g, "u_tint"),
                 light: uni(g, "u_light"),
                 opacity: uni(g, "u_opacity"),
                 bgr: uni(g, "u_bgr"),
+                axis: uni(g, "u_axis"),
+                shift: uni(g, "u_shift"),
+                face: uni(g, "u_face"),
             })
         };
         let glass = glass_prog(FS_GLASS)?;
         let glass_inner = glass_prog(FS_GLASS_INNER)?;
+        let glass_edge = glass_prog(FS_GLASS_EDGE)?;
         let compose = Compose {
             prog: p,
             size: uni(p, "u_size"),
@@ -737,8 +846,12 @@ impl Gles {
             blur,
             glass,
             glass_inner,
+            glass_edge,
+            edge_shader: true,
             panes: HashMap::new(),
+            spare: vec![],
             made: 0,
+            pane_textures: 0,
             cache: HashMap::new(),
             pages: vec![],
             waiting: vec![],
@@ -750,6 +863,18 @@ impl Gles {
     /// Glass backdrops made so far: one kept from the frame before is not made again.
     pub fn backdrops_made(&self) -> u64 {
         self.made
+    }
+
+    /// Texture pairs made for glass backdrops so far: a pane that grows a little, or comes after one that went,
+    /// reuses textures.
+    pub fn backdrop_textures_made(&self) -> u64 {
+        self.pane_textures
+    }
+
+    /// For tests: draws glass edges with the full shader only, to compare with the straight-edge one.
+    #[doc(hidden)]
+    pub fn edge_shader(&mut self, on: bool) {
+        self.edge_shader = on;
     }
 
     /// Cached textures held now.
@@ -1194,7 +1319,7 @@ impl Gles {
         if mode == Mode::Beautiful {
             for &(i, _, _) in draws {
                 let Some(&(id, l, _)) = visible.get(i) else { continue };
-                let Paint::Glass { blur, .. } = l.paint() else { continue };
+                let Paint::Glass { blur, bend, .. } = l.paint() else { continue };
                 let region = l.bounds().outset(crate::glass_reach(l.paint())).intersect(&screen).snapped();
                 if region.is_empty() {
                     continue;
@@ -1226,6 +1351,9 @@ impl Gles {
                 }
                 let down = glass_down(*blur);
                 let (w, h) = ((region.w / down).ceil().max(1.0) as i32, (region.h / down).ceil().max(1.0) as i32);
+                // Texels past the region the blur also writes (copies of its edge): the lens may read up to its
+                // bend outside, where the screen's edge cut the region short; the glass shader needs no clamp.
+                let pad = ((bend.max(0.0) * l.scale / down).ceil() as i32 + 1).min(64);
                 let under: Vec<(LayerId, &crate::Layer, Rect)> = visible
                     .get(..i)
                     .unwrap_or_default()
@@ -1250,17 +1378,29 @@ impl Gles {
                 if kept {
                     continue;
                 }
-                if self.panes.get(&id).is_some_and(|p| (p.w, p.h) != (w, h))
+                if self.panes.get(&id).is_some_and(|p| p.cap[0] < w + pad || p.cap[1] < h + pad)
                     && let Some(p) = self.panes.remove(&id)
                 {
-                    free(&self.gl, p.tex[0], p.fbo[0]);
-                    free(&self.gl, p.tex[1], p.fbo[1]);
+                    self.spare.push((p.tex, p.fbo, p.cap));
                 }
                 if !self.panes.contains_key(&id) {
-                    let (t0, f0) = self.target(w, h)?;
-                    let (t1, f1) = self.target(w, h)?;
-                    let pane = Pane { tex: [t0, t1], fbo: [f0, f1], w, h, region, down, key: 0 };
-                    self.panes.insert(id, pane);
+                    // The smallest spare that holds it, if not much bigger (a pass touches every tile it clears).
+                    let room = roomy(w + pad) * roomy(h + pad) * 2;
+                    let pick = (self.spare.iter().enumerate())
+                        .filter(|(_, s)| s.2[0] >= w + pad && s.2[1] >= h + pad && s.2[0] * s.2[1] <= room)
+                        .min_by_key(|(_, s)| s.2[0] * s.2[1])
+                        .map(|(n, _)| n);
+                    let (tex, fbo, cap) = match pick {
+                        Some(n) => self.spare.swap_remove(n),
+                        None => {
+                            let cap = [roomy(w + pad), roomy(h + pad)];
+                            self.pane_textures += 1;
+                            let (t0, f0) = self.target(cap[0], cap[1])?;
+                            let (t1, f1) = self.target(cap[0], cap[1])?;
+                            ([t0, t1], [f0, f1], cap)
+                        }
+                    };
+                    self.panes.insert(id, Pane { tex, fbo, cap, w, h, region, down, key: 0 });
                 }
                 // The layers under it, composed into its region at 1/down.
                 let mut verts: Vec<f32> = vec![];
@@ -1295,9 +1435,9 @@ impl Gles {
                 let gl = self.gl;
                 self.made = self.made.saturating_add(1);
                 let Some(pane) = self.panes.get_mut(&id) else { continue };
-                pane.key = key;
-                pane.region = region;
+                (pane.key, pane.region, pane.w, pane.h, pane.down) = (key, region, w, h, down);
                 let (k, b) = (&self.compose, &self.blur);
+                let (cw, ch) = (pane.cap[0] as f32, pane.cap[1] as f32);
                 // SAFETY: GL calls on the current context; the pane's textures and framebuffers, the compose
                 // program and buffer are this backend's, and `verts` outlives the upload.
                 unsafe {
@@ -1324,9 +1464,12 @@ impl Gles {
                     (gl.glDisable)(c::BLEND);
                     (gl.glBindVertexArray)(self.vao);
                     (gl.glUseProgram)(b.prog);
-                    (gl.glUniform2f)(b.inv, 1.0 / w as f32, 1.0 / h as f32);
-                    (gl.glUniform2f)(b.step, 1.0 / w as f32, 1.0 / h as f32);
+                    (gl.glUniform2f)(b.inv, 1.0 / cw, 1.0 / ch);
+                    (gl.glUniform2f)(b.step, 1.0 / cw, 1.0 / ch);
+                    let (wf, hf) = (w as f32, h as f32);
+                    (gl.glUniform4f)(b.lim, 0.5 / cw, 0.5 / ch, (wf - 0.5) / cw, (hf - 0.5) / ch);
                     (gl.glBindFramebuffer)(c::FRAMEBUFFER, pane.fbo[0]);
+                    (gl.glViewport)(0, 0, (w + pad).min(pane.cap[0]), (h + pad).min(pane.cap[1]));
                     (gl.glBindTexture)(c::TEXTURE_2D, pane.tex[1]);
                     (gl.glDrawArrays)(c::TRIANGLE_STRIP, 0, 3);
                     (gl.glBindVertexArray)(0);
@@ -1346,8 +1489,16 @@ impl Gles {
         let gone: Vec<LayerId> = self.panes.keys().filter(|id| !used.contains(id)).copied().collect();
         for id in gone {
             if let Some(p) = self.panes.remove(&id) {
-                free(&self.gl, p.tex[0], p.fbo[0]);
-                free(&self.gl, p.tex[1], p.fbo[1]);
+                self.spare.push((p.tex, p.fbo, p.cap));
+            }
+        }
+        // A few spares kept, the biggest (they hold the most panes).
+        const SPARE: usize = 3;
+        if self.spare.len() > SPARE {
+            self.spare.sort_by_key(|s| std::cmp::Reverse(s.2[0] * s.2[1]));
+            for (tex, fbo, _) in self.spare.drain(SPARE..) {
+                free(&self.gl, tex[0], fbo[0]);
+                free(&self.gl, tex[1], fbo[1]);
             }
         }
         Ok(out)
@@ -1513,9 +1664,9 @@ impl Drop for Gles {
         for p in &self.pages {
             free(&self.gl, p.tex, p.fbo);
         }
-        for p in self.panes.values() {
-            free(&self.gl, p.tex[0], p.fbo[0]);
-            free(&self.gl, p.tex[1], p.fbo[1]);
+        for (tex, fbo) in self.panes.values().map(|p| (p.tex, p.fbo)).chain(self.spare.iter().map(|s| (s.0, s.1))) {
+            free(&self.gl, tex[0], fbo[0]);
+            free(&self.gl, tex[1], fbo[1]);
         }
         // SAFETY: this backend's buffer and atlas texture, on its context.
         unsafe {
@@ -1840,17 +1991,20 @@ impl Renderer for Gles {
                     let tint = fold.over(*tint).tint();
                     let b = l.bounds();
                     let (hw, hh) = (b.w * 0.5, b.h * 0.5);
-                    let (tw, th) = (pane.w as f32 * pane.down, pane.h as f32 * pane.down);
+                    let (cw, ch) = (pane.cap[0] as f32, pane.cap[1] as f32);
+                    let (tw, th) = (cw * pane.down, ch * pane.down);
                     let bend = bend.max(0.0) * l.scale;
                     let radius = (radius * l.scale).clamp(0.0, hw.min(hh));
                     // The lens band: as deep as the bend reaches, at most half the pane's shorter side.
                     let band = (bend * 2.5).min(hw.min(hh) * 0.5).max(1.0);
+                    let lens = Lens::new(bend, band, pane.down);
                     (gl.glEnable)(c::BLEND);
                     (gl.glBindTexture)(c::TEXTURE_2D, pane.tex[0]);
                     let set = |g: &GlassProg| {
                         (gl.glUseProgram)(g.prog);
                         (gl.glUniform2f)(g.size, screen.w, screen.h);
                         (gl.glUniform4f)(g.back, pane.region.x, pane.region.y, 1.0 / tw, 1.0 / th);
+                        (gl.glUniform3f)(g.lens, lens.floor, lens.scale, if lens.split { 1.0 } else { 0.0 });
                         (gl.glUniform2f)(g.centre, b.x + hw, b.y + hh);
                         (gl.glUniform3f)(g.bx, hw, hh, radius);
                         (gl.glUniform4f)(g.tint, tint[0], tint[1], tint[2], tint[3].clamp(0.0, 1.0));
@@ -1860,15 +2014,34 @@ impl Renderer for Gles {
                     };
                     // The middle, where the lens, rim and wall are all zero, takes the cheap shader; only the
                     // ring around it takes the full one (G2: the GE8320 is ALU-bound on big panes).
-                    let split = glass_split(&b, band, radius);
+                    let split = glass_split(&b, lens.depth, radius);
                     set(&self.glass);
-                    match split {
+                    match &split {
                         None => (gl.glDrawArrays)(c::TRIANGLES, first, n),
                         Some((_, ring)) => {
                             (gl.glEnable)(c::SCISSOR_TEST);
-                            for [x, y, w, h] in ring {
-                                (gl.glScissor)(x, y, w, h);
+                            let edges_too = lens.split || !self.edge_shader;
+                            for [x, y, w, h] in
+                                ring.corners.iter().chain(ring.edges.iter().map(|e| &e.0).filter(|_| edges_too))
+                            {
+                                (gl.glScissor)(*x, *y, *w, *h);
                                 (gl.glDrawArrays)(c::TRIANGLES, first, n);
+                            }
+                            if !edges_too {
+                                let g = &self.glass_edge;
+                                set(g);
+                                for ([x, y, w, h], nrm) in &ring.edges {
+                                    let along = if nrm[0] != 0.0 { [1.0, 0.0, hw] } else { [0.0, 1.0, hh] };
+                                    (gl.glUniform3f)(g.axis, along[0], along[1], along[2]);
+                                    let (sx, sy) = (nrm[0] * bend / tw, nrm[1] * bend / th);
+                                    (gl.glUniform2f)(g.shift, sx, sy);
+                                    let f = nrm[0] * scene.light[0] + nrm[1] * scene.light[1];
+                                    let face =
+                                        [0.8 * f.max(0.0) + 0.22 * (-f).max(0.0), 0.12 * f.max(0.0), (-f).max(0.0)];
+                                    (gl.glUniform3f)(g.face, face[0], face[1], face[2]);
+                                    (gl.glScissor)(*x, *y, *w, *h);
+                                    (gl.glDrawArrays)(c::TRIANGLES, first, n);
+                                }
                             }
                         }
                     }
@@ -1898,6 +2071,30 @@ impl Renderer for Gles {
         }
         stats.cpu_us[3] = composing.elapsed().as_micros() as u32;
         Ok(stats)
+    }
+}
+
+#[cfg(test)]
+mod lens_tests {
+    use super::Lens;
+
+    #[test]
+    fn the_lens_is_full_at_the_edge_and_ends_where_its_shift_is_an_eighth_texel() {
+        // The quick panel: bend 28 px over a backdrop at 1/8.
+        let l = Lens::new(28.0, 70.0, 8.0);
+        let k = |depth: f32| {
+            let t = (depth / 70.0).clamp(0.0, 1.0);
+            let e = 1.0 - t * t * (3.0 - 2.0 * t);
+            ((e * e - l.floor).max(0.0) * l.scale, 28.0 * e * e)
+        };
+        assert!((k(0.0).0 - 1.0).abs() < 1e-5, "full strength at the edge");
+        assert!(k(l.depth - 0.01).0 > 0.0 && k(l.depth + 0.01).0 == 0.0, "ends at its depth: {l:?}");
+        assert!((k(l.depth).1 - 1.0).abs() < 0.01, "where the plain shift would be 1 px = 1/8 texel");
+        assert!(l.depth > 30.0 && l.depth < 70.0 * 0.75, "well inside the band: {l:?}");
+        assert!(!l.split, "a 0.2-texel colour split is not drawn");
+        assert!(Lens::new(28.0, 70.0, 2.0).split, "0.84 texel is");
+        assert_eq!(Lens::new(0.0, 1.0, 8.0).depth, 0.0, "no bend, no lens");
+        assert_eq!(Lens::new(0.5, 1.0, 8.0).scale, 0.0, "a bend under 1/8 texel, no lens");
     }
 }
 

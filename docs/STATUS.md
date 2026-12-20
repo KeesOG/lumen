@@ -22,7 +22,7 @@
    ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. D129 audit: panel moves 19.3 → 14.4 ms GPU, drag follows finger, NEON glyphs 2.3x. Next: more NEON CPU paths.
+5. D129 audit: panel 19.3 → 12.8 ms GPU, home 12.4 → 10.2 (glass edge shader), NEON glyphs 2.3x. Next: late pull ends.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

@@ -929,3 +929,92 @@ fn panes_made_in_one_frame_each_show_only_what_lies_behind_them() {
         assert!(mine > other + 60, "pane pixel ({x}, 160) shows the other pane's card: {p:?}");
     }
 }
+
+#[test]
+fn a_pane_that_grows_keeps_its_textures_and_shows_the_same_as_one_made_at_that_size() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, _, _) = home(Mode::Beautiful);
+    let glass = Paint::Glass { radius: 16.0, tint: [1.0, 1.0, 1.0, 0.05], blur: 12.0, bend: 8.0 };
+    // A big pane over the cards, gone again: its textures are kept, holding the cards.
+    let big = s.add([10.0, 70.0], [340.0, 190.0], glass.clone());
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    s.remove(big);
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    // A panel pulled down from the top takes them, and grows a few pixels a frame. It reaches the screen's right
+    // edge, which cuts its backdrop's region short there: the lens reads past the region's end.
+    let pw = W as f32 - 20.0;
+    let pane = s.add([20.0, 0.0], [pw, 100.0], glass);
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    for h in [104.0, 108.0, 112.0] {
+        s.resize(pane, [pw, h]);
+        draw(&ctx, &mut screen, &mut r, &s, None);
+    }
+    assert_eq!(r.backdrop_textures_made(), 1, "a later pane and a pane growing a little reuse the textures");
+    let (_, grown) = draw(&ctx, &mut screen, &mut r, &s, None);
+
+    // The same scene drawn by a renderer that never saw the other panes: the part of the textures not in use
+    // (the cards, from the big pane) is never read.
+    let mut fresh = Gles::new(&ctx).unwrap();
+    let (_, want) = draw(&ctx, &mut screen, &mut fresh, &s, None);
+    let worst = grown.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(worst <= 2, "the pane reads outside what its backdrop holds: off by {worst}");
+}
+
+#[test]
+fn a_pane_at_the_screen_edge_bends_what_lies_behind_it_as_at_its_other_edge() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let mut s = Scene::new(Mode::Beautiful);
+    s.add([0.0, 0.0], [W as f32, H as f32], Paint::Card { color: [0.9, 0.9, 0.9, 1.0], radius: 0.0, elevation: 0.0 });
+    // Lit from straight above: the side edges get no rim and no wall, so both should look the same.
+    s.light = [0.0, -1.0];
+    let glass = Paint::Glass { radius: 16.0, tint: [1.0, 1.0, 1.0, 0.05], blur: 12.0, bend: 8.0 };
+    // Flush with the right edge: its backdrop's region ends at the pane there, and the lens reads past it.
+    s.add([W as f32 - 160.0, 200.0], [160.0, 200.0], glass);
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    for depth in [1, 3, 6] {
+        let (left, right) = (px(&shot, W - 160 + depth, 300), px(&shot, W - 1 - depth, 300));
+        let off = (0..3).map(|c| left[c].abs_diff(right[c])).max().unwrap_or(0);
+        assert!(off <= 3, "{depth} px in: left {left:?}, right {right:?}");
+    }
+}
+
+#[test]
+fn straight_glass_edges_take_a_cheaper_shader_that_draws_the_same() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let (mut s, _, _) = home(Mode::Beautiful);
+    // Lit at a slant: every edge faces it differently (rim, glow, wall all show).
+    s.light = [0.6, -0.8];
+    // A heavy frost (one lens read): the cheaper shader's case. Over the cards, so the lens has edges to bend.
+    let glass = Paint::Glass { radius: 18.0, tint: [1.0, 1.0, 1.0, 0.08], blur: 32.0, bend: 14.0 };
+    s.add([24.0, 60.0], [312.0, 220.0], glass);
+    let mut shot = |edge: bool| {
+        let mut r = Gles::new(&ctx).unwrap();
+        r.edge_shader(edge);
+        draw(&ctx, &mut screen, &mut r, &s, None).1
+    };
+    let (cheap, full) = (shot(true), shot(false));
+    let worst = cheap.iter().zip(&full).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(worst <= 1, "the straight-edge shader differs from the full one by {worst}");
+    drop(shot);
+    assert_ne!(cheap, shot_without_pane(&ctx, &mut screen), "the pane shows");
+}
+
+fn shot_without_pane(ctx: &Context, screen: &mut Screen) -> Vec<u8> {
+    let (s, _, _) = home(Mode::Beautiful);
+    let mut r = Gles::new(ctx).unwrap();
+    draw(ctx, screen, &mut r, &s, None).1
+}

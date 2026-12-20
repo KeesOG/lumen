@@ -302,3 +302,19 @@ home + pulls, GPU left after the processor's part (end-of-frame finish): frames 
 it, 13.8 ms with it; frames making none 12.5 ms. The backdrop passes run while the processor builds the frame's
 compose, so they cost about nothing at the end; the atlas's bigger targets cost more (load and store of the tiles).
 Earlier per-backdrop numbers (2.3 ms) came from finishes in mid-frame and overstated them.
+
+### D129 audit, third step: the glass shader (2026-12-20)
+The quick panel open over the home's moving sky made 2 backdrops per sky step at 17.3 ms of GPU, over the 16.7 ms
+frame (a slider drag at the same time drops every third frame). No GPU timer queries on the GE8320's driver, so
+measured by leaving parts out (end-of-frame finish, same scene): the panel's edge ring with the full glass shader
+4.5 ms, its middle 0.8 ms, the 5 nested panes 3.0 ms. The GPU is ALU-bound, not read-bound.
+
+| GPU per sky-step frame | panel open | home (3 cards) |
+|---|---|---|
+| before | 17.3 ms | 12.4 ms |
+| lens ends where its shift is under 1/8 texel (eased, no seam); one lens read where the colour split is under half a texel; the plain read at the varying (fetched ahead) | 15.8 ms | 12.4 ms |
+| straight edges in their own shader (straight-line distance, normal and light facing worked out on the processor; the same pixels within 1, tested) | **12.8 ms** | **10.2 ms** |
+
+Also: a pane's textures have room to grow (a pulled panel no longer makes new ones each frame: glass processor
+time in those frames 2.3–3.2 → 1.0 ms), and the textures of a pane that went serve the next one. 3 pulls: 2 late
+frames left (present waits 24–27 ms at a pull's end), was 3.
