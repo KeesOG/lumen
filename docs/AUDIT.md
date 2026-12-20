@@ -174,6 +174,13 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   indexing is into fixed arrays of 3, 4 and 256 with indexes that cannot leave them. The screen's
   description comes from the display crate, which checks sizes before use. Position sums could wrap only
   at absurd sizes, and then the checked range refuses them.
+- S13 `binder` (speaks to the maker's programs; under the no-panic and no-plain-arithmetic lints since
+  12-13), its unsafe code read: a call's bytes are read where the kernel, not the peer, says they lie and
+  only until the buffer is freed; kernel commands are cut by checked lengths; a shared queue's counters
+  are read once, checked against the ring's size, and no copy leaves the ring. Known limit, kept: a queue
+  whose memory is shorter than its description faults the reader, and the kind of memory the makers use
+  reports no length to check against. The only such queue Lumen opens is the maker's composer's, which
+  the shell depends on in any case.
 
 ## Open (found, not fixed yet)
 - O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
@@ -193,8 +200,7 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   partitions Lumen must not write). So nothing hangs but Wi-Fi stays without calibration on such a phone.
   The cure would be reading the factory copy from the read-only backup partition; it cannot be proven on
   the reference phone (its calibration folder may not be wiped). Left open, not a start-up fault.
-- Not read yet: the installer (runs on the computer), binder's own reader (under the lints since
-  12-13).
+- Not read yet: the installer (runs on the computer).
 
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
 
