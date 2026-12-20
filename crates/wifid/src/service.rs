@@ -344,6 +344,8 @@ impl Service {
                 self.connected();
             }
         } else if t.starts_with("CTRL-EVENT-DISCONNECTED") {
+            // Why, for the log (W2: what ends a link around a sleep), without a name or an address.
+            println!("wifid: link lost: {}", wpa::left_why(t));
             self.disconnected();
         } else if t.starts_with("CTRL-EVENT-SSID-TEMP-DISABLED") && t.contains("reason=WRONG_KEY") {
             self.wrong_key(t);

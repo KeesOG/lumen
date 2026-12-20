@@ -126,6 +126,19 @@ pub fn connected_to(text: &str) -> Option<&str> {
     ok.then_some(bssid)
 }
 
+/// Why a link ended, from `CTRL-EVENT-DISCONNECTED bssid=… reason=3 locally_generated=1`: the 802.11 reason
+/// number and which side ended it. For the log: no address, and nothing of the text but its numbers.
+pub fn left_why(text: &str) -> String {
+    let field = |name: &str| {
+        text.split(' ')
+            .find_map(|w| w.strip_prefix(name))
+            .filter(|v| (1..=5).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let reason = field("reason=").map_or("no reason given".to_string(), |r| format!("reason {r}"));
+    let side = if field("locally_generated=") == Some("1") { "ended by this phone" } else { "ended by the other side" };
+    format!("{reason}, {side}")
+}
+
 fn is_event(msg: &str) -> bool {
     Event::parse(msg).is_some()
 }
@@ -270,6 +283,18 @@ mod tests {
             assert_eq!(Event::parse(reply), None, "{reply}");
         }
         assert_eq!(verb("IFNAME=wlan0 SET_NETWORK 0 psk \"secret\""), "SET_NETWORK");
+        assert_eq!(
+            left_why("CTRL-EVENT-DISCONNECTED bssid=02:00:00:00:20:f6 reason=3 locally_generated=1"),
+            "reason 3, ended by this phone"
+        );
+        assert_eq!(
+            left_why("CTRL-EVENT-DISCONNECTED bssid=02:00:00:00:20:f6 reason=15"),
+            "reason 15, ended by the other side"
+        );
+        // Broken: nothing of the text reaches the log but digits.
+        for t in ["CTRL-EVENT-DISCONNECTED", "x reason=", "x reason=abc locally_generated=x", "x reason=99999999999"] {
+            assert_eq!(left_why(t), "no reason given, ended by the other side", "{t}");
+        }
         assert_eq!(verb("PING"), "PING");
     }
 
