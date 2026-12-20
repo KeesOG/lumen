@@ -1,28 +1,28 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D120
+**Updated:** 2026-12-20 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D129
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
 - 0 late frames in the measured runs (docs/SPEED.md, BENCH.md).
 - Corpus: 393 phones, 378 Lineage devices read by Lumen's readers, 0 warnings. No second phone has run it.
-## Done 2026-12-20: as few maker programs as possible (D116, docs/DRIVERS.md section 9)
-- No longer run: thermal table loader, `wmt_loader`, `wmt_launcher`, `wlan_assistant` (Lumen does their jobs,
-  falling back to the maker's), `fuelgauged_nvram`; never started: `nvram_daemon` (gap: wiped calibration).
-- Still run: `fuelgauged`, the supplicant, 4 HALs, each held to its file's capabilities and vendor policy (D116).
-## Done 2026-12-20: debugging over Wi-Fi (D62 (3) built, D118)
-- `LUM_NET=<address> lum …`: encrypted session (X25519 + ML-KEM-768), the PC's approved key signed into it;
-  `xtask install` and the MCP tools (`LUM_NET_FILE`) use it. Debug image may run without a PIN (D118).
+## Done 2026-12-20
+- Fewest maker programs (D116, DRIVERS.md section 9): still run `fuelgauged`, the supplicant, 4 HALs.
+- Debugging over Wi-Fi (D62 (3), D118): `LUM_NET=<address> lum …`, encrypted session; no PIN on a debug image.
+## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md; nothing built yet)
+- Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,
+  haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
 ## Next, in order
 1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
    (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
-2. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
+2. V1 step 1: glass refraction + tilt light as a renderer layer kind, measured on the MT6765 (BENCH.md).
+3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
-3. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
-   (12-20, reference phone). Next there: a home tile, `lum health`.
-4. I8 try notice: built (init's `try` line, home countdown, Settings without PIN), PC shots, tests. Device shot
-   and frame log need a USB cable: a try never opens `/data`, so it has no Wi-Fi to reach it by.
+4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
+   (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
+5. D129 asm hunt: profile hot CPU paths on the phone; NEON at a measured ≥2x, Rust kept as the tested reference.
+6. I8 try notice: built, PC shots; device shot needs a USB cable (a try has no Wi-Fi). K1: state looks done.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

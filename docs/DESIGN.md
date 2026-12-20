@@ -108,8 +108,11 @@ and GPU clocks are driven by the compositor: up on touch and during motion, down
 
 ## 5. Graphics and the look
 
-**Look (D6, D74, D75, D85).** A new identity built on depth and motion: glassy layers, blur, physics springs,
-dark by default. A live background drawn on the GPU that only moves while it is seen. The boot mark is drawn in
+**Look (D6, D74, D75, D121–D128).** A new identity built on depth and motion: living light (glass that bends
+what lies behind it, highlights that follow the phone's tilt, one light and shadow model for the system and every
+app), one continuous space instead of separate screens, morphs across apps, living type, haptics and sound from
+the same tokens as motion, colour that follows the real sun. *State: decided 2026-12-20, not built (tasks/V1.md);
+today's shell has frosted glass, springs and the home grid of D85.* Dark by default. A live background drawn on the GPU that only moves while it is seen. The boot mark is drawn in
 code, sharp at every resolution. The floor is 60 frames per second on the cheapest supported phone; a late frame
 is a bug, measured on the device.
 

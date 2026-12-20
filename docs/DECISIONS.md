@@ -857,3 +857,56 @@ arrive, and Lumen tells the Wi-Fi driver what may wake the phone. First the kern
 interface (nl80211); a maker's driver command only on a phone that offers nothing else, in the vendor edge
 (D78), picked from what the driver reports (D15). Lease times are counted across sleep. Until this is built a
 debug image stays awake while its network bridge listens; a release image has the fault. Task: tasks/W2.md.
+
+**D121 · 2026-12-20 · The look: living light (deepens D6).** Maintainer, asked as a prompt after research
+(docs/tasks/V1.md). Panels are glass that bends what lies behind at its edges, with highlights that move as the
+phone tilts; one light source lights the whole system and every app, so shadows and depth agree everywhere
+(the system draws every app's tree, D49). The full effect runs where the GPU has room; a weaker GPU gets a
+simpler glass picked by measurement, and 60 fps stays the floor (D5). Not chosen: calmer frosted glass only;
+flat colourful shapes (Material 3 Expressive's way).
+
+**D122 · 2026-12-20 · Navigation: the phone is one continuous space.** Home, open apps, the app switcher and
+Settings are places in one depth, reached by zooming and swiping. Every motion can be caught and reversed
+mid-way. What is tapped morphs into what it opens, across apps too: an app marks the node that stands for a
+thing, and the system carries it into the next screen. Not chosen: separate screens with slides and fades.
+
+**D123 · 2026-12-20 · Home: live cards above an app library (replaces D85).** The top of the home shows live
+glass cards (next event, music, messages, timers). Apps send data only, in a fixed shape the system checks
+(foreign bytes); the system draws the card, so no app code runs on the home (D90, battery). Below the cards all
+apps as one scrollable library with search. The card protocol is designed with the app life cycle (D96). Not
+chosen: D85's grid and dock restyled; cards with search only.
+
+**D124 · 2026-12-20 · Feel: motion, haptics and sound from one token set.** Every spring, snap and state change
+has a matching subtle haptic and an optional soft sound, made from the same tokens as its motion (style,
+D110), so apps get them with no code and the three stay in step. Haptics come with the first vibrator backend
+(kernel force-feedback or the vendor's vibrator HAL, D15); sounds when audio exists. Not chosen: haptics only;
+visual only.
+
+**D125 · 2026-12-20 · SDK: describe the screen, the system adds the rest; live reload for developers (builds
+D89, D110 (4)).** An app is Rust state and a view function; motion, glass and light, morphs, haptics, dark and
+light, and access needs come from the system with no extra code. In developer mode a changed app build on the
+PC replaces the running one on the phone within a second, its state handed over, over the approved debug
+session only (D62); a release phone has no such path. Not chosen: the SDK without live reload.
+
+**D126 · 2026-12-20 · The first signature parts: morphing sheet, lifted context menu, large title into a glass
+bar, glass tab bar.** All four, as SDK kit parts on the system's primitives (D110 (3)), each replaceable by an
+app's own.
+
+**D127 · 2026-12-20 · Living type.** Inter as a variable font: weight and size move on the same springs as
+everything else (a label firms up under the finger, a title flows into the bar size), sizes picked for the
+screen so text stays sharp. Lumen's own rasteriser (D31) reads the variable font. Not chosen: fixed regular and
+semibold faces.
+
+**D128 · 2026-12-20 · Colour follows light and time.** The live sky (D74) passes through dawn, day, dusk and night
+with the real sun where the phone is, computed on the phone from the time zone or a place the owner gives (no
+network, no location permission). The accent and glass tint come from the sky or the owner's photo, always at
+the contrast D110 guarantees; a pinned accent stays possible. Not chosen: an accent picked by the user only.
+
+**D129 · 2026-12-20 · A standing hunt for assembly wins (sharpens D2, D5).** Maintainer: "stuff may be rewritten
+in assembly to get 10-100x improvements"; confirmed as a prompt. The hot CPU paths are profiled on the cheapest
+supported phone (glyph rasteriser, the CPU path of blur and glass, image decode, the sky, memory copies, protocol
+encode/decode) and rewritten in hand-written ARM NEON (SVE where present) wherever a measurement shows a gain of
+2x or more (maintainer: "even for a 2x win we should do assembly").
+Each keeps its Rust version as the reference: a test checks both give the same output on random and broken
+input, and the timing goes in docs/BENCH.md. Extras are picked at runtime by HWCAP: one image for every phone
+(D15). Never the crypto primitives: those stay verified libcrux/HACL* (D16). GPU-bound work is not a target.
