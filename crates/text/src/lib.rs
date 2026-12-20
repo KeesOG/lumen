@@ -2,6 +2,9 @@
 //! pixel the exact area a glyph covers ([`raster`]), and layout of simple scripts (character map, standard
 //! ligatures, kerning, line breaks: [`layout()`]). Kept free of any GPU code: the renderer caches what this makes.
 
+// Init (PIN screen) and the shell draw text with this: a panic in init is a kernel panic. Tests exempt (O3).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 mod font;
 pub mod layout;
 pub mod raster;

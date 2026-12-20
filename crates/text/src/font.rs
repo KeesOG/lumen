@@ -306,10 +306,10 @@ impl Font {
             }
             let pts: Vec<(f32, f32, bool)> = (start..=end)
                 .map(|i| {
-                    let (x, y) = tf(xs[i], ys[i]);
-                    (x, y, flags[i] & 1 != 0)
+                    let (x, y) = tf(*xs.get(i)?, *ys.get(i)?);
+                    Some((x, y, flags.get(i)? & 1 != 0))
                 })
-                .collect();
+                .collect::<Option<_>>()?;
             contour(&pts, out);
             start = end + 1;
         }
@@ -329,7 +329,8 @@ impl Font {
             for li in 0..u16_(d, set)? as usize {
                 let lig = set + u16_(d, set + 2 + 2 * li)? as usize;
                 let n = u16_(d, lig + 2)? as usize;
-                if n >= 2 && n <= glyphs.len() && (1..n).all(|k| u16_(d, lig + 4 + 2 * (k - 1)) == Some(glyphs[k])) {
+                let rest = glyphs.get(1..n).filter(|_| n >= 2);
+                if rest.is_some_and(|r| r.iter().enumerate().all(|(k, &g)| u16_(d, lig + 4 + 2 * k) == Some(g))) {
                     return Some((u16_(d, lig)?, n));
                 }
             }
@@ -355,14 +356,17 @@ fn contour(pts: &[(f32, f32, bool)], out: &mut impl Outline) {
     }
     // Start on an on-curve point (or the midpoint of the first two off-curve ones).
     let first_on = pts.iter().position(|p| p.2);
-    let (sx, sy, from) = match first_on {
-        Some(i) => (pts[i].0, pts[i].1, i),
-        None => ((pts[0].0 + pts[n - 1].0) * 0.5, (pts[0].1 + pts[n - 1].1) * 0.5, n - 1),
+    let (sx, sy, from) = match first_on.and_then(|i| pts.get(i).map(|p| (p.0, p.1, i))) {
+        Some(at) => at,
+        None => {
+            let (Some(a), Some(b)) = (pts.first(), pts.last()) else { return };
+            ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, n - 1)
+        }
     };
     out.move_to(sx, sy);
     let mut ctrl: Option<(f32, f32)> = None;
-    for k in 1..=n {
-        let (x, y, on) = pts[(from + k) % n];
+    // Once round, starting after `from`.
+    for &(x, y, on) in pts.iter().cycle().skip(from + 1).take(n) {
         match (on, ctrl) {
             (true, None) => out.line_to(x, y),
             (true, Some((cx, cy))) => {

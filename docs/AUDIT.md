@@ -17,7 +17,7 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 | `lsys` (kernel calls) | panic sites, path calls, plain-file opens | 2 fixed (A15, A16); 96 unsafe blocks open (O2) |
 | device-mapper (`dm`), battery, crypto wrapper | whole | no fault found; now under the no-panic lints |
 | display: framebuffer backend (`display/fbdev.rs`) | whole | 1 fixed (A17) |
-| drawing (`render`, `ui`), start-up light (`glow`) | panic sites | under the lints (A34, A35) |
+| drawing (`render`, `ui`, `text`), start-up light (`glow`) | panic sites | under the lints (A34–A36) |
 | input (`input`) | event reading | no fault found; made panic-free by type (A18) |
 | thermal table (`power/thermal_table.rs`) | whole | 1 fixed (A19); reader sound |
 | vendor policy reader, script reader (`vendorrc`) | policy capabilities, mount table | 1 fixed (A10) |
@@ -34,7 +34,7 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   driver's load; decision D117.
 - **A2 A panic in init is a kernel panic, and nothing held the rule.** Init, and the crates it links (`lsys`,
   `props`, `dm`, `display`, `input`, `battery`, `crypto`), are now under the lints that forbid indexing, slicing
-  and unwrap outside tests. 60 spots rewritten with checked access. Still outside: `text` (O3).
+  and unwrap outside tests. 60 spots rewritten with checked access. `glow` and `text` followed (A34, A36).
 - **A3 The battery was read on the loop** at every power event: the read goes into the maker's gauge driver,
   which may take its time. Now on a thread; an event during a read makes it read once more.
 - **A4 Three copies of "send work to the loop and wake it"** became one (`post`).
@@ -195,6 +195,13 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   scenebench as recorded (5000 layers: 4.1 and 5.5 ms; 1000: 0.43 ms); Settings and Phone health
   opened by touch, a list flung and settled, closed, home: one shell process throughout. Tests: render's
   31, ui's 32.
+- A36 (was O3) `text` (linked by init for the PIN screen, and by the shell) is under the no-panic lints. The
+  rasterizer takes each row as a slice and adds to cells through one checked helper, the run between two
+  cells as one checked range; the font's contour points, its ligature match and the line breaker read with
+  `get` and iterators. Host (`cargo run --release -p text --example textbench`, back to back): identical
+  output (2200 lines, same coverage checksum), layout 69–72 µs a paragraph (80–85 before), rasterizing
+  35.6–36.0 ms (36.1–37.3 before). Phone (installed on `boot`): it starts; Phone health's text drawn as
+  before. Tests: text's own.
 
 ## Open (found, not fixed yet)
 - **O8 Wi-Fi and sleep (decided: D120, task W2; first part built, see the task).** With the screen off and no cable the phone sleeps and
@@ -203,9 +210,6 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's
   wake-on-wireless interface first, a maker's driver command where a phone has only that), the lease clock
   counted across sleep. Until then a debug image stays awake while its network bridge listens.
-- O3 `text` is read (S7) but not under the no-panic lints: its index spots are in the inner drawing loops,
-  on buffers whose bounds are argued in place (coordinates clamped onto the bitmap, two spare cells).
-  Moving them to checked access is a speed question to measure first (D2). (`glow`: done, A34.)
 - O5 A wiped calibration folder (read again 12-20: narrower than it sounded). Init's own calibration step
   then fails with the reason in the log, the start goes on, and the maker's helper is started in its
   place; that helper waits for the maker's calibration keeper, which Lumen never runs (it writes

@@ -43,7 +43,8 @@ impl Raster {
         let mut x = a.0;
         let y_end = (b.1.ceil() as usize).min(self.h);
         for y in a.1 as usize..y_end {
-            let row = y * self.w;
+            // This row and the two spare cells past it (the next row's start, or the spares at the end).
+            let Some(cells) = self.acc.get_mut(y * self.w..) else { return };
             let dy = (y as f32 + 1.0).min(b.1) - (y as f32).max(a.1);
             let xnext = x + dxdy * dy;
             let d = dy * dir;
@@ -52,11 +53,12 @@ impl Raster {
             let x0i = x0f as usize;
             let x1c = x1.ceil();
             let x1i = x1c as usize;
+            // Columns are clamped onto the bitmap, so every cell below is inside `cells`; `add` checks anyway.
             if x1i <= x0i + 1 {
                 // Within one column: the area right of the edge's mean x in this cell, the rest to the next.
                 let xm = 0.5 * (x + xnext) - x0f;
-                self.acc[row + x0i] += d - d * xm;
-                self.acc[row + x0i + 1] += d * xm;
+                add(cells, x0i, d - d * xm);
+                add(cells, x0i + 1, d * xm);
             } else {
                 // Across columns: a triangle in the first, trapezoids in between, the remainder in the last.
                 let s = 1.0 / (x1 - x0);
@@ -64,19 +66,19 @@ impl Raster {
                 let a0 = 0.5 * s * (1.0 - fx0) * (1.0 - fx0);
                 let fx1 = x1 - x1c + 1.0;
                 let am = 0.5 * s * fx1 * fx1;
-                self.acc[row + x0i] += d * a0;
+                add(cells, x0i, d * a0);
                 if x1i == x0i + 2 {
-                    self.acc[row + x0i + 1] += d * (1.0 - a0 - am);
+                    add(cells, x0i + 1, d * (1.0 - a0 - am));
                 } else {
                     let a1 = s * (1.5 - fx0);
-                    self.acc[row + x0i + 1] += d * (a1 - a0);
-                    for xi in x0i + 2..x1i - 1 {
-                        self.acc[row + xi] += d * s;
+                    add(cells, x0i + 1, d * (a1 - a0));
+                    for c in cells.get_mut(x0i + 2..x1i - 1).into_iter().flatten() {
+                        *c += d * s;
                     }
                     let a2 = a1 + (x1i - x0i - 3) as f32 * s;
-                    self.acc[row + x1i - 1] += d * (1.0 - a2 - am);
+                    add(cells, x1i - 1, d * (1.0 - a2 - am));
                 }
-                self.acc[row + x1i] += d * am;
+                add(cells, x1i, d * am);
             }
             x = xnext;
         }
@@ -100,13 +102,22 @@ impl Raster {
     /// The coverage, 0..=255 per pixel.
     pub fn finish(self) -> Vec<u8> {
         let mut sum = 0.0f32;
-        self.acc[..self.w * self.h]
+        self.acc
             .iter()
+            .take(self.w * self.h)
             .map(|a| {
                 sum += a;
                 (sum.abs().min(1.0) * 255.0 + 0.5) as u8
             })
             .collect()
+    }
+}
+
+/// Adds `v` to cell `i` (a cell past the accumulator is left out: it cannot be one of the bitmap's).
+#[inline(always)]
+fn add(cells: &mut [f32], i: usize, v: f32) {
+    if let Some(c) = cells.get_mut(i) {
+        *c += v;
     }
 }
 

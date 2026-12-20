@@ -18,14 +18,14 @@
   A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
 1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A33 fixed.
-   S1 to S13 read and found sound; A34–A35: `glow`, `render`, `ui` under the no-panic lints.
-   Left: the installer (on the computer); open O3 (`text`), O5.
+   S1 to S13 read and found sound; A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints.
+   Left: the installer (on the computer); open O5.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
    down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger, second phone.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.
-- A stale, undated init panic in pstore ("failed to generate random data"); six later starts were normal.
+- The pstore init panic ("failed to generate random data") predates init's /dev/random fix; cleared 12-20.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
 - Init does not accept service paths under `/system/vendor/`.
 - `xtask run shell -- --script` runs as root; init's lock answers only the shell's uid: such benches stop locked.

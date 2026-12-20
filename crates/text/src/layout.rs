@@ -51,14 +51,16 @@ fn shape(font: &Font, text: &str, start: usize, scale: f32) -> Vec<Shaped> {
     let ids: Vec<u16> = chars.iter().map(|&(_, c)| font.glyph(c)).collect();
     let mut out: Vec<Shaped> = Vec::with_capacity(ids.len());
     let mut i = 0;
-    while i < ids.len() {
-        let (id, n) = font.ligature(&ids[i..]).unwrap_or((ids[i], 1));
-        out.push(Shaped { id, adv: 0.0, cluster: chars[i].0, space: chars[i].1.is_whitespace() });
-        i += n;
+    while let (Some(rest), Some(&(cluster, c))) = (ids.get(i..), chars.get(i)) {
+        let Some(&own) = rest.first() else { break };
+        let (id, n) = font.ligature(rest).unwrap_or((own, 1));
+        out.push(Shaped { id, adv: 0.0, cluster, space: c.is_whitespace() });
+        i += n.max(1);
     }
-    for k in 0..out.len() {
-        let kern = out.get(k + 1).map_or(0, |n| font.kerning(out[k].id, n.id));
-        out[k].adv = (font.advance(out[k].id) as f32 + kern as f32) * scale;
+    let mut next = out.iter().skip(1).map(|g| g.id).collect::<Vec<_>>().into_iter();
+    for g in &mut out {
+        let kern = next.next().map_or(0, |n| font.kerning(g.id, n));
+        g.adv = (font.advance(g.id) as f32 + kern as f32) * scale;
     }
     out
 }
@@ -80,23 +82,24 @@ pub fn layout(font: &Font, text: &str, size: f32, max_width: f32) -> Layout {
         while i < shaped.len() {
             // The next word: non-spaces, then the spaces after it.
             let mut j = i;
-            while j < shaped.len() && !shaped[j].space {
+            while shaped.get(j).is_some_and(|g| !g.space) {
                 j += 1;
             }
+            let word = shaped.get(i..j).unwrap_or_default();
             // Where the word would end: the right edge of its last glyph, summed the way the glyphs are placed and
             // the line's width is reported below. So a text laid out again in the width it measured to breaks at
             // the same places (a sum in another order differs in the last bit, and wrapped a lone word).
             let edge = |from: f32, g: &Shaped| from + font.advance(g.id) as f32 * scale;
-            let (mut end, mut word) = (x, x);
-            for g in &shaped[i..j] {
-                word = edge(end, g);
+            let (mut end, mut right) = (x, x);
+            for g in word {
+                right = edge(end, g);
                 end += g.adv;
             }
-            if word > max_width && !line.is_empty() {
+            if right > max_width && !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
                 x = 0.0;
             }
-            for g in &shaped[i..j] {
+            for g in word {
                 // A word wider than a whole line breaks where it must.
                 if edge(x, g) > max_width && !line.is_empty() && x > 0.0 {
                     lines.push(std::mem::take(&mut line));
@@ -106,9 +109,9 @@ pub fn layout(font: &Font, text: &str, size: f32, max_width: f32) -> Layout {
                 x += g.adv;
             }
             // Spaces stay on the line they end (a wrap only ever comes before a word).
-            while j < shaped.len() && shaped[j].space {
-                line.push((shaped[j].id, x, shaped[j].cluster, true));
-                x += shaped[j].adv;
+            while let Some(g) = shaped.get(j).filter(|g| g.space) {
+                line.push((g.id, x, g.cluster, true));
+                x += g.adv;
                 j += 1;
             }
             i = j;
@@ -119,7 +122,7 @@ pub fn layout(font: &Font, text: &str, size: f32, max_width: f32) -> Layout {
     for (n, l) in lines.into_iter().enumerate() {
         let baseline = (asc + n as f32 * line_height).round();
         // Width up to the end of the last non-space glyph.
-        let width = l.iter().rposition(|g| !g.3).map_or(0.0, |k| l[k].1 + font.advance(l[k].0) as f32 * scale);
+        let width = l.iter().rev().find(|g| !g.3).map_or(0.0, |g| g.1 + font.advance(g.0) as f32 * scale);
         out.width = out.width.max(width);
         let glyphs = l.into_iter().map(|(id, x, cluster, _)| Glyph { id, x, y: baseline, cluster }).collect();
         out.lines.push(Line { glyphs, width, baseline });
