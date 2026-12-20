@@ -11,12 +11,12 @@
   feeder (`wmt_launcher`) and the Wi-Fi calibration helper (`wlan_assistant`). Lumen's own code does their
   jobs; each falls back to the maker's program.
 - No longer started: `fuelgauged_nvram` (it only waited for the calibration keeper Lumen does not run).
-- Still run: `fuelgauged`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi). Non-root ones hold
-  no capability beyond their file's (D116).
+- Still run: `fuelgauged`, the supplicant, 4 HALs (graphics ×2, keymaster, Wi-Fi). None can hold more
+  capabilities than its file grants or, started as root, than the vendor's policy allows it (D116).
 - Never started: `nvram_daemon` (its job must be read first).
 - Vendor data is a writable copy over read-only partitions (D114); 35 partitions are locked (D115).
 ## Next, in order
-1. Confine the root-started supplicant; read the calibration keeper's job (`nvram_daemon`).
+1. Read the calibration keeper's job (`nvram_daemon`) before deciding whether anything of it is needed.
 2. Asked by the maintainer 2026-12-20: an audit of all core systems when the D116 work is done, everything
    firmware-related most thoroughly (chip start, firmware hand-over and serving, thermal table, locks).
 3. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).

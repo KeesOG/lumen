@@ -502,6 +502,13 @@ impl Service {
     /// The command that starts it as init would: its argv from `/`, stdin closed, as its user, groups and
     /// capabilities. An unknown name is an error (never silently root).
     pub fn command(&self, names: &Names) -> Result<std::process::Command, String> {
+        self.command_within(names, None)
+    }
+
+    /// As [`Service::command`]; `policy` is the most capabilities the vendor's policy lets the service use
+    /// (`Rules::capabilities_of`): a service that starts as root with no `capabilities` line keeps only those
+    /// in its bounding set, so not even as root can it gain another (D116).
+    pub fn command_within(&self, names: &Names, policy: Option<u64>) -> Result<std::process::Command, String> {
         use std::os::unix::process::CommandExt;
         let id = |n: &str| names.id(n).ok_or_else(|| format!("service {}: unknown user or group {n}", self.name));
         let uid = self.user.as_deref().map_or(Ok(0), id)?;
@@ -551,6 +558,9 @@ impl Service {
                     let _ = std::io::Write::write(&mut &*f, digits);
                 }
                 lsys::run_as_tuned(nice, ioprio, &rlimits)?;
+                if let Some(most) = policy.filter(|_| uid == 0 && caps == 0) {
+                    lsys::drop_bounding(most)?;
+                }
                 lsys::become_user_within(uid, gid, &extra, caps, within)
             })
         };

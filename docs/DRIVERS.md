@@ -265,3 +265,14 @@ and after, its failure lines are gone (they were the "init failed" lines noted u
 connected, no late frame. Not covered: whether this phone's gauge would be more exact with that factory
 value; that belongs to the study of the calibration keeper.
 
+**Root-started maker programs are held to their policy's capabilities (D116), reference phone, 2026-12-20.**
+A maker service that starts as root with no `capabilities` line kept every capability in its bounding set.
+The vendor's own policy says which capabilities each program may use (on Android the kernel refuses any
+other), so Lumen reads those (`Policy::capabilities`: the domain's rules and its attributes'; a domain the
+policy marks permissive is left alone) and cuts the bounding set to them before the program starts. Read
+from the phone: the supplicant, the one such program running, went from all 38 to 4 (network admin, raw
+sockets, change user, change group: `CapBnd 0x30c0`), and still drops to its own user holding 2. Wi-Fi
+connected, no late frame. With this every maker program running holds a bounded set: gauge and keymaster
+none, graphics one, Wi-Fi HAL three, supplicant four. Not covered: a root-started program whose policy is
+wider than it needs keeps that width; phones other than this one.
+

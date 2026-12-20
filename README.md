@@ -116,7 +116,7 @@ The whole design as one story: [docs/DESIGN.md](docs/DESIGN.md). The reasoning b
 | A changed app or system image | Hybrid signatures (post-quantum ML-DSA-87 plus Ed25519). Apps are checked block by block while they run. |
 | A stolen phone | Storage is encrypted with AES-256. The key needs your PIN *and* a key inside the chip, so guessing must happen on that phone, at the chip's pace, with a limit. |
 | A prepared memory card or USB disk | Only the phone's own storage can provide system partitions. |
-| A bug in one of the maker's closed helper programs | Fewer of them run at all. One that is not root can never hold more rights than its own program file grants. |
+| A bug in one of the maker's closed helper programs | Fewer of them run at all. None can hold more rights than its own program file grants or, if it starts as root, than the maker's own policy allows it. |
 | Something rewriting the phone's firmware or calibration | The kernel refuses writes to every partition but the two Lumen needs. The maker's programs save their data to a copy on encrypted storage instead. |
 | Hostile data from a file, the USB cable or the network | Code that reads outside data must not crash on it: no unchecked indexing or arithmetic, enforced by the build. |
 | Bugs in cryptography | No self-written cryptography: formally verified libraries, pinned. |

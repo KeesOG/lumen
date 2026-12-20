@@ -45,6 +45,10 @@ pub struct Policy {
     writes: Vec<(String, String)>,
     /// `allow source target (chr_file (… write …))`: who may write device nodes of which type.
     node_writes: Vec<(String, String)>,
+    /// `allow source self (capability (…))` and `capability2`: the capabilities a domain may use, as a mask.
+    caps: Vec<(String, u64)>,
+    /// `typepermissive`: domains the policy does not hold to its rules.
+    permissive: Vec<String>,
     /// `genfscon <filesystem> <path> (… type …)`: the label of a kernel filesystem's path and all under it.
     genfs: Vec<(String, String, String)>,
     /// Statements that could not be read.
@@ -156,6 +160,7 @@ impl<'a> Cil<'a> {
 /// The statements read; the rest are skipped unparsed.
 const KEPT: &[&str] = &[
     "type",
+    "typepermissive",
     "typeattribute",
     "typeattributeset",
     "typealias",
@@ -239,6 +244,9 @@ impl Policy {
             "type" => {
                 self.types.insert(name(0)?);
             }
+            "typepermissive" => {
+                self.permissive.push(name(0)?);
+            }
             "typeattribute" => {
                 self.attrs.entry(name(0)?).or_default();
             }
@@ -264,6 +272,17 @@ impl Policy {
                     self.writes.push((name(0)?, name(1)?));
                 } else if class == Some("chr_file") && has("write") {
                     self.node_writes.push((name(0)?, name(1)?));
+                } else if matches!(class, Some("capability" | "capability2")) {
+                    let (source, target) = (name(0)?, name(1)?);
+                    if target == "self" || target == source {
+                        let perms = cp.get(1).and_then(Sx::list).unwrap_or(&[]);
+                        let mask = perms
+                            .iter()
+                            .filter_map(|p| p.atom().and_then(crate::capability))
+                            .filter_map(|n| 1u64.checked_shl(n))
+                            .fold(0, |m, b| m | b);
+                        self.caps.push((source, mask));
+                    }
                 }
             }
             "genfscon" => {
@@ -328,6 +347,16 @@ impl Policy {
     pub fn may_write(&self, domain: &str, ty: &str) -> bool {
         let (domain, ty) = (self.resolve(domain), self.resolve(ty));
         self.writes.iter().any(|(s, t)| self.is(ty, t, 0) && self.is(domain, s, 0))
+    }
+
+    /// The capabilities the policy lets `domain` use (its own rules and those of the attributes it is in).
+    /// None: the policy does not hold this domain to its rules.
+    pub fn capabilities(&self, domain: &str) -> Option<u64> {
+        let domain = self.resolve(domain);
+        if self.permissive.iter().any(|p| self.resolve(p) == domain) {
+            return None;
+        }
+        Some(self.caps.iter().filter(|(s, _)| self.is(domain, s, 0)).fold(0, |m, (_, c)| m | c))
     }
 
     /// Whether `domain` may write device nodes of type `ty`.
@@ -698,6 +727,14 @@ impl Rules {
         self.own_daemon(s).is_some_and(|domain| types.iter().any(|t| self.policy.may_write(&domain, t)))
     }
 
+    /// The most capabilities service `s` can ever need: those the vendor's policy lets its domain use. On
+    /// Android the kernel refuses it any other, so cutting its bounding set to them takes nothing it has there
+    /// (D116). None: no domain, or one the policy does not hold to its rules.
+    pub fn capabilities_of(&self, s: &crate::Service) -> Option<u64> {
+        let domain = s.argv.first().and_then(|p| self.domain_of_start(p, s.seclabel.as_deref()))?;
+        self.policy.capabilities(&domain)
+    }
+
     /// Whether the vendor's policy lets service `s` write the device node at `node`: the service is that
     /// device's user program.
     pub fn writes_node(&self, s: &crate::Service, node: &str) -> bool {
@@ -793,6 +830,22 @@ mod tests {
         assert!(!p.may_set("nobody", "other_prop"), "not a declared type: not in (all)");
         assert_eq!(p.transition("init", "wmt_launcher_exec"), Some("mtk_wmt_launcher"));
         assert_eq!(p.transition("mtk_hal_wifi", "wmt_launcher_exec"), None);
+    }
+
+    #[test]
+    fn capabilities_of_a_domain_come_from_its_rules_and_its_attributes() {
+        let mut p = Policy::default();
+        p.read(
+            "(type wifi)(type loose)(type other)(typeattribute net)(typeattributeset net (wifi))\
+             (allow wifi self (capability (net_admin net_raw)))(allow net self (capability (setuid)))\
+             (allow wifi self (capability2 (wake_alarm)))(allow wifi other (capability (sys_admin)))\
+             (allow wifi self (capability (no_such_thing)))\
+             (allow loose self (capability (sys_admin)))(typepermissive loose)",
+        );
+        let bit = |n: &str| 1u64 << crate::capability(n).unwrap();
+        assert_eq!(p.capabilities("wifi"), Some(bit("net_admin") | bit("net_raw") | bit("setuid") | bit("wake_alarm")));
+        assert_eq!(p.capabilities("other"), Some(0));
+        assert_eq!(p.capabilities("loose"), None);
     }
 
     #[test]
