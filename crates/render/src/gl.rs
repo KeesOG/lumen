@@ -57,6 +57,7 @@ void main() {
 const FS_CARD: &str = "#version 300 es
 precision mediump float;
 uniform vec2 u_org; uniform vec2 u_half; uniform float u_margin; uniform vec4 u_color; uniform vec3 u_re;
+uniform vec3 u_lit;
 out vec4 o;
 float sd(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 void main() {
@@ -74,6 +75,19 @@ void main() {
     return;
   }
   float d = sd(p, u_half, r);
+  if (u_lit.z > 0.5) {
+    // A glass pane's stand-in (in a fading group): its tint, see-through, with the rim glass has, lit from the
+    // same light by the same rule (FS_GLASS), so the edge is there while the page fades and does not appear
+    // when the fade ends. Light over what is behind: it covers by its own strength.
+    vec2 c = abs(p) - u_half + r;
+    vec2 n = (c.x > 0.0 && c.y > 0.0) ? normalize(c) : (c.x > c.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+    float facing = dot(n * sign(p), u_lit.xy);
+    float lit = (1.0 - smoothstep(0.0, 2.5, abs(d + 1.0))) * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0));
+    float a = u_color.a;
+    vec3 face = u_color.rgb + gloss * fx * (1.0 - u_color.rgb);
+    o = vec4(face * a * (1.0 - lit) + lit, a + lit - a * lit) * clamp(0.5 - d, 0.0, 1.0);
+    return;
+  }
   float cov = clamp(0.5 - d, 0.0, 1.0) * u_color.a;
   float sh = 0.0;
   if (e >= 0.01) {
@@ -434,6 +448,8 @@ struct Cached {
     mode: Mode,
     /// The paint's size (layer box + margins) in pixels: the part of the texture that holds it.
     used: [f32; 2],
+    /// The light a glass pane's stand-in was painted under ([`FS_CARD`], `u_lit`).
+    lit: [f32; 2],
 }
 
 /// Small layers share page textures: on a tile-based GPU every framebuffer drawn into is a render pass with a
@@ -502,6 +518,7 @@ struct Card {
     margin: GLint,
     color: GLint,
     re: GLint,
+    lit: GLint,
 }
 
 struct Flat {
@@ -713,6 +730,8 @@ pub struct Gles {
     starved: u32,
     /// Processor time the frame to come has used before the renderer ([`Renderer::used`]), ms.
     used: f32,
+    /// The scene's light in the frame being drawn (D121): glass stand-ins are painted with their rim lit by it.
+    light: [f32; 2],
 }
 
 /// What a frame can do and still be on time (D36), in screens of fresh painting: layers that don't show yet are
@@ -738,6 +757,8 @@ const SCREEN_MS: f32 = 8.0;
 /// composes, ms (a frame of 12 painted and 18 composed takes it 5.5 ms; moving frames of 10 to 20 composed 1
 /// to 2). That GPU draws only when the frame is handed over, so this time comes before all of its work.
 const PAINT_CPU_MS: f32 = 0.3;
+/// How far the light may turn (either part of its direction) before a glass stand-in's rim is painted anew.
+const LIT_TURN: f32 = 0.08;
 const COMPOSE_CPU_MS: f32 = 0.1;
 
 impl Gles {
@@ -779,6 +800,7 @@ impl Gles {
             margin: uni(p, "u_margin"),
             color: uni(p, "u_color"),
             re: uni(p, "u_re"),
+            lit: uni(p, "u_lit"),
         };
         let p = ctx.program(VS_FLAT, FS_FLAT, &[])?;
         let flat = Flat {
@@ -901,6 +923,7 @@ impl Gles {
             waiting: vec![],
             starved: 0,
             used: 0.0,
+            light: crate::LIGHT,
         })
     }
 
@@ -955,7 +978,18 @@ impl Gles {
     /// Whether `id`'s cache does not hold its current paint.
     fn stale(&self, id: LayerId, l: &crate::Layer, mode: Mode) -> bool {
         let (used, _, _) = Self::extent_px(l, mode);
-        !self.cache.get(&id).is_some_and(|cc| cc.version == l.version() && cc.mode == mode && cc.used == used)
+        // A glass pane in a group shows as its stand-in, rim lit by the scene's light: painted anew when the
+        // light has turned since (a pane on its own is drawn as glass, its cache not shown).
+        let turned = |cc: &Cached| {
+            mode == Mode::Beautiful
+                && l.group.is_some()
+                && matches!(l.paint(), Paint::Glass { .. })
+                && (cc.lit[0] - self.light[0]).abs().max((cc.lit[1] - self.light[1]).abs()) > LIT_TURN
+        };
+        !self
+            .cache
+            .get(&id)
+            .is_some_and(|cc| cc.version == l.version() && cc.mode == mode && cc.used == used && !turned(cc))
     }
 
     /// A texture with its framebuffer, w x h, transparent.
@@ -1027,6 +1061,7 @@ impl Gles {
                 version: UNPAINTED,
                 mode,
                 used,
+                lit: [0.0; 2],
             };
             self.cache.insert(id, cc);
             return Ok(());
@@ -1069,6 +1104,7 @@ impl Gles {
                 version: UNPAINTED,
                 mode,
                 used,
+                lit: [0.0; 2],
             }
         } else {
             let (tex, fbo) = self.target(w, h)?;
@@ -1086,6 +1122,7 @@ impl Gles {
                 version: UNPAINTED,
                 mode,
                 used,
+                lit: [0.0; 2],
             }
         };
         self.cache.insert(id, cc);
@@ -1108,6 +1145,8 @@ impl Gles {
         cc.version = l.version();
         cc.mode = mode;
         cc.used = used;
+        cc.lit = self.light;
+        let light = self.light;
         if cc.borrowed {
             return; // Already its pixels (D66).
         }
@@ -1199,6 +1238,8 @@ impl Gles {
                     (gl.glUniform1f)(k.margin, m);
                     (gl.glUniform4f)(k.color, color[0], color[1], color[2], color[3]);
                     (gl.glUniform3f)(k.re, *radius, e, fx);
+                    let lit = matches!(p, Paint::Glass { .. }) && mode == Mode::Beautiful;
+                    (gl.glUniform3f)(k.lit, light[0], light[1], if lit { 1.0 } else { 0.0 });
                     // Without a shadow of its own, a card's inside (past the rounded edge and the rim) is flat: the
                     // card shader paints only the ring of four bands around it, a flat fill the rest.
                     let inset = (m + radius.max(3.0)).ceil() as i32;
@@ -1771,6 +1812,7 @@ impl Renderer for Gles {
                 self.release(&cc);
             }
         }
+        self.light = scene.light;
         let screen = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
         // Layers on screen. Those still transparent are painted too, though not composed: a view that fades in is
         // painted on the frame it is added (at opacity 0, which damages nothing) and only composed from the next, so

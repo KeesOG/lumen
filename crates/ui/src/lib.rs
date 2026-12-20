@@ -135,6 +135,15 @@ struct Group {
     waiting: bool,
 }
 
+impl Group {
+    /// The fade was started and is over: at rest, or within a hundredth of where it goes. The eye sees no step that small, and a
+    /// spring takes a second or more to come to rest from there: glass, which shows as a stand-in while its
+    /// group fades, waited that long to become glass (its lit edge came late after every change of page).
+    fn faded(&self, t: f64) -> bool {
+        self.stage == 2 && (self.fade.settled(t) || (self.fade.at(t).0 - self.to).abs() < 0.01)
+    }
+}
+
 /// A colour change in flight (D32 (3)): the layer in its new colour, and the layer it was (its old paint, still
 /// in its cache) right over it, following it exactly and fading out. A card's or text's pixels are linear in its
 /// colour, so the two together show the colour between them; nothing is repainted while it moves (D30).
@@ -644,7 +653,7 @@ impl<A: App> Ui<A> {
             moving |= l.v.iter().any(|v| !v.settled(t));
         }
         moving |= self.scrolls.values().any(|s| s.s.moving(t));
-        moving |= self.groups.iter().any(|g| g.stage < 2 || !g.fade.settled(t));
+        moving |= self.groups.iter().any(|g| g.stage < 2 || !g.faded(t));
         let (scene, before) = (&mut self.scene, self.dying.len());
         self.dying.retain(|(_, l)| {
             let gone = l.v[4].settled(t) && l.v[4].target() <= 0.0;
@@ -736,7 +745,7 @@ impl<A: App> Ui<A> {
                     g.stage = 2;
                     g.fade.retarget(g.to, g.spring, t);
                 }
-                _ if g.fade.settled(t) && g.leaving => {
+                _ if g.faded(t) && g.leaving => {
                     ended.push((g.id, true));
                     continue;
                 }
@@ -749,12 +758,12 @@ impl<A: App> Ui<A> {
             let (x0, y0) = (b.x.floor(), b.y.floor());
             let (x1, y1) = ((b.x + b.w).ceil(), (b.y + b.h).ceil());
             layer.at = [x0, y0];
-            layer.opacity = g.fade.at(t).0.clamp(0.0, 1.0);
+            layer.opacity = if g.faded(t) { g.to } else { g.fade.at(t).0 }.clamp(0.0, 1.0);
             // Arriving, the members show only through the group (at 0 until it fades); leaving, on their own until
             // the group's cache is painted.
             layer.live = !g.leaving || g.stage == 2;
             self.scene.resize(g.id, [(x1 - x0).max(1.0), (y1 - y0).max(1.0)]);
-            if g.stage == 2 && !g.leaving && g.fade.settled(t) {
+            if g.stage == 2 && !g.leaving && g.faded(t) {
                 // Glass cannot stay inside one: in a group's picture it is a card of its tint, not glass (D121).
                 let glass = self.scene.members(g.id).any(|(_, m)| matches!(m.paint(), Paint::Glass { .. }));
                 if glass {
@@ -1640,6 +1649,27 @@ mod tests {
         assert!(!group(&u));
         let pane = u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Glass { .. })).unwrap().1;
         assert!(pane.group.is_none() && pane.opacity == 1.0);
+    }
+
+    #[test]
+    fn glass_is_back_when_the_fade_looks_done_not_when_its_spring_rests() {
+        let mut u = Ui::new(Pane(false, inter()), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        u.send(());
+        let group = |u: &Ui<Pane>| u.scene.layers().any(|(_, l)| matches!(l.paint(), Paint::Group));
+        let mut split = None;
+        for i in 1..200u64 {
+            u.frame(i * 16 * MS);
+            if i > 1 && !group(&u) {
+                split = Some(i * 16);
+                break;
+            }
+        }
+        // The spring takes over a second to rest; the eye sees the fade done long before.
+        let at = split.expect("the group splits");
+        assert!(at <= 700, "split after {at} ms");
+        let pane = u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Glass { .. })).unwrap().1;
+        assert!(pane.group.is_none() && pane.opacity == 1.0, "no step in opacity at the split");
     }
 
     #[test]

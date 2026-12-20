@@ -563,9 +563,16 @@ impl Scene {
                 continue;
             }
             if self.whole(l) {
-                // (Its box holds all of them that is on screen.)
+                // (Its box holds all of them that is on screen.) A glass pane is the exception to "the same
+                // pixels": in the group it is its stand-in (no backdrop, no lens), on its own it is glass. It is
+                // recorded as another picture, so the frame in which the group splits draws the glass (it was
+                // drawn only when something else changed the screen: the edge came a second or more late).
+                let glass = |m: &Layer| self.mode == Mode::Beautiful && matches!(m.paint, Paint::Glass { .. });
                 let shown = self.members(id).filter(|(_, m)| m.opacity > 0.0 && m.paint.shown(self.mode));
-                out.extend(shown.map(|(m, ml)| drawn(m, ml)));
+                out.extend(shown.map(|(m, ml)| {
+                    let d = drawn(m, ml);
+                    if glass(ml) { Drawn { version: d.version ^ STAND_IN, ..d } } else { d }
+                }));
             } else {
                 out.push(drawn(id, l));
             }
@@ -573,6 +580,9 @@ impl Scene {
         out
     }
 }
+
+/// Marks a glass pane recorded as its stand-in inside a group ([`Scene::record`]).
+const STAND_IN: u64 = 0x5bd1_e995_9e37_79b9;
 
 /// One layer as a frame drew it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1027,6 +1037,22 @@ mod tests {
         s.place(g).unwrap().live = false;
         assert_eq!(ids(&s), [back, a, b]);
         assert!(damage(&whole, &s.record(), Rect::new(0.0, 0.0, 200.0, 200.0)).is_empty());
+        // A glass member is not the same pixels in the group (its stand-in) and out of it (glass): the split
+        // redraws it, and only it.
+        let pane = s.add(
+            [120.0, 120.0],
+            [60.0, 40.0],
+            Paint::Glass { tint: [1.0, 1.0, 1.0, 0.2], radius: 8.0, blur: 4.0, bend: 2.0 },
+        );
+        s.place(pane).unwrap().group = Some(g);
+        s.place(g).unwrap().live = true;
+        s.place(g).unwrap().size = [180.0, 180.0];
+        let whole = s.record();
+        s.place(g).unwrap().live = false;
+        let d = damage(&whole, &s.record(), Rect::new(0.0, 0.0, 200.0, 200.0));
+        assert!(!d.is_empty(), "the pane becomes glass");
+        assert!(d.iter().all(|r| !r.intersects(&Rect::new(10.0, 10.0, 50.0, 50.0))), "the cards are untouched: {d:?}");
+        s.remove(pane);
         // A member changing changes what the group holds.
         s.place(g).unwrap().live = true;
         let held = s.version_of(g, s.get(g).unwrap());

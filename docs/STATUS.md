@@ -14,7 +14,7 @@
   Wi-Fi on/off + list, look, lock, Settings, brightness (all on the phone 12-20).
 ## Next, in order
 1. **X1 done** (docs/tasks/X1.md): the felt lag was latency. Touch to glass 36.5 → 28–32 ms, 0 late frames in
-   37 gesture runs (pulls, scrolls, taps); the quick panel is ready before the pull (D133). Next task: V1.
+   37 gesture runs; the quick panel is ready before the pull (D133); glass keeps its lit edge in a fade. Next: V1.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
    apps comes with the SDK (step 5). Next: cards (step 4 rest), steps 2, 3, 5-8 (step 8: README + hero).
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
