@@ -141,6 +141,62 @@ void main() {
   o = u_bgr > 0.5 ? t.bgra : t;
 }";
 
+/// One pass of a separable Gaussian blur (9 taps read as 5 filtered fetches) along `u_step` (texels, in texture
+/// units), over a whole small target: what lies behind a glass pane, at a fraction of its size.
+const FS_BLUR: &str = "#version 300 es
+precision mediump float;
+uniform sampler2D u_tex; uniform vec2 u_step; uniform vec2 u_inv;
+out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy * u_inv;
+  vec2 a = u_step * 1.3846153846, b = u_step * 3.2307692308;
+  o = texture(u_tex, uv) * 0.2270270270
+    + (texture(u_tex, uv + a) + texture(u_tex, uv - a)) * 0.3162162162
+    + (texture(u_tex, uv + b) + texture(u_tex, uv - b)) * 0.0702702703;
+}";
+
+/// Living glass (D121), drawn where a pane's pieces are composed: its blurred backdrop, bent outward near the
+/// rounded edge as a lens does (the three colours a little apart there), its tint over it, and a rim lit from the
+/// scene's light. Inside, away from the edge, a pixel is one fetch and a mix.
+const FS_GLASS: &str = "#version 300 es
+precision mediump float;
+uniform sampler2D u_tex; uniform vec4 u_back; uniform vec2 u_centre; uniform vec3 u_box; uniform vec4 u_tint;
+uniform vec4 u_light; uniform float u_opacity; uniform float u_bgr;
+in vec2 v_uv;
+out vec4 o;
+float sd(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+void main() {
+  vec2 half_ = u_box.xy; float r = u_box.z; float bend = u_light.z, band = u_light.w;
+  vec2 p = gl_FragCoord.xy - u_centre;
+  float d = sd(p, half_, r);
+  float cov = clamp(0.5 - d, 0.0, 1.0);
+  // How deep in the edge's band: 1 at the edge, 0 from `band` inward.
+  float e = 1.0 - smoothstep(0.0, band, -d);
+  vec2 here = gl_FragCoord.xy - u_back.xy;
+  vec3 c;
+  vec2 n = vec2(0.0);
+  if (e < 0.004) {
+    c = texture(u_tex, here * u_back.zw).rgb;
+  } else {
+    // The edge's outward normal (the rounded box's gradient).
+    vec2 q = abs(p) - half_ + r;
+    n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+    n *= sign(p);
+    vec2 off = n * bend * e * e;
+    c.r = texture(u_tex, (here + off * 1.06) * u_back.zw).r;
+    c.g = texture(u_tex, (here + off) * u_back.zw).g;
+    c.b = texture(u_tex, (here + off * 0.94) * u_back.zw).b;
+  }
+  c = mix(c, u_tint.rgb, u_tint.a);
+  // The rim: bright where the edge faces the light, a fainter glint on the far side (light through the glass).
+  float rim = 1.0 - smoothstep(0.0, 2.0, abs(d + 1.0));
+  float facing = dot(n, u_light.xy);
+  float lit = rim * (0.55 * max(facing, 0.0) + 0.18 * max(-facing, 0.0)) + e * e * 0.06 * max(facing, 0.0);
+  c += lit * (1.0 - c);
+  vec4 t = vec4(c, 1.0) * cov * u_opacity;
+  o = u_bgr > 0.5 ? t.bgra : t;
+}";
+
 struct Cached {
     tex: GLuint,
     fbo: GLuint,
@@ -306,6 +362,43 @@ impl Atlas {
     }
 }
 
+struct BlurProg {
+    prog: GLuint,
+    step: GLint,
+    inv: GLint,
+}
+
+struct GlassProg {
+    prog: GLuint,
+    size: GLint,
+    back: GLint,
+    centre: GLint,
+    bx: GLint,
+    tint: GLint,
+    light: GLint,
+    opacity: GLint,
+    bgr: GLint,
+}
+
+/// What lies behind one glass pane, blurred: two textures of its region at 1/`down` of its size (the blur goes
+/// back and forth between them; the first holds the result), and what they were made from.
+struct Pane {
+    tex: [GLuint; 2],
+    fbo: [GLuint; 2],
+    w: i32,
+    h: i32,
+    /// The region of the screen it holds, and how many pixels per texel.
+    region: Rect,
+    down: f32,
+    /// A hash of the layers it was made from (their paint and placement): the same next frame, it is kept.
+    key: u64,
+}
+
+/// Screen pixels per backdrop texel for a blur of `blur` pixels: a softer blur needs fewer texels.
+fn glass_down(blur: f32) -> f32 {
+    (blur / 4.0).floor().clamp(2.0, 8.0)
+}
+
 struct Compose {
     prog: GLuint,
     size: GLint,
@@ -329,6 +422,11 @@ pub struct Gles {
     text: TextProg,
     atlas: Atlas,
     compose: Compose,
+    blur: BlurProg,
+    glass: GlassProg,
+    panes: HashMap<LayerId, Pane>,
+    /// Glass backdrops made so far (a kept one is not counted).
+    made: u64,
     cache: HashMap<LayerId, Cached>,
     pages: Vec<Page>,
     /// Groups the last frame could not make ready yet (D36).
@@ -458,6 +556,20 @@ impl Gles {
             (gl.glVertexAttribPointer)(1, 2, c::FLOAT, 0, 16, 8 as *const _);
             (gl.glBindVertexArray)(0);
         }
+        let b = ctx.program(VS_FULL, FS_BLUR, &[])?;
+        let blur = BlurProg { prog: b, step: uni(b, "u_step"), inv: uni(b, "u_inv") };
+        let g = ctx.program(VS_COMPOSE, FS_GLASS, &["a_pos", "a_uv"])?;
+        let glass = GlassProg {
+            prog: g,
+            size: uni(g, "u_size"),
+            back: uni(g, "u_back"),
+            centre: uni(g, "u_centre"),
+            bx: uni(g, "u_box"),
+            tint: uni(g, "u_tint"),
+            light: uni(g, "u_light"),
+            opacity: uni(g, "u_opacity"),
+            bgr: uni(g, "u_bgr"),
+        };
         let compose = Compose {
             prog: p,
             size: uni(p, "u_size"),
@@ -478,12 +590,21 @@ impl Gles {
             text,
             atlas,
             compose,
+            blur,
+            glass,
+            panes: HashMap::new(),
+            made: 0,
             cache: HashMap::new(),
             pages: vec![],
             waiting: vec![],
             starved: 0,
             used: 0.0,
         })
+    }
+
+    /// Glass backdrops made so far: one kept from the frame before is not made again.
+    pub fn backdrops_made(&self) -> u64 {
+        self.made
     }
 
     /// Cached textures held now.
@@ -694,7 +815,17 @@ impl Gles {
                         (gl.glUniform3f)(*bc, col[0], col[1], col[2]);
                     }
                 }
-                Paint::Card { color, radius, elevation } => {
+                p @ (Paint::Card { .. } | Paint::Glass { .. }) => {
+                    // A glass pane's cache is what it is where it cannot be glass (Minimal mode, in a group): a
+                    // card of its tint, opaque enough to read text on.
+                    let (color, radius, elevation) = match p {
+                        Paint::Card { color, radius, elevation } => (*color, *radius, *elevation),
+                        Paint::Glass { tint, radius, .. } => {
+                            ([tint[0], tint[1], tint[2], tint[3].max(0.85)], *radius, 0.0)
+                        }
+                        _ => return,
+                    };
+                    let (color, radius, elevation) = (&color, &radius, &elevation);
                     let k = &self.card;
                     let e = if mode == Mode::Beautiful { *elevation } else { 0.0 };
                     // A corner is rounded by at most half the shorter side (a pill, a circle: the style's `Full`).
@@ -856,6 +987,149 @@ fn free(gl: &Gl, tex: GLuint, fbo: GLuint) {
     }
 }
 
+impl Gles {
+    /// Glass (D121): what lies behind each pane composed this frame, at 1/`down` of its size and blurred, made
+    /// before the frame's own pass (a switch of target in the middle of it costs a pass of its own on a tile-based
+    /// GPU). A pane whose backdrop is made of the same layers in the same places as last frame keeps it: glass
+    /// over a still background costs one draw. Returns the panes by their place in `visible`.
+    fn backdrops(
+        &mut self,
+        scene: &Scene,
+        visible: &[(LayerId, &crate::Layer, Rect)],
+        draws: &[(usize, i32, i32)],
+        screen: Rect,
+    ) -> Result<HashMap<usize, LayerId>, String> {
+        use std::hash::{Hash, Hasher};
+        let mode = scene.mode;
+        let mut out = HashMap::new();
+        if mode == Mode::Beautiful {
+            for &(i, _, _) in draws {
+                let Some(&(id, l, _)) = visible.get(i) else { continue };
+                let Paint::Glass { blur, .. } = l.paint() else { continue };
+                let region = l.bounds().outset(crate::glass_reach(l.paint())).intersect(&screen).snapped();
+                if region.is_empty() {
+                    continue;
+                }
+                let down = glass_down(*blur);
+                let (w, h) = ((region.w / down).ceil().max(1.0) as i32, (region.h / down).ceil().max(1.0) as i32);
+                let under: Vec<(LayerId, &crate::Layer, Rect)> = visible
+                    .get(..i)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|(_, u, _)| u.shown(mode).intersects(&region))
+                    .copied()
+                    .collect();
+                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                [region.x, region.y, region.w, region.h, down].map(f32::to_bits).hash(&mut hs);
+                for (uid, u, _) in &under {
+                    let clip = u.clip.map(|c| [c.x, c.y, c.w, c.h].map(f32::to_bits));
+                    (uid, scene.version_of(*uid, u), u.at.map(f32::to_bits), u.size.map(f32::to_bits)).hash(&mut hs);
+                    (u.scale.to_bits(), u.opacity.to_bits(), clip, self.cache.contains_key(uid)).hash(&mut hs);
+                }
+                let key = hs.finish();
+                out.insert(i, id);
+                let kept = self.panes.get(&id).is_some_and(|p| (p.w, p.h, p.key, p.region) == (w, h, key, region));
+                if kept {
+                    continue;
+                }
+                if self.panes.get(&id).is_some_and(|p| (p.w, p.h) != (w, h))
+                    && let Some(p) = self.panes.remove(&id)
+                {
+                    free(&self.gl, p.tex[0], p.fbo[0]);
+                    free(&self.gl, p.tex[1], p.fbo[1]);
+                }
+                if !self.panes.contains_key(&id) {
+                    let (t0, f0) = self.target(w, h)?;
+                    let (t1, f1) = self.target(w, h)?;
+                    let pane = Pane { tex: [t0, t1], fbo: [f0, f1], w, h, region, down, key: 0 };
+                    self.panes.insert(id, pane);
+                }
+                // The layers under it, composed into its region at 1/down.
+                let mut verts: Vec<f32> = vec![];
+                let mut parts = vec![]; // (texture, opacity, first vertex, vertices)
+                for (uid, u, e) in &under {
+                    let Some(cc) = self.cache.get(uid) else { continue };
+                    let (su, sv) = (cc.used[0] / e.w / cc.tw as f32, cc.used[1] / e.h / cc.th as f32);
+                    let (ou, ov) = (cc.x as f32 / cc.tw as f32, cc.y as f32 / cc.th as f32);
+                    let p = u.shown(mode).intersect(&region);
+                    if p.is_empty() || e.w <= 0.0 || e.h <= 0.0 {
+                        continue;
+                    }
+                    let (u0, v0) = (ou + (p.x - e.x) * su, ov + (p.y - e.y) * sv);
+                    let (u1, v1) = (u0 + p.w * su, v0 + p.h * sv);
+                    let (x0, y0) = ((p.x - region.x) / down, (p.y - region.y) / down);
+                    let (x1, y1) = (x0 + p.w / down, y0 + p.h / down);
+                    let first = (verts.len() / 4) as i32;
+                    #[rustfmt::skip]
+                    verts.extend_from_slice(&[
+                        x0, y0, u0, v0,  x1, y0, u1, v0,  x0, y1, u0, v1,
+                        x1, y0, u1, v0,  x1, y1, u1, v1,  x0, y1, u0, v1,
+                    ]);
+                    parts.push((cc.tex, u.opacity, first, 6));
+                }
+                let gl = self.gl;
+                self.made = self.made.saturating_add(1);
+                let Some(pane) = self.panes.get_mut(&id) else { continue };
+                pane.key = key;
+                pane.region = region;
+                let (k, b) = (&self.compose, &self.blur);
+                // SAFETY: GL calls on the current context; the pane's textures and framebuffers, the compose
+                // program and buffer are this backend's, and `verts` outlives the upload.
+                unsafe {
+                    (gl.glBindFramebuffer)(c::FRAMEBUFFER, pane.fbo[0]);
+                    (gl.glViewport)(0, 0, w, h);
+                    (gl.glClearColor)(0.0, 0.0, 0.0, 1.0);
+                    (gl.glClear)(c::COLOR_BUFFER_BIT);
+                    (gl.glBindVertexArray)(k.vao);
+                    (gl.glBindBuffer)(c::ARRAY_BUFFER, k.vbo);
+                    let bytes = (verts.len() * 4) as isize;
+                    (gl.glBufferData)(c::ARRAY_BUFFER, bytes, verts.as_ptr().cast(), c::STREAM_DRAW);
+                    (gl.glUseProgram)(k.prog);
+                    (gl.glUniform2f)(k.size, w as f32, h as f32);
+                    (gl.glUniform1f)(k.bgr, 0.0);
+                    (gl.glEnable)(c::BLEND);
+                    (gl.glBlendFunc)(c::ONE, c::ONE_MINUS_SRC_ALPHA);
+                    for (tex, opacity, first, n) in parts {
+                        (gl.glBindTexture)(c::TEXTURE_2D, tex);
+                        (gl.glUniform1f)(k.opacity, opacity);
+                        (gl.glDrawArrays)(c::TRIANGLES, first, n);
+                    }
+                    // Blurred there and back, twice: 0 -> 1 across, 1 -> 0 down.
+                    (gl.glDisable)(c::BLEND);
+                    (gl.glBindVertexArray)(self.vao);
+                    (gl.glUseProgram)(b.prog);
+                    (gl.glUniform2f)(b.inv, 1.0 / w as f32, 1.0 / h as f32);
+                    for _ in 0..2 {
+                        for (from, to, step) in [(0, 1, [1.0 / w as f32, 0.0]), (1, 0, [0.0, 1.0 / h as f32])] {
+                            let (Some(&t), Some(&f)) = (pane.tex.get(from), pane.fbo.get(to)) else { continue };
+                            (gl.glBindFramebuffer)(c::FRAMEBUFFER, f);
+                            (gl.glBindTexture)(c::TEXTURE_2D, t);
+                            (gl.glUniform2f)(b.step, step[0], step[1]);
+                            (gl.glDrawArrays)(c::TRIANGLE_STRIP, 0, 3);
+                        }
+                    }
+                    (gl.glBindVertexArray)(0);
+                }
+            }
+        }
+        // Panes of layers no longer shown as glass give their textures back (one left out of this frame's damage
+        // keeps its own).
+        let used: std::collections::HashSet<LayerId> = visible
+            .iter()
+            .filter(|(_, l, _)| mode == Mode::Beautiful && matches!(l.paint(), Paint::Glass { .. }))
+            .map(|(id, _, _)| *id)
+            .collect();
+        let gone: Vec<LayerId> = self.panes.keys().filter(|id| !used.contains(id)).copied().collect();
+        for id in gone {
+            if let Some(p) = self.panes.remove(&id) {
+                free(&self.gl, p.tex[0], p.fbo[0]);
+                free(&self.gl, p.tex[1], p.fbo[1]);
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// A glyph quad: x, y, w, h in the layer; the atlas slot's x, y.
 type Quad = [f32; 6];
 
@@ -1014,6 +1288,10 @@ impl Drop for Gles {
         }
         for p in &self.pages {
             free(&self.gl, p.tex, p.fbo);
+        }
+        for p in self.panes.values() {
+            free(&self.gl, p.tex[0], p.fbo[0]);
+            free(&self.gl, p.tex[1], p.fbo[1]);
         }
         // SAFETY: this backend's buffer and atlas texture, on its context.
         unsafe {
@@ -1257,6 +1535,8 @@ impl Renderer for Gles {
                 stats.composed += 1;
             }
         }
+        let glass = self.backdrops(scene, &visible, &draws, screen)?;
+        let k = &self.compose;
         // SAFETY: GL calls on the current context; textures, buffers and programs are this backend's, and the
         // vertex data outlives the upload.
         unsafe {
@@ -1288,6 +1568,31 @@ impl Renderer for Gles {
                     (gl.glDisable)(c::BLEND);
                 } else {
                     (gl.glEnable)(c::BLEND);
+                }
+                if let (Some(pane), Paint::Glass { radius, tint, bend, .. }) =
+                    (glass.get(&i).and_then(|id| self.panes.get(id)), l.paint())
+                {
+                    let g = &self.glass;
+                    let b = l.bounds();
+                    let (hw, hh) = (b.w * 0.5, b.h * 0.5);
+                    let (tw, th) = (pane.w as f32 * pane.down, pane.h as f32 * pane.down);
+                    let bend = bend.max(0.0) * l.scale;
+                    // The lens band: as deep as the bend reaches, at most half the pane's shorter side.
+                    let band = (bend * 2.5).min(hw.min(hh) * 0.5).max(1.0);
+                    (gl.glEnable)(c::BLEND);
+                    (gl.glUseProgram)(g.prog);
+                    (gl.glUniform2f)(g.size, screen.w, screen.h);
+                    (gl.glUniform4f)(g.back, pane.region.x, pane.region.y, 1.0 / tw, 1.0 / th);
+                    (gl.glUniform2f)(g.centre, b.x + hw, b.y + hh);
+                    (gl.glUniform3f)(g.bx, hw, hh, (radius * l.scale).clamp(0.0, hw.min(hh)));
+                    (gl.glUniform4f)(g.tint, tint[0], tint[1], tint[2], tint[3].clamp(0.0, 1.0));
+                    (gl.glUniform4f)(g.light, scene.light[0], scene.light[1], bend, band);
+                    (gl.glUniform1f)(g.opacity, l.opacity);
+                    (gl.glUniform1f)(g.bgr, if bgr { 1.0 } else { 0.0 });
+                    (gl.glBindTexture)(c::TEXTURE_2D, pane.tex[0]);
+                    (gl.glDrawArrays)(c::TRIANGLES, first, n);
+                    (gl.glUseProgram)(k.prog);
+                    continue;
                 }
                 (gl.glBindTexture)(c::TEXTURE_2D, cc.tex);
                 (gl.glUniform1f)(k.opacity, l.opacity);

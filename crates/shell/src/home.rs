@@ -994,7 +994,7 @@ impl App for Home {
             .spacing(4.0)
             .padding_each(10.0, 0.0, 10.0, 0.0)
             .height(Size::Fixed(88.0))
-            .fill(n.color(Role::GlassStrong), n.radius(Radius::Xl), 0.0)
+            .glass(n.color(Role::GlassStrong), n.radius(Radius::Xl), style::GLASS[0], style::GLASS[1])
             .key(3);
         // A try: a calm notice above the date (it moves the apps down, never covers them).
         let header = match self.try_left {
@@ -1016,7 +1016,7 @@ impl App for Home {
                     .cross(Cross::Center)
                     .spacing(14.0)
                     .padding_each(18.0, 12.0, 18.0, 12.0)
-                    .fill(n.color(Role::GlassStrong), n.radius(Radius::L), 0.0)
+                    .glass(n.color(Role::GlassStrong), n.radius(Radius::L), style::GLASS[0], style::GLASS[1])
                     .key(TRY_NOTE);
                 column(vec![note, header]).spacing(18.0).key(TRY_NOTE + 1)
             }

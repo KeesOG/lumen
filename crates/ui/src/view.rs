@@ -52,6 +52,9 @@ pub struct Fill {
     pub color: [f32; 4],
     pub radius: f32,
     pub elevation: f32,
+    /// Living glass (D121): what lies behind shows through, blurred by `[0]` and bent at the edge by `[1]` units,
+    /// `color` its tint (alpha: how much). None: a card of `color`.
+    pub glass: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,7 +207,13 @@ impl<M> View<M> {
         self
     }
     pub fn fill(mut self, color: [f32; 4], radius: f32, elevation: f32) -> Self {
-        self.fill = Some(Fill { color, radius, elevation });
+        self.fill = Some(Fill { color, radius, elevation, glass: None });
+        self
+    }
+    /// A glass pane (D121): what lies behind it blurred by `blur` units and bent at its edge by `bend`, tinted by
+    /// `tint` (its alpha: how much), its rim lit by the scene's light.
+    pub fn glass(mut self, tint: [f32; 4], radius: f32, blur: f32, bend: f32) -> Self {
+        self.fill = Some(Fill { color: tint, radius, elevation: 0.0, glass: Some([blur, bend]) });
         self
     }
     pub fn opacity(mut self, o: f32) -> Self {

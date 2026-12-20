@@ -11,6 +11,7 @@ gles = { path = "../gles" }
 text = { path = "../text" }
 
 [dev-dependencies]
+pngw = { path = "../pngw" }
 screen = { path = "../screen" }
 text = { path = "../text" }
 

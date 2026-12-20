@@ -87,6 +87,9 @@ impl Rect {
     }
 }
 
+/// The light of a scene nobody tilts: from the top, a little to the left.
+pub const LIGHT: [f32; 2] = [-0.45, -0.893];
+
 /// D23 system mode, as far as drawing goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -230,6 +233,19 @@ pub enum Paint {
     /// Pixels drawn elsewhere (D65), shown as they are from the layer's top-left corner (one pixel each): copied into
     /// the layer's cache, or (memory the GPU reads, D66) composed straight from it.
     Pixels(Pixels),
+    /// Living glass (D121): a rounded pane that shows what lies behind it blurred by `blur` pixels, bent outward
+    /// by up to `bend` pixels near its edge (a lens), tinted by `tint` (its alpha: how much), with a rim lit by
+    /// the scene's [`Scene::light`]. In Minimal mode, and inside a group, it is a plain card of its tint.
+    Glass { radius: f32, tint: [f32; 4], blur: f32, bend: f32 },
+}
+
+/// How far around a glass pane what lies behind it shows in it (its blur and its bend), in pixels: a change
+/// there changes the pane.
+pub fn glass_reach(p: &Paint) -> f32 {
+    match p {
+        Paint::Glass { blur, bend, .. } => (blur.max(0.0) * 2.0 + bend.max(0.0)).min(256.0).ceil(),
+        _ => 0.0,
+    }
 }
 
 impl Paint {
@@ -343,6 +359,9 @@ pub type IdMap<V> = std::collections::HashMap<LayerId, V, std::hash::BuildHasher
 #[derive(Debug, Default)]
 pub struct Scene {
     pub mode: Mode,
+    /// Where the one light of the scene comes from (D121), as a direction on the screen (x right, y down; length
+    /// 1 or 0 for none): glass rims facing it are lit. The caller moves it with the phone's tilt.
+    pub light: [f32; 2],
     layers: Vec<(LayerId, Layer)>,
     next: u32,
     /// Id → position in `layers`.
@@ -354,7 +373,7 @@ pub struct Scene {
 
 impl Scene {
     pub fn new(mode: Mode) -> Scene {
-        Scene { mode, ..Scene::default() }
+        Scene { mode, light: LIGHT, ..Scene::default() }
     }
 
     fn changed(&mut self) {
@@ -458,6 +477,11 @@ impl Scene {
     /// What a layer's cache must hold: its paint's version, or for a group everything about the members it draws
     /// (their paint, place, opacity, clip).
     pub fn version_of(&self, id: LayerId, l: &Layer) -> u64 {
+        if let Paint::Glass { .. } = l.paint {
+            // A pane is lit by the scene's light: a tilt changes it (not its cache, which is its tint alone).
+            let [x, y] = self.light.map(f32::to_bits);
+            return l.version ^ (u64::from(x) << 32 | u64::from(y)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
         if !matches!(l.paint, Paint::Group) {
             return l.version;
         }
@@ -506,6 +530,7 @@ impl Scene {
             placed: l.extent(self.mode),
             version: self.version_of(id, l),
             opacity: l.opacity,
+            reach: if self.mode == Mode::Beautiful { glass_reach(&l.paint) } else { 0.0 },
         };
         let mut out = vec![];
         for (id, l) in self.layers().filter(|(_, l)| l.opacity > 0.0 && l.paint.shown(self.mode)) {
@@ -534,6 +559,8 @@ pub struct Drawn {
     pub placed: Rect,
     pub version: u64,
     pub opacity: f32,
+    /// For glass: how far around it a change shows in it ([`glass_reach`]); 0 for everything else.
+    pub reach: f32,
 }
 
 /// The rectangles (whole pixels, inside `screen`) that differ between two frames: the old and new extent of
@@ -567,6 +594,15 @@ pub fn damage(before: &[Drawn], after: &[Drawn], screen: Rect) -> Vec<Rect> {
     }
     for b in before.iter().filter(|b| !in_after.contains_key(&b.id)) {
         out.push(b.extent);
+    }
+    // Glass shows what lies behind it and around it: a change there redraws the whole pane. Back to front, so a
+    // pane redrawn this way counts as a change for the panes above it.
+    // (A change in front of a pane redraws it too: more damage than needed, never less.)
+    for a in after.iter().filter(|a| a.reach > 0.0) {
+        let zone = a.extent.outset(a.reach);
+        if out.iter().any(|r| r.intersects(&zone)) && !out.iter().any(|r| r.contains(&a.extent)) {
+            out.push(a.extent);
+        }
     }
     let rects: Vec<Rect> = out.iter().map(|r| r.intersect(&screen).snapped()).filter(|r| !r.is_empty()).collect();
     bound(merge(rects), screen)

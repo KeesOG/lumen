@@ -725,3 +725,76 @@ fn a_hidden_layer_waits_for_a_frame_with_room_and_is_painted_all_the_same_when_n
     let (st, _) = draw(&ctx, &mut screen, &mut r, &s, Some(&corner));
     assert_eq!((st.painted, r.waiting().len()), (1, 0), "told for one frame only");
 }
+
+/// Two cards, a glass pane over their lower halves and the gap between them.
+fn glassy(mode: Mode) -> (Scene, render::LayerId, render::LayerId) {
+    let (mut s, a, _) = home(mode);
+    let g = s.add(
+        [20.0, 160.0],
+        [320.0, 140.0],
+        Paint::Glass { radius: 28.0, tint: [1.0, 1.0, 1.0, 0.1], blur: 12.0, bend: 10.0 },
+    );
+    (s, a, g)
+}
+
+#[test]
+fn glass_shows_what_lies_behind_blurred_lit_from_the_light_and_kept_while_still() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, a, _) = glassy(Mode::Beautiful);
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    // Behind the glass the red card shows through, softened and a little lighter (the tint).
+    let red = px(&shot, 100, 200);
+    assert!(red[0] > 150 && red[0] > red[2] + 80, "red through glass: {red:?}");
+    assert!(red[1] > 10, "tinted, not the bare card: {red:?}");
+    // The blur carries red past the card's edge into the gap, where without glass it is dark.
+    let spill = px(&shot, 166, 200);
+    let bare = px(&shot, 166, 120);
+    assert!(spill[0] > bare[0] + 15, "blurred past the edge: glass {spill:?}, bare {bare:?}");
+    // Light from above: the top rim is brighter than the bottom rim.
+    let (top, bottom) = (px(&shot, 180, 161), px(&shot, 180, 298));
+    let sum = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    assert!(sum(top) > sum(bottom) + 30, "top rim {top:?} bottom rim {bottom:?}");
+    assert_eq!(r.backdrops_made(), 1);
+
+    // Nothing moved: the backdrop is kept.
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(r.backdrops_made(), 1);
+    // A card under it moves: made again, and a frame limited to the damage matches a whole frame.
+    let before = s.record();
+    s.place(a).unwrap().at = [60.0, 110.0];
+    let d = damage(&before, &s.record(), Rect::new(0.0, 0.0, W as f32, H as f32));
+    let (_, partial) = draw(&ctx, &mut screen, &mut r, &s, Some(&d));
+    assert_eq!(r.backdrops_made(), 2);
+    let (_, whole) = draw(&ctx, &mut screen, &mut r, &s, None);
+    let differing =
+        partial.chunks(4).zip(whole.chunks(4)).filter(|(p, w)| (0..3).any(|i| p[i].abs_diff(w[i]) > 1)).count();
+    assert_eq!(differing, 0, "damage under glass redraws the whole pane");
+
+    // A tilt moves the light: the pane is damaged and its rims change; its backdrop stays.
+    let before = s.record();
+    s.light = [0.0, 1.0];
+    assert!(!damage(&before, &s.record(), Rect::new(0.0, 0.0, W as f32, H as f32)).is_empty(), "a tilt redraws glass");
+    let (_, tilted) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert!(sum(px(&tilted, 180, 298)) > sum(px(&tilted, 180, 161)), "lit from below now");
+    assert_eq!(r.backdrops_made(), 2);
+}
+
+#[test]
+fn glass_in_minimal_mode_is_a_card_of_its_tint() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (s, _, _) = glassy(Mode::Minimal);
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    let p = px(&shot, 100, 200);
+    assert!(p[1] > 180 && p[2] > 180, "a light card over the red: {p:?}");
+    assert_eq!(r.backdrops_made(), 0);
+}

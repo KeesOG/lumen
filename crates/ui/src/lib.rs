@@ -150,7 +150,7 @@ struct Fresh {
 /// A paint's colour, if it is one a change can animate (cards and text).
 fn color_of(p: &Paint) -> Option<[f32; 4]> {
     match p {
-        Paint::Card { color, .. } | Paint::Text { color, .. } => Some(*color),
+        Paint::Card { color, .. } | Paint::Text { color, .. } | Paint::Glass { tint: color, .. } => Some(*color),
         _ => None,
     }
 }
@@ -158,7 +158,7 @@ fn color_of(p: &Paint) -> Option<[f32; 4]> {
 /// The paint with another colour.
 fn with_color(p: &Paint, c: [f32; 4]) -> Paint {
     let mut p = p.clone();
-    if let Paint::Card { color, .. } | Paint::Text { color, .. } = &mut p {
+    if let Paint::Card { color, .. } | Paint::Text { color, .. } | Paint::Glass { tint: color, .. } = &mut p {
         *color = c;
     }
     p
@@ -814,7 +814,15 @@ impl<A: App> Ui<A> {
                     // Light from above: the shadow sits a little below its card.
                     want.push((Role::Shadow, shadow, [0.0, f.elevation * self.unit * 0.6], it.size));
                 }
-                let card = Paint::Card { color: f.color, radius: f.radius * self.unit, elevation: 0.0 };
+                let card = match f.glass {
+                    Some([blur, bend]) => Paint::Glass {
+                        radius: f.radius * self.unit,
+                        tint: f.color,
+                        blur: blur * self.unit,
+                        bend: bend * self.unit,
+                    },
+                    None => Paint::Card { color: f.color, radius: f.radius * self.unit, elevation: 0.0 },
+                };
                 want.push((Role::Fill, card, [0.0; 2], it.size));
             }
             if let Some(p) = &it.pixels {
@@ -1294,6 +1302,7 @@ mod tests {
             .map(|(_, l)| match l.paint() {
                 Paint::Shadow { .. } => 's',
                 Paint::Card { .. } => 'c',
+                Paint::Glass { .. } => 'l',
                 Paint::Text { .. } => 't',
                 Paint::Backdrop { .. } | Paint::Sky(_) => 'b',
                 Paint::Group => 'g',
