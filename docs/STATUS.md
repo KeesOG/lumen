@@ -23,9 +23,9 @@
 2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
    down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger, second phone.
 ## Watch (seen, cause not found)
-- `bootreason=kernel_panic` after a clean restart.
+- `bootreason=kernel_panic` after a clean restart. pstore shows one old init panic ("failed to generate random
+  data") at every boot, byte for byte the same over 3 boots and after its file was deleted: stale, not new.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.
-- The pstore init panic ("failed to generate random data") predates init's /dev/random fix; cleared 12-20.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
 - Init does not accept service paths under `/system/vendor/`.
 - `xtask run shell -- --script` runs as root; init's lock answers only the shell's uid: such benches stop locked.
