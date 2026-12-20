@@ -276,3 +276,17 @@ connected, no late frame. With this every maker program running holds a bounded 
 none, graphics one, Wi-Fi HAL three, supplicant four. Not covered: a root-started program whose policy is
 wider than it needs keeps that width; phones other than this one.
 
+**The calibration keeper (`nvram_daemon`) stays off; the maker-program list is closed for the reference
+phone (D116), 2026-12-20.** Read from its texts and from the one run by hand (2026-12-19): it runs as root,
+restores the calibration folder from the backup inside the `nvram` partition when files are missing, makes
+default records (product info, Wi-Fi), hands one converter calibration to the kernel, and reports "ready".
+On Lumen today nothing waits for that report any more (its two waiters are gone: the Wi-Fi calibration is
+Lumen's own write, the gauge's helper is not started), and the folder already holds its files (Wi-Fi,
+Bluetooth address, GPS). So it is not started and nothing of it is rebuilt. Known gap, untested: a phone
+whose calibration folder is empty (wiped) has no Wi-Fi calibration for Lumen to send; then the maker's
+helper runs and waits for a keeper that never comes, and Wi-Fi stays off. Restoring from the backup would
+be a reader of the `nvram` partition's format, to be written only when such a phone is at hand.
+What still runs of the maker's, and why: the gauge (`fuelgauged`: the kernel's gauge driver waits for its
+closed algorithm), the supplicant (the maker's build of the open hostap; Wi-Fi sign-in cryptography is
+never Lumen's own, D16) and four HALs (graphics ×2, keymaster, Wi-Fi), each with a capped capability set.
+
