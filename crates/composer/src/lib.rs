@@ -85,7 +85,13 @@ impl Buffers {
         // SAFETY: the handle came from this mapper's import; the mapping is read before unlock.
         unsafe {
             let p = self.mapper.lock(b.handle, CPU_READ_OFTEN, b.width, b.height)?;
-            let v = std::slice::from_raw_parts(p, b.stride as usize * 4 * b.height as usize).to_vec();
+            // The size as a checked product: the stride is the allocator's word.
+            let len = (b.stride as usize).checked_mul(4).and_then(|row| row.checked_mul(b.height as usize));
+            let Some(len) = len.filter(|_| !p.is_null()) else {
+                lsys::close_fd(self.mapper.unlock(b.handle)?);
+                return Err("buffer size".into());
+            };
+            let v = std::slice::from_raw_parts(p, len).to_vec();
             lsys::close_fd(self.mapper.unlock(b.handle)?);
             Ok(v)
         }

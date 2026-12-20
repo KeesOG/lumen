@@ -70,10 +70,12 @@ struct Msg(Vec<u8>);
 
 impl Msg {
     fn new(kind: u16, flags: u16) -> Msg {
-        let mut v = vec![0u8; 16];
-        v[4..6].copy_from_slice(&kind.to_ne_bytes());
-        v[6..8].copy_from_slice(&(flags | NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
-        v[8..12].copy_from_slice(&1u32.to_ne_bytes());
+        // nlmsghdr: length (set when sent), type, flags, sequence, port.
+        let mut v = vec![0u8; 4];
+        v.extend_from_slice(&kind.to_ne_bytes());
+        v.extend_from_slice(&(flags | NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
+        v.extend_from_slice(&1u32.to_ne_bytes());
+        v.extend_from_slice(&[0; 4]);
         Msg(v)
     }
 
@@ -94,7 +96,9 @@ impl Msg {
     /// Sends it and reads the kernel's acknowledgement.
     fn send(mut self) -> Result<(), String> {
         let len = self.0.len() as u32;
-        self.0[0..4].copy_from_slice(&len.to_ne_bytes());
+        if let Some(first) = self.0.first_chunk_mut::<4>() {
+            *first = len.to_ne_bytes();
+        }
         let mut sock = std::fs::File::from(lsys::route_socket().map_err(|e| e.to_string())?);
         sock.write_all(&self.0).map_err(|e| e.to_string())?;
         let mut buf = [0u8; 512];

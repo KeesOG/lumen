@@ -4,6 +4,9 @@
 //! `wifid serve` is the service init runs ([`service`]). The other commands ask it (root, through the bridge's
 //! `lum wifi`): `status`, `scan`, `join <name> [-]` (`-`: the password is the first line of stdin, so it is on no
 //! command line), `forget <name>`.
+// This daemon reads packets from the network and text from the maker's supplicant: no index, no unwrap.
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 use std::io::BufRead;
 use std::process::ExitCode;
 use std::time::Instant;

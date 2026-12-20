@@ -20,6 +20,10 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 | input (`input`) | event reading | no fault found; made panic-free by type (A18) |
 | thermal table (`power/thermal_table.rs`) | whole | 1 fixed (A19); reader sound |
 | vendor policy reader, script reader (`vendorrc`) | policy capabilities, mount table | 1 fixed (A10) |
+| PIN: key guard, service after boot, wrong-PIN count (`pinkey`, `keyguard.rs`) | whole | 1 fixed (A21) |
+| Wi-Fi daemon (`wifid`): DHCP, DNS, supplicant control, netlink | whole | 3 fixed (A22–A24) |
+| bridge (`lumd`, `lumproto`, `lumlink`) | session start, sign-in, the new network path | built new (D62 (3)) |
+| service managers, composer, app daemon, ION | every index, unwrap and unchecked sum | no fault found (S1) |
 
 ## Fixed
 - **A1 Init could not answer the kernel while it was busy (D117).** One loop both answered the kernel's requests
@@ -81,7 +85,29 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   be out of memory, a kernel panic at every start. The limit is now what Lumen ever writes (128 MiB), and the
   memory is asked for, not assumed. The PIN service and the wrong-PIN count were read: no fault found.
 
+- **A22 Any lease a DHCP server sent was taken**: an address of 0.0.0.0, a loopback or multicast one, a mask
+  of no bits (the whole Internet as "local") or a router that is no host. Any machine on a network can answer
+  DHCP; such an answer is now skipped. Tests.
+- **A23 A lease of a few seconds kept the Wi-Fi daemon asking without pause** (renewal at half the lease, each
+  one a blocking exchange). Renewal is now never sooner than the retry time (60 s).
+- **A24 The DNS question's id was the process id** (the clock part of it was always zero), so an answer could
+  be forged by someone who cannot see the question. Now from the kernel's random source, and an answer must
+  repeat the question byte for byte. Tests. Wi-Fi daemon now under the no-panic lints.
+
+## Read and found sound
+- S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and
+  unchecked sum was read. All are guarded by a check just before, or stand on the binder call's own contract
+  (a two-way call has a reply). Two made plainer (the registered name's log line, the screen-copy size).
+- S2 Wi-Fi daemon: packets parsed with checked reads; a network's name goes to the supplicant as hex, a
+  password only as 8 to 63 plain characters, so neither can add a command; only root, the daemon's own user
+  and the shell may ask it.
+- S3 PIN service: one request at a time, the wait after wrong PINs is init's, the count is written before the
+  check, the key is erased at the 20th.
+
 ## Open (found, not fixed yet)
+- **O7 DECISION: a program that ends 5 times in 60 s is not started again until the next start of the
+  phone.** For the shell or the bridge that is a dead phone. A growing wait between starts would keep the
+  phone usable; that changes D39's rule, so it is the maintainer's to decide.
 - O1 `services.rs` (1,590 lines): restart rules, output handling and the HAL-on-demand path not read line by
   line in this audit.
 - O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's
@@ -92,8 +118,8 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
 - O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
   such writes. The tool should ask init's property socket.
-- Not read yet: binder/hwsm/sm, composer/render/gles, shell/ui, appd/appproto/lumenc, wifid, lumd,
-  bootimg/lp/avb/installer, userdata/pinscreen/diskcrypt (the PIN and disk keys).
+- Not read yet: render/gles, shell/ui, appproto/lumenc, bootimg/lp/avb/installer, the rest of
+  userdata/pinscreen/diskcrypt, binder's own reader (under the lints since 12-13).
 
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
 

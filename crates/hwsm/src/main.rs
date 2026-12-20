@@ -111,7 +111,7 @@ impl Manager {
         }
         let s = self.hold(handle);
         let tell = self.book.lock().unwrap_or_else(|p| p.into_inner()).add(&chain, instance, s);
-        log(&format!("{}/{instance} registered", chain[0]));
+        log(&format!("{name} registered"));
         self.tell(tell, false);
         true
     }

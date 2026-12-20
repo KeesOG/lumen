@@ -95,13 +95,14 @@ fn xid() -> u32 {
 }
 
 fn message(kind: u8, xid: u32, mac: [u8; 6], extra: &[(u8, Vec<u8>)]) -> Vec<u8> {
-    let mut m = vec![0u8; FIXED];
+    let mut m = [0u8; FIXED];
     m[0] = 1; // BOOTREQUEST
     m[1] = 1; // Ethernet
     m[2] = 6;
     m[4..8].copy_from_slice(&xid.to_be_bytes());
     m[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // BROADCAST: answer to all, we have no address yet
     m[28..34].copy_from_slice(&mac);
+    let mut m = m.to_vec();
     m.extend_from_slice(&MAGIC);
     m.extend_from_slice(&[53, 1, kind]);
     m.extend_from_slice(&[61, 7, 1]); // client id: Ethernet + address
@@ -157,7 +158,17 @@ fn parse(p: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
         return None;
     }
     let lease = Lease { address: yiaddr, prefix: mask.leading_ones() as u8, router, dns, server: server?, seconds };
-    Some(Reply { kind: kind?, lease })
+    let kind = kind?;
+    // What a server hands out is used as this phone's address and way out: only what can be one is taken.
+    // Any machine on the network can answer; this does not tell a false server from the real one, it keeps a
+    // broken or hostile answer from setting an address that cannot work (or the whole Internet as "local").
+    if kind != NAK {
+        let host = |a: Ipv4Addr| !(a.is_unspecified() || a.is_loopback() || a.is_multicast() || a.is_broadcast());
+        if !host(lease.address) || !(1..=30).contains(&lease.prefix) || !lease.router.is_none_or(host) {
+            return None;
+        }
+    }
+    Some(Reply { kind, lease })
 }
 
 fn ip(b: &[u8]) -> Option<Ipv4Addr> {
@@ -204,6 +215,27 @@ mod tests {
         assert!(parse(&reply(OFFER, &[54, 9, 10]), 7, MAC).is_none(), "option past the end");
         assert!(parse(&reply(OFFER, &[1, 4, 255, 0, 255, 0, 54, 4, 1, 1, 1, 1]), 7, MAC).is_none(), "bad mask");
         assert!(parse(&reply(OFFER, &[51, 2, 0, 1, 54, 4, 1, 1, 1, 1]), 7, MAC).is_none(), "short lease time");
+        // Leases that cannot be this phone's address or way out: no mask bits, a whole-Internet "local" net,
+        // a host-only net, a router that is no host, an address that is none.
+        for bad in [
+            &[1, 4, 0, 0, 0, 0][..],
+            &[1, 4, 255, 255, 255, 255],
+            &[1, 4, 255, 255, 255, 254],
+            &[3, 4, 0, 0, 0, 0],
+            &[3, 4, 224, 0, 0, 1],
+            &[3, 4, 255, 255, 255, 255],
+        ] {
+            assert!(parse(&reply(OFFER, &[&server[..], bad].concat()), 7, MAC).is_none(), "{bad:?}");
+        }
+        for address in [[0, 0, 0, 0], [127, 0, 0, 1], [224, 0, 0, 9], [255, 255, 255, 255]] {
+            let mut r = reply(ACK, &server);
+            r[16..20].copy_from_slice(&address);
+            assert!(parse(&r, 7, MAC).is_none(), "{address:?}");
+            // A refusal carries no address: it is still heard.
+            let mut r = reply(NAK, &server);
+            r[16..20].copy_from_slice(&address);
+            assert!(parse(&r, 7, MAC).is_some());
+        }
         let mut r = reply(OFFER, &server);
         r.pop(); // no end option
         assert!(parse(&r, 7, MAC).is_none());

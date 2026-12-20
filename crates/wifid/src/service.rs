@@ -96,7 +96,9 @@ impl Held {
     fn new(lease: dhcp::Lease, now: Instant) -> Held {
         // 0 or all ones: no end (RFC 2132: 0xffffffff is "infinity").
         let renew_at = (lease.seconds != 0 && lease.seconds != u32::MAX)
-            .then(|| now + Duration::from_secs(u64::from(lease.seconds / 2)));
+            // Never sooner than a retry would be: a server that hands out a lease of seconds cannot keep this
+            // daemon asking without pause.
+            .then(|| now + Duration::from_secs(u64::from(lease.seconds / 2)).max(MIN_RETRY));
         Held { lease, got: now, renew_at }
     }
 
