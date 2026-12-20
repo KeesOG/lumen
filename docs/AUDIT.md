@@ -163,6 +163,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   handles): no socket, no ioctl, no ptrace, no mount, no unshare, no clone3. The order on entry (bounding
   set, user, no-new-privileges, filter last) is right. The crypto code sends one message and refuses a
   short answer.
+- S11 The app client library (`lumenc`, runs inside an app): a buffer number from the shell is checked
+  to be one of the two before it indexes; the others come from its own bookkeeping. A fence that never
+  signals would hold that app alone.
 
 ## Open (found, not fixed yet)
 - O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
@@ -179,8 +182,8 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
 - O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
   such writes. The tool should ask init's property socket.
-- Not read yet: glow, appproto/lumenc, the installer (runs on the computer), binder's own reader (under
-  the lints since 12-13). O2 (the 96 unsafe blocks of `lsys`) is the largest piece left.
+- Not read yet: glow, the installer (runs on the computer), binder's own reader (under the lints since
+  12-13).
 
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
 

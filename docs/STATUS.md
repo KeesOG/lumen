@@ -20,7 +20,7 @@
 - A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
 1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A32 fixed.
-   S1 to S10 in all. Left: glow, the app client library, the installer; O3, O5, O6, O9.
+   S1 to S11 read and found sound. Left: glow, the installer; open O3, O5, O6, O9.
 2. Wi-Fi and sleep (AUDIT O8, ask first): asleep the phone is woken by every broadcast and loses its link.
    A debug image stays awake while its network bridge listens. Then: speed items, text shaping (D31 (3)).
 ## Watch (seen, cause not found)
