@@ -3,9 +3,12 @@
 //! Order: kernel filesystems → /dev from sysfs → log to /dev/kmsg → clear the "boot recovery" flag (so every
 //! reboot leaves recovery) → splash → the early services (the bridge, lumd, in dev builds only: D42) → on a worker thread: storage, vendor
 //! setup, device permissions; then the service managers (hwsm; sm on binder and vndbinder) with the vendor HALs
-//! they ask for (G1.2 B3). The main thread is one event loop (D39): ended children, hotplug uevents, the log
-//! socket, the managers' output, the test-image time limit (which reboots back into the phone's normal boot).
+//! they ask for (G1.2 B3). The main thread is one event loop (D39): ended children, the log socket, the managers' output, the test-image time limit (which reboots back into the phone's normal boot).
+//! The kernel's device events and firmware requests have a thread of their own (D117).
 //! Services: `services.rs` (D44). Image settings: /lumen/boot.conf (`key=value`, from xtask image).
+
+// A panic in init is a kernel panic: nothing in it may index, slice or unwrap without a check (tests exempt).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
 
 mod charger;
 mod connsys;
@@ -45,7 +48,6 @@ static KMSG: Mutex<Option<File>> = Mutex::new(None);
 // Event loop tokens; services' outputs are SERVICES + their index.
 const CHILDREN: u64 = 0;
 const WORKER: u64 = 1;
-const UEVENT: u64 = 2;
 const LOGSINK: u64 = 3;
 const LIMIT: u64 = 4;
 const POWER: u64 = 5;
@@ -206,32 +208,20 @@ fn main() {
     // vendor's services to the loop when done (after the early services, so `lum` answers even when it fails).
     let waker = Waker::new().map(Arc::new);
     let (done_tx, done_rx) = mpsc::channel();
+    // Every thread hands its work to the loop through `post`.
+    let _ = POST.set((Mutex::new(done_tx), waker.as_ref().ok().cloned()));
     // The PIN after boot (D84, D87): the shell's lock screen and Settings ask here.
-    let (pin_tx, pin_waker) = (Mutex::new(done_tx.clone()), waker.as_ref().ok().cloned());
     let pin_service = keyguard::start(move |t| {
-        let w = match t {
+        post(match t {
             keyguard::Tell::Developer => Work::Developer,
             keyguard::Tell::Erased => Work::Power(power::ctl::Request::Restart(power::ctl::Target::Normal)),
-        };
-        if let Ok(tx) = pin_tx.lock() {
-            let _ = tx.send(w);
-        }
-        if let Some(k) = &pin_waker {
-            k.wake();
-        }
+        });
     });
     if let Err(e) = pin_service {
         log(&format!("pin socket: {e}"));
     }
-    let _ = POST.set((Mutex::new(done_tx.clone()), waker.as_ref().ok().cloned()));
-    let worker_waker = waker.as_ref().ok().cloned();
     thread::spawn(move || {
-        let tell = |w: Work| {
-            let _ = done_tx.send(w);
-            if let Some(k) = &worker_waker {
-                k.wake();
-            }
-        };
+        let tell = post;
         match early {
             Early::Splash(splash) => {
                 let v = boot_storage_and_vendor(splash);
@@ -268,9 +258,8 @@ fn main() {
     if let Some(w) = &waker {
         watch("waker", poller.add(&**w, WORKER));
     }
-    let mut hotplug = uevents.ok().map(devnodes::Hotplug::new);
-    if let Some(h) = &hotplug {
-        watch("uevents", poller.add(&h.sock, UEVENT));
+    if let Ok(sock) = uevents {
+        watch("device events", devnodes::serve(sock, log, || post(Work::Devices)));
     }
     let logsink = logsink.ok();
     if let Some(l) = &logsink {
@@ -358,30 +347,12 @@ fn main() {
                             Work::Vendor(None) | Work::Charging(None) => {}
                             Work::Charging(Some(v)) => services.adopt_vendor(v, true, &poller),
                             Work::Full => services.full(&poller),
+                            Work::Devices => services.devices_changed(&poller),
                             Work::StandIn(i, r, ms) => services.stand_in_done(i, r, ms, &poller),
                             Work::StandInListening(i) => services.stand_in_listening(i, &poller),
                             Work::Thermal(table, ms) => services.thermal_loaded(table, ms, &poller),
                             Work::Power(r) => begin(&mut stop, r, &mut services, &children, stop_timer.as_ref()),
                         }
-                    }
-                }
-                UEVENT => {
-                    if let Some(h) = &mut hotplug
-                        && !h.ready(log)
-                    {
-                        let _ = poller.remove(&h.sock);
-                        hotplug = None;
-                    }
-                    services.devices_changed(&poller);
-                    // The battery is read on each power-supply event: empty → a clean power-off (D71).
-                    if let Some(h) = &mut hotplug
-                        && std::mem::take(&mut h.power)
-                        && stop.is_none()
-                        && let Some(b) = battery::read(std::path::Path::new(battery::CLASS))
-                        && b.empty()
-                    {
-                        log("battery empty (0%, nothing feeding it)");
-                        begin(&mut stop, power::ctl::Request::Empty, &mut services, &children, stop_timer.as_ref());
                     }
                 }
                 PROPS => {
@@ -414,6 +385,31 @@ fn main() {
             }
         }
     }
+}
+
+/// The battery reader's state: 0 idle, 1 reading, 2 reading and the battery changed again meanwhile.
+static BATTERY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// A power-supply event came: reads the battery off the loop (the read goes into the maker's gauge driver)
+/// and asks for a clean power-off when it is empty. One reader at a time; an event during a read makes it
+/// read once more, so the last state is never missed.
+pub(crate) fn battery_changed() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if BATTERY.swap(2, SeqCst) != 0 {
+        return;
+    }
+    thread::spawn(|| {
+        loop {
+            BATTERY.store(1, SeqCst);
+            if battery::read(std::path::Path::new(battery::CLASS)).is_some_and(|b| b.empty()) {
+                log("battery empty (0%, nothing feeding it)");
+                post(Work::Power(power::ctl::Request::Empty));
+            }
+            if BATTERY.compare_exchange(1, 0, SeqCst, SeqCst).is_ok() {
+                break;
+            }
+        }
+    });
 }
 
 /// A shutdown under way (D71).
@@ -464,6 +460,8 @@ fn finish(s: &Stop) -> ! {
 
 /// What the worker hands the loop.
 enum Work {
+    /// The kernel reported a device event (the device thread made its node): what waits for a device looks.
+    Devices,
     /// The owner turned developer mode on (D62): the bridge's developer stage starts.
     Developer,
     /// Storage and the vendor's setup are done: the vendor's services (None when a step failed).

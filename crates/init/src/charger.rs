@@ -194,7 +194,9 @@ fn run(ready: &AtomicBool) -> io::Result<Outcome> {
             let buf = d.back();
             if full_copies < m.buffers.max(1) {
                 let n = buf.len().min(base.len());
-                buf[..n].copy_from_slice(&base[..n]);
+                if let (Some(to), Some(from)) = (buf.get_mut(..n), base.get(..n)) {
+                    to.copy_from_slice(from);
+                }
                 full_copies += 1;
             }
             glow::light(&m, &g, &base, buf, cx, cy, &Pose::charging(start.elapsed().as_secs_f32()));

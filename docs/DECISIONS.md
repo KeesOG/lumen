@@ -816,3 +816,11 @@ And super secure (D90): a maker program that must still run gets the least it ne
 it can write), and Lumen's own replacement is foreign-bytes code like any other. Narrows D113: "the helpers Android starts" is not a reason to start one. The calibration daemon is not started
 at boot.
 
+
+**D117 · 2026-12-20 · Init: the kernel's device events and firmware requests have a thread of their own.**
+Asked after the code audit found the stall: init's one loop (D39) both answered the kernel's requests for firmware
+files and ran the maker's start-up steps, and a driver being loaded in such a step that asks for a firmware file
+waited for a loop that was busy loading it (up to 60 s a file; seen once as 61 s). Maintainer: own thread. So one
+thread in init reads the kernel's device events: it makes the nodes, answers firmware requests and wakes what
+waits for a device; the loop is only told that something changed. Narrows D39: the loop stays the one place for
+processes, services and shutdown; nothing the kernel may wait on is served from it.

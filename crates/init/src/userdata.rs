@@ -153,14 +153,28 @@ pub fn encode(h: &Header) -> [u8; HEADER] {
         (18, h.layer as u16),
         (20, h.wrong),
     ] {
-        b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        // Places inside the 512 bytes by construction; a place that were not is left out, never a panic.
+        if let Some(to) = b.get_mut(at..at + 2) {
+            to.copy_from_slice(&v.to_le_bytes());
+        }
     }
     b[24..32].copy_from_slice(&PAYLOAD_START.to_le_bytes());
     b[32..40].copy_from_slice(&h.payload_len.to_le_bytes());
-    b[64..64 + blob_len].copy_from_slice(&h.blob[..blob_len]);
+    if let (Some(to), Some(from)) = (b.get_mut(64..64 + blob_len), h.blob.get(..blob_len)) {
+        to.copy_from_slice(from);
+    }
     let sum = ext4fmt::crc32c(!0, &b[..HEADER - 4]);
     b[HEADER - 4..].copy_from_slice(&sum.to_le_bytes());
     b
+}
+
+/// The header's two copies in what was read of the partition's start.
+fn copies_of(head: &[u8]) -> io::Result<[&[u8]; 2]> {
+    let second = usize::try_from(COPIES[1]).ok().and_then(|at| head.get(at..));
+    match (head.get(..HEADER), second) {
+        (Some(a), Some(b)) => Ok([a, b]),
+        _ => Err(io::Error::other("the partition's start was not read whole")),
+    }
 }
 
 /// Reads both copies: a valid one wins; magic without a valid copy is broken; no magic at all is empty.
@@ -480,7 +494,7 @@ pub fn check_pin(pin: &[u8], new: Option<&[u8]>) -> io::Result<Checked> {
     let mut head = vec![0u8; COPIES[1] as usize + HEADER];
     part.seek(SeekFrom::Start(0))?;
     part.read_exact(&mut head)?;
-    let mut h = match find([&head[..HEADER], &head[COPIES[1] as usize..]], size) {
+    let mut h = match find(copies_of(&head)?, size) {
         Found::Lumen(h) if matches!(h.guard, Guard::Chip | Guard::Pin) => h,
         _ => return Err(other("the key is not kept under a PIN".into())),
     };
@@ -558,7 +572,7 @@ pub fn look() -> io::Result<(Found, u64)> {
     let mut head = vec![0u8; COPIES[1] as usize + HEADER];
     part.seek(SeekFrom::Start(0))?;
     part.read_exact(&mut head)?;
-    Ok((find([&head[..HEADER], &head[COPIES[1] as usize..]], size), size))
+    Ok((find(copies_of(&head)?, size), size))
 }
 
 pub fn ask() -> io::Result<Ask> {
@@ -609,7 +623,7 @@ pub fn mount_data(pin: Option<&[u8]>, new_pin: Option<&[u8]>) -> io::Result<Stri
     let mut head = vec![0u8; COPIES[1] as usize + HEADER];
     part.seek(SeekFrom::Start(0))?;
     part.read_exact(&mut head)?;
-    let copies = [&head[..HEADER], &head[COPIES[1] as usize..]];
+    let copies = copies_of(&head)?;
     // D53: the device the maps sit on, by a node in vold's directory (AOSP's convention for volumes it maps; some
     // vendor kernels route dm-crypt by that path, and the self-test below proves what they do with it).
     let (major, minor) = dm::device_of(PART)?;

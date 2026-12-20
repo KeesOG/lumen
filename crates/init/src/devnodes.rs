@@ -174,7 +174,22 @@ fn display_nodes() -> Vec<String> {
 pub fn open_display(give_up: &dyn Fn() -> bool) -> io::Result<Box<dyn display::Display>> {
     let start = std::time::Instant::now();
     let node = wait_until(&display_nodes(), DISPLAY_LIMIT, give_up);
-    let d = display::open()?;
+    // A card may be there before its panel is: a driver that learns of its screen after registering (virtual
+    // and external screens) reports it with a hotplug event. Each such event (and each new node) is one more
+    // try, within the same limit; the count is read before the try, so an event during it is not missed.
+    let d = loop {
+        let seen = *LINKS.0.lock().unwrap_or_else(|p| p.into_inner());
+        let err = match display::open() {
+            Ok(d) => break d,
+            Err(e) => e,
+        };
+        let mut now = LINKS.0.lock().unwrap_or_else(|p| p.into_inner());
+        while *now == seen {
+            let left = DISPLAY_LIMIT.checked_sub(start.elapsed());
+            let (Some(left), false) = (left, give_up()) else { return Err(err) };
+            now = LINKS.1.wait_timeout(now, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    };
     if let Some(node) = node.filter(|_| start.elapsed() >= std::time::Duration::from_millis(1)) {
         crate::log(&format!("display: {node} appeared after {} ms", start.elapsed().as_millis()));
     }
@@ -265,6 +280,11 @@ pub fn apply(msg: &[u8]) -> io::Result<Change> {
     let kind = if get("SUBSYSTEM").as_deref() == Some("block") { lsys::S_IFBLK } else { lsys::S_IFCHR };
     match get("ACTION").as_deref() {
         Some("add") => Ok(if add(&get, kind)?.0 { Change::Add } else { Change::None }),
+        // A screen was plugged in or found (the kernel's hotplug event): whoever waits for a panel looks again.
+        Some("change") if get("SUBSYSTEM").as_deref() == Some("drm") => {
+            changed();
+            Ok(Change::None)
+        }
         Some("remove") => match dev_name(&get) {
             Some(name) if !node_name(&name) => Err(io::Error::other(format!("bad device name {name:?}"))),
             Some(name) => {
@@ -283,8 +303,23 @@ pub fn listener() -> io::Result<fs::File> {
     Ok(fs::File::from(lsys::uevent_socket()?))
 }
 
-/// Serves uevents forever (its own thread).
-/// Hotplug on init's event loop: `ready` when the uevent socket is readable.
+/// The kernel's device events, served on a thread of their own (D117): nodes are made and firmware requests
+/// answered whatever init's loop is busy with (a driver being loaded there may ask for its firmware and wait
+/// for the answer). The loop is told of each event through `tell`.
+pub fn serve(sock: fs::File, log: fn(&str), tell: impl Fn() + Send + 'static) -> io::Result<()> {
+    std::thread::Builder::new().name("devices".into()).spawn(move || {
+        let mut h = Hotplug::new(sock);
+        while h.ready(log) {
+            if std::mem::take(&mut h.power) {
+                crate::battery_changed();
+            }
+            tell();
+        }
+    })?;
+    Ok(())
+}
+
+/// The uevent socket and what its messages are turned into.
 pub struct Hotplug {
     pub sock: fs::File,
     /// A power supply changed since the loop last looked (the battery is read then, D71).
@@ -298,7 +333,7 @@ impl Hotplug {
         Hotplug { sock, power: false, buf: vec![0u8; 8192], forged: 0 }
     }
 
-    /// Handles one message; false when the socket broke (the loop stops watching it).
+    /// Waits for one message and handles it; false when the socket broke.
     pub fn ready(&mut self, log: fn(&str)) -> bool {
         match lsys::uevent_recv(&self.sock, &mut self.buf) {
             Ok(None) => {

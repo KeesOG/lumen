@@ -270,7 +270,10 @@ impl Pending {
         log: fn(&str),
     ) -> Vec<Request> {
         let mut out = vec![];
-        while let Ok((stream, _)) = l.accept() {
+        // At most this many a turn of the loop: a process that connects without pause gets its share of init's
+        // time, not all of it (the socket stays ready, the rest are taken next turn).
+        for _ in 0..SLOTS {
+            let Ok((stream, _)) = l.accept() else { break };
             let cred = match lsys::peer_cred(stream.as_raw_fd()) {
                 Ok(c) => c,
                 Err(e) => {

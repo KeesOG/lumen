@@ -78,7 +78,9 @@ fn run(bloom: bool, stop: &AtomicBool) -> std::io::Result<String> {
         // Each buffer gets the whole base once; after that only the light's box changes.
         if frames < m.buffers.max(1) || done {
             let n = buf.len().min(base.len());
-            buf[..n].copy_from_slice(&base[..n]);
+            if let (Some(to), Some(from)) = (buf.get_mut(..n), base.get(..n)) {
+                to.copy_from_slice(from);
+            }
         }
         glow::light(&m, &g, &base, buf, cx, cy, &pose);
         d.present()?;

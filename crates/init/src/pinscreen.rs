@@ -265,7 +265,7 @@ impl Layout {
         (0..12).find_map(|i| {
             let (cx, cy) = self.centre(i);
             let inside = (x - cx).abs() <= COL * self.u * 0.5 && (y - cy).abs() <= ROW * self.u * 0.5;
-            inside.then(|| Layout::keys()[i])
+            Layout::keys().get(i).copied().filter(|_| inside)
         })
     }
 }
@@ -386,14 +386,17 @@ impl Painter {
     /// Copies the background in.
     pub fn clear(&self, buf: &mut [u8]) {
         let n = buf.len().min(self.bg.len());
-        buf[..n].copy_from_slice(&self.bg[..n]);
+        if let (Some(to), Some(from)) = (buf.get_mut(..n), self.bg.get(..n)) {
+            to.copy_from_slice(from);
+        }
     }
 
     /// Blends `c` (sRGB) over the pixel at byte offset `at` with coverage `a`.
     fn blend(&self, buf: &mut [u8], at: usize, c: [f32; 3], a: f32) {
         let Some(px) = buf.get_mut(at..at + 4) else { return };
         let f = self.m.format;
-        let word = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+        let Ok(old) = <[u8; 4]>::try_from(&*px) else { return };
+        let word = u32::from_le_bytes(old);
         let mix = |shift: u32, v: f32| {
             let old = (word >> shift & 0xff) as f32;
             ((old + (v * 255.0 - old) * a).round().clamp(0.0, 255.0) as u32) << shift
