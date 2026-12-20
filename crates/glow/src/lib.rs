@@ -3,6 +3,9 @@
 //! radial tables made once per frame. The light at rest is exactly what the PIN screen's background shows; the
 //! seed it blooms from is the phone's boot logo (D73), so the bootloader's picture flows into init's animation.
 
+// init draws this light: a panic here is a kernel panic (tests exempt; audit O3).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 use display::Mode;
 
 /// Size of the layout unit: the screen is 360 units wide.
@@ -111,8 +114,8 @@ pub fn ring(m: &Mode, g: &Gamma, buf: &mut [u8], cx: f32, cy: f32, r: f32, w: f3
             }
             let at = y * m.stride + x * 4;
             let Some(dst) = buf.get_mut(at..at + 4) else { continue };
-            let s = unpack(m, g, [dst[0], dst[1], dst[2], dst[3]]);
-            let c: [f32; 3] = std::array::from_fn(|k| s[k] + (fill_c[k] - s[k]) * on + (1.0 - s[k]) * track * 0.4);
+            let Ok(old) = <[u8; 4]>::try_from(&*dst) else { continue };
+            let c = zip3(unpack(m, g, old), fill_c, |s, f| s + (f - s) * on + (1.0 - s) * track * 0.4);
             dst.copy_from_slice(&pack(m, g, c));
         }
     }
@@ -167,7 +170,8 @@ impl Gamma {
     }
 
     pub fn lin(&self, v: u8) -> f32 {
-        self.to_lin[v as usize]
+        // A u8 always indexes the 256-entry table; `get` keeps it under the no-panic lint at no cost.
+        self.to_lin.get(usize::from(v)).copied().unwrap_or(1.0)
     }
 
     pub fn srgb(&self, v: f32) -> u32 {
@@ -183,6 +187,12 @@ impl Default for Gamma {
 }
 
 /// Packs linear `c` as the display's pixel.
+/// Three colour lanes combined lane by lane (no indexes, so nothing to bound).
+fn zip3(a: [f32; 3], b: [f32; 3], f: impl Fn(f32, f32) -> f32) -> [f32; 3] {
+    let ([a0, a1, a2], [b0, b1, b2]) = (a, b);
+    [f(a0, b0), f(a1, b1), f(a2, b2)]
+}
+
 pub fn pack(m: &Mode, g: &Gamma, c: [f32; 3]) -> [u8; 4] {
     let f = m.format;
     (g.srgb(c[0]) << f.r | g.srgb(c[1]) << f.g | g.srgb(c[2]) << f.b | f.a.map_or(0, |a| 0xff << a)).to_le_bytes()
@@ -216,7 +226,7 @@ pub fn base(m: &Mode, g: &Gamma, buf: &mut [u8], cx: f32, cy: f32) {
         let t = y as f32 / h;
         let top = [0.035f32, 0.05, 0.13];
         let bot = [0.10f32, 0.06, 0.24];
-        let sky: [f32; 3] = std::array::from_fn(|i| (top[i] + (bot[i] - top[i]) * t).powf(2.2));
+        let sky = zip3(top, bot, |a, b| (a + (b - a) * t).powf(2.2));
         let Some(row) = buf.get_mut(y * m.stride..y * m.stride + m.width as usize * 4) else { return };
         let row = row.as_chunks_mut::<4>().0;
         row.fill(pack(m, g, sky));
@@ -234,7 +244,7 @@ pub fn base(m: &Mode, g: &Gamma, buf: &mut [u8], cx: f32, cy: f32) {
             let (i, f) = (d as usize, d.fract());
             let (Some(p), Some(q)) = (table.get(i), table.get(i + 1)) else { continue };
             let halo = p + (q - p) * f;
-            *px = pack(m, g, std::array::from_fn(|i| sky[i] + LIGHT[i] * halo));
+            *px = pack(m, g, zip3(sky, LIGHT, |s, l| s + l * halo));
         }
     }
 }
@@ -284,8 +294,9 @@ pub fn light(m: &Mode, g: &Gamma, base: &[u8], buf: &mut [u8], cx: f32, cy: f32,
             let (Some(p), Some(q)) = (table.get(i), table.get(i + 1)) else { continue };
             let (c, w) = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
             let px = u32::from_le_bytes(*s);
-            let ch = |shift: u32, k: usize| g.srgb((g.lin((px >> shift) as u8) + LIGHT[k] * c + w).min(1.0)) << shift;
-            *d = (ch(f.r, 0) | ch(f.g, 1) | ch(f.b, 2) | alpha).to_le_bytes();
+            let [lr, lg, lb] = LIGHT;
+            let ch = |shift: u32, l: f32| g.srgb((g.lin((px >> shift) as u8) + l * c + w).min(1.0)) << shift;
+            *d = (ch(f.r, lr) | ch(f.g, lg) | ch(f.b, lb) | alpha).to_le_bytes();
         }
     }
 }

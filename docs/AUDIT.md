@@ -33,7 +33,7 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   driver's load; decision D117.
 - **A2 A panic in init is a kernel panic, and nothing held the rule.** Init, and the crates it links (`lsys`,
   `props`, `dm`, `display`, `input`, `battery`, `crypto`), are now under the lints that forbid indexing, slicing
-  and unwrap outside tests. 60 spots rewritten with checked access. Still outside: `text`, `glow` (O3).
+  and unwrap outside tests. 60 spots rewritten with checked access. Still outside: `text` (O3).
 - **A3 The battery was read on the loop** at every power event: the read goes into the maker's gauge driver,
   which may take its time. Now on a thread; an event during a read makes it read once more.
 - **A4 Three copies of "send work to the loop and wake it"** became one (`post`).
@@ -181,6 +181,10 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   whose memory is shorter than its description faults the reader, and the kind of memory the makers use
   reports no length to check against. The only such queue Lumen opens is the maker's composer's, which
   the shell depends on in any case.
+- A34 (half of O3) `glow`, drawn inside init, is under the no-panic lints. Its 15 index spots were colour
+  lanes and a 256-entry table: now combined lane by lane with no index, the table read with `get`. Host
+  measurement, 720×1600, 400 frames: same pixels (same checksum) and same time as before (base 11.3 ms,
+  light and ring 3.11 ms a frame), so D2 costs nothing here. Tests: glow's 5.
 
 ## Open (found, not fixed yet)
 - O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
@@ -191,9 +195,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's
   wake-on-wireless interface first, a maker's driver command where a phone has only that), the lease clock
   counted across sleep. Until then a debug image stays awake while its network bridge listens.
-- O3 `text` and `glow` are read (S7) but not under the no-panic lints: their index spots are in the inner
-  drawing loops, on buffers whose bounds are argued in place (coordinates clamped onto the bitmap, two spare
-  cells). Moving them to checked access is a speed question to measure first (D2).
+- O3 `text` is read (S7) but not under the no-panic lints: its index spots are in the inner drawing loops,
+  on buffers whose bounds are argued in place (coordinates clamped onto the bitmap, two spare cells).
+  Moving them to checked access is a speed question to measure first (D2). (`glow`: done, A34.)
 - O5 A wiped calibration folder (read again 12-20: narrower than it sounded). Init's own calibration step
   then fails with the reason in the log, the start goes on, and the maker's helper is started in its
   place; that helper waits for the maker's calibration keeper, which Lumen never runs (it writes
