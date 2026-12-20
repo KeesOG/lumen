@@ -14,6 +14,8 @@ pub fn run(argv: &[&str]) -> Option<io::Result<String>> {
         "mount" => fs::read_to_string("/proc/mounts"),
         "uname" => fs::read_to_string("/proc/version"),
         "info" => info(),
+        #[cfg(feature = "dev")]
+        "awake" if matches!(a, ["on" | "off"]) => Ok(format!("{}\n", crate::listening_awake(a == ["on"]))),
         "rm" => a.iter().try_for_each(fs::remove_file).map(|()| String::new()),
         "mkdir" => a.iter().try_for_each(fs::create_dir_all).map(|()| String::new()),
         "mv" if a.len() == 2 => match a {

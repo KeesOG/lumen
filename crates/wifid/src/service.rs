@@ -44,6 +44,7 @@ pub fn run() -> Result<(), String> {
         pending: vec![],
         held: None,
         bssid: String::new(),
+        asleep: false,
     };
     s.publish();
     match Radio::start(&mut s.saved) {
@@ -71,6 +72,8 @@ struct Service {
     held: Option<Held>,
     /// The access point we are on (to read its signal from scans).
     bssid: String,
+    /// The shell said the phone is going to sleep (W2): the radio passes on only what is for this phone.
+    asleep: bool,
 }
 
 /// A request answered when something happens.
@@ -250,6 +253,14 @@ impl Service {
         let w: Vec<&str> = line.split(' ').collect();
         match w.as_slice() {
             ["status"] => answer(stream, Ok(self.status.text())),
+            // The shell, before the phone sleeps and after it woke for good (W2, D120).
+            ["asleep"] => answer(stream, self.sleep_filter(true)),
+            ["awake"] => {
+                let r = self.sleep_filter(false);
+                // Time passed that this daemon's timers did not see: a lease may be due.
+                self.expire(Instant::now());
+                answer(stream, r)
+            }
             ["scan"] => self.scan(stream),
             ["join", name, rest @ ..] if rest.len() <= 1 => {
                 let name = unhex(name);
@@ -274,6 +285,34 @@ impl Service {
             },
             _ => answer(stream, Err("unknown request".into())),
         }
+    }
+
+    /// Tells the radio that the phone sleeps or is awake; the reply says what the radio made of it.
+    fn sleep_filter(&mut self, asleep: bool) -> Result<String, String> {
+        let changed = self.asleep != asleep;
+        self.asleep = asleep;
+        let Some(r) = &self.radio else { return Ok("Wi-Fi is off\n".into()) };
+        let said = r.request(wifihal::sleep_filter(asleep))?;
+        let said = said.trim_end();
+        // The driver's answer in a word, for the log and the caller (it holds no name or address, but is the
+        // maker's text: only its first word is kept).
+        let word: String = said
+            .split([' ', '\n'])
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(char::is_ascii_graphic)
+            .take(24)
+            .collect();
+        let how = match word.as_str() {
+            "OK" | "" => "taken",
+            "FAIL" | "UNKNOWN" => "not known to this radio",
+            _ => "answered",
+        };
+        if changed {
+            println!("wifid: sleep filter {}: {how} ({word})", if asleep { "on" } else { "off" });
+        }
+        Ok(format!("{how}\n"))
     }
 
     fn scan(&mut self, stream: UnixStream) {

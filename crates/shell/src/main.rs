@@ -117,14 +117,31 @@ impl Asleep {
 
 /// The suspend thread: while the screen is off, suspends whenever nothing is pending; reports each try.
 fn suspender(s: power::suspend::Suspend, a: Arc<Asleep>, wake_after: Option<u64>, tx: Tx) {
+    // The Wi-Fi service hears it before the first sleep and after the last (W2, D120): in between its radio passes
+    // on only packets for this phone. Asked from this thread, so the answer is in before the phone sleeps.
+    let tell = |asleep: bool| match wifiproto::ask(if asleep { "asleep" } else { "awake" }) {
+        Ok(how) => slog!("wifi: {}: {}", if asleep { "asleep" } else { "awake" }, how.trim()),
+        Err(e) => slog!("wifi: not told ({e})"),
+    };
+    let mut told = false;
     loop {
         let Ok(mut g) = a.state.lock() else { return };
+        if !g.0 && told {
+            drop(g);
+            tell(false);
+            told = false;
+            continue;
+        }
         while !g.0 {
             let Ok(next) = a.changed.wait(g) else { return };
             g = next;
         }
         let seen = g.1;
         drop(g);
+        if !told {
+            tell(true);
+            told = true;
+        }
         if let Some(secs) = wake_after
             && let Err(e) = power::suspend::wake_in(std::path::Path::new("/sys/class/rtc/rtc0"), secs)
         {

@@ -21,8 +21,8 @@
 ## Next, in order
 1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): A1 to A32 fixed.
    S1 to S11 read and found sound. Left: glow, the installer; open O3, O5, O6, O9.
-2. W2 (D120): asleep, Wi-Fi stays joined and only packets for this phone wake it. Not built; first the
-   facts (tasks/W2.md). A debug image stays awake while its network bridge listens. Then: speed, text shaping.
+2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
+   down from about 40 to 3 per 100 s, on the charger). Left: count off the charger, lease clock, second phone.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.

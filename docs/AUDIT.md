@@ -170,7 +170,7 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 ## Open (found, not fixed yet)
 - O9 `render` and `ui` are not under the no-panic lints (73 spots, see S8): a wrong step in their own
   bookkeeping ends the shell (it starts again at the lock screen), not the phone.
-- **O8 Wi-Fi and sleep (decided: D120, task W2; not built).** With the screen off and no cable the phone sleeps and
+- **O8 Wi-Fi and sleep (decided: D120, task W2; first part built, see the task).** With the screen off and no cable the phone sleeps and
   is woken again several times a second: the Wi-Fi driver is told nothing about what may wake the phone, so
   every broadcast does, and the link is lost and joined again around those sleeps (measured: 41 sleeps in
   100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's

@@ -20,6 +20,16 @@ const IFACE_SOCKETS: &str = "/data/vendor/wifi/wpa/sockets";
 const CONFIG: &str = "supplicant.conf";
 const START_TIME: Duration = Duration::from_secs(5);
 
+/// The command that tells the maker's driver the phone is going to sleep, or is awake again (W2, D120): asleep,
+/// the chip itself answers "who has this address" and passes on only packets for this phone, so broadcasts on
+/// the network no longer wake it. It is the private driver command the makers' systems send when the screen
+/// goes off (`DRIVER SETSUSPENDMODE`), carried by hostap's control protocol on a supplicant built for Android.
+/// A supplicant or driver without it answers with a failure, which the caller reports: the phone then keeps
+/// only what the kernel's own interface gives (the `wowlan_triggers` of the configuration).
+pub fn sleep_filter(asleep: bool) -> &'static str {
+    if asleep { "DRIVER SETSUSPENDMODE 1" } else { "DRIVER SETSUSPENDMODE 0" }
+}
+
 /// The running supplicant, as Lumen needs it.
 #[derive(Debug)]
 pub struct Supplicant {

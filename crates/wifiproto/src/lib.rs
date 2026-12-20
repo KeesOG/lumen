@@ -5,8 +5,9 @@
 //! - Its **control socket** ([`CONTROL`]): one request line, one reply, then the connection ends. Root and the
 //!   shell's uid only (D83): the bridge's `lum wifi` and the shell's network list.
 //!
-//! Requests: `status`, `scan`, `join <name> [<password>]`, `connect <name>` (a saved one), `forget <name>`, names and passwords in hex (any bytes,
-//! no spaces to quote). A reply's first line is `ok` or `error <why>`; a scan adds one `net` line per network.
+//! Requests: `status`, `scan`, `join <name> [<password>]`, `connect <name>` (a saved one), `forget <name>`, names
+//! and passwords in hex (any bytes, no spaces to quote); `asleep` and `awake` (W2, D120): the shell says so before
+//! the phone sleeps and after it woke for good, and the radio passes on only this phone's packets in between. A reply's first line is `ok` or `error <why>`; a scan adds one `net` line per network.
 //! Both sides read what the other wrote as foreign bytes: checked parsing, never a panic.
 // AUDIT S22: this crate reads foreign bytes, so the compiler holds the rule (tests are exempt).
 #![cfg_attr(

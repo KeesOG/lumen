@@ -133,6 +133,25 @@ const NET_WAITING: usize = 4;
 /// How long a computer gets for the key exchange.
 const NET_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// A debug image's hold while its network port listens, and the switch for it (`lum run awake off|on`): work on
+/// what the phone does asleep (W2) needs a debug phone that sleeps. The hold of a running session stays.
+#[cfg(feature = "dev")]
+pub fn listening_awake(on: bool) -> String {
+    static HOLD: std::sync::Mutex<Option<lsys::event::Awake>> = std::sync::Mutex::new(None);
+    let Ok(mut h) = HOLD.lock() else { return "the hold is broken".into() };
+    if !on {
+        *h = None;
+        return "it may sleep when no computer is talking to it".into();
+    }
+    match lsys::event::Awake::hold() {
+        Ok(a) => {
+            *h = Some(a);
+            "it stays awake while this port listens, as with a cable in".into()
+        }
+        Err(e) => format!("staying awake: {e}"),
+    }
+}
+
 /// The network listener (D62 (3)): an encrypted session, then the usual one inside it, never open.
 fn serve_net(port: u16) {
     use lumproto::secure;
@@ -149,16 +168,7 @@ fn serve_net(port: u16) {
     // phone is woken by every broadcast on the network and loses its Wi-Fi link over and over (AUDIT O8: the
     // Wi-Fi driver is not yet told what may wake the phone), so a computer often cannot reach it.
     #[cfg(feature = "dev")]
-    let _awake = match lsys::event::Awake::hold() {
-        Ok(a) => {
-            log("network: DEBUG PHONE: it stays awake while this port listens, as with a cable in");
-            Some(a)
-        }
-        Err(e) => {
-            log(&format!("network: staying awake: {e}"));
-            None
-        }
-    };
+    log(&format!("network: DEBUG PHONE: {}", listening_awake(true)));
     for mut conn in l.incoming().flatten() {
         // While the owner approved no computer nobody can sign in: closed at once, not a byte read.
         if !approved() {

@@ -29,12 +29,14 @@ fn main() -> ExitCode {
     let r = match a.as_slice() {
         ["serve"] => service::run(),
         ["status"] => status(),
+        // What the shell says before the phone sleeps and after it woke (W2); here for trying it by hand.
+        [what @ ("asleep" | "awake")] => wifiproto::ask(what).map(|r| println!("{what}: {}", r.trim())),
         ["scan"] => scan(),
         ["join", name] => join(name, false),
         ["join", name, "-"] => join(name, true),
         ["forget", name] => wifiproto::ask(&format!("forget {}", hex(name.as_bytes()))).map(|_| println!("forgotten")),
         _ => {
-            eprintln!("usage: wifid serve | status | scan | join <name> [-] | forget <name>");
+            eprintln!("usage: wifid serve | status | scan | join <name> [-] | forget <name> | asleep | awake");
             return ExitCode::from(2);
         }
     };

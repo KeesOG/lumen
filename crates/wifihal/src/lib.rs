@@ -15,7 +15,7 @@ use binder::hidl::ServiceManager;
 use binder::parcel::{Parcel, Reader};
 
 mod supplicant;
-pub use supplicant::Supplicant;
+pub use supplicant::{Supplicant, sleep_filter};
 
 const IWIFI: &str = "android.hardware.wifi@1.0::IWifi";
 const INSTANCE: &str = "default";
