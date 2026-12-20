@@ -126,6 +126,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   and the shell may ask it.
 - S3 PIN service: one request at a time, the wait after wrong PINs is init's, the count is written before the
   check, the key is erased at the 20th.
+- S4 Boot-image reader (`bootimg`, used on the computer only: installer, xtask, corpus): every part of a
+  phone's image is cut with a checked range after the size and page checks; its index spots are in the
+  packers and the header writer, on our own buffers.
 
 ## Open (found, not fixed yet)
 - **O8 Wi-Fi and sleep (needs a design, ask first).** With the screen off and no cable the phone sleeps and
