@@ -994,6 +994,7 @@ impl Supervisor {
             Origin::Vendor { .. } | Origin::Driver => {
                 let (scripts, names) = self.vendor.as_ref().ok_or("vendor services not read yet")?;
                 let sv = scripts.service(&svc.name).ok_or("no such vendor service")?;
+                crate::vendorboot::real_program(sv.argv.first().ok_or("no program")?)?;
                 let policy = self.rules.as_ref().and_then(|r| r.capabilities_of(sv));
                 let mut c = sv.command_within(names, policy)?;
                 c.stdout(crate::kmsg_stdio()).stdin(Stdio::null());

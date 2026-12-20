@@ -41,7 +41,10 @@ pub fn vendor_data(text: &str) -> Vec<Entry> {
             let (dev, mp, fs) = (w.next()?, w.next()?, w.next()?);
             let partition = dev.rsplit_once("/by-name/")?.1;
             let name_ok = !partition.is_empty() && !partition.contains('/') && partition != "." && partition != "..";
+            // The place ends up in a mount's option text (the writable copy's layers): none of its separators.
+            let plain = |s: &str| !s.contains([',', ':', '\\', '=']);
             let under = mp.strip_prefix(VENDOR_DATA).is_some_and(|r| !r.is_empty() && !r.split('/').any(|c| c == ".."));
+            let under = under && plain(mp) && plain(partition);
             (name_ok && under && fs != "emmc" && fs != "swap").then(|| Entry {
                 partition: partition.to_string(),
                 mount_point: mp.to_string(),
@@ -80,6 +83,9 @@ mod tests {
             "/dev/block/by-name/a /mnt/vendor/../data ext4",
             "/dev/block/sda1 /mnt/vendor/a ext4",
             "/dev/block/by-name/a /mnt/vendorx ext4",
+            "/dev/block/by-name/a /mnt/vendor/a,upperdir=/x ext4",
+            "/dev/block/by-name/a /mnt/vendor/a:/data ext4",
+            "/dev/block/by-name/a,b /mnt/vendor/a ext4",
         ] {
             assert!(vendor_data(l).is_empty(), "{l}");
         }

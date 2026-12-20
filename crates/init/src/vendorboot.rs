@@ -462,6 +462,29 @@ pub fn vendors_program(path: &str) -> bool {
 
 const VENDOR_PROGRAMS: [&str; 2] = ["/vendor/", "/odm/"];
 
+/// The check made right before a maker's program is started (D63): where its path really leads (links
+/// followed) is a file on the maker's own partitions, and one the kernel runs itself, not a script that would
+/// need a shell. Stops: a script entry or a link on the maker's partition that leads to an Android program.
+pub fn real_program(path: &str) -> Result<(), String> {
+    let roots: Vec<std::path::PathBuf> = VENDOR_PROGRAMS.iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect();
+    real_program_under(Path::new(path), &roots)
+}
+
+fn real_program_under(path: &Path, roots: &[std::path::PathBuf]) -> Result<(), String> {
+    let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !roots.iter().any(|r| real.starts_with(r)) {
+        return Err(format!(
+            "{} leads to {}, not on the maker's partitions: not started",
+            path.display(),
+            real.display()
+        ));
+    }
+    if !vendorrc::elf::is_program(&real) {
+        return Err(format!("{} is not a program the kernel runs itself (a script?): not started", real.display()));
+    }
+    Ok(())
+}
+
 /// Paths of the USB gadget: Lumen configures USB device mode itself.
 const USB_GADGET: [&str; 2] = ["/config/usb_gadget", "/sys/class/android_usb"];
 
@@ -538,7 +561,9 @@ pub fn run(step: &Step, names: &Names, root: &Path) -> Result<Done, String> {
         },
         Step::Rm(p) => std::fs::remove_file(at(p)),
         Step::Rmdir(p) => std::fs::remove_dir(at(p)),
-        Step::Copy { from, to } => std::fs::read(at(from)).and_then(|b| write(&at(to), &b)),
+        // The source: a plain file of a setting's size, never a link, a pipe or a device (it may sit where a
+        // maker's program can write).
+        Step::Copy { from, to } => lsys::read_plain(&at(from), COPY_MOST).and_then(|b| write(&at(to), &b)),
         Step::Insmod { force, path, params } => {
             lsys::load_module_with(&at(path).to_string_lossy(), params, *force).map(|_| ())
         }
@@ -552,18 +577,29 @@ pub fn run(step: &Step, names: &Names, root: &Path) -> Result<Done, String> {
     }
 }
 
-/// As Android's `write`: never through a last symlink, created 0600 if absent, truncated.
+/// The largest file a `copy` step takes (the scripts copy settings and calibration files).
+const COPY_MOST: u64 = 16 << 20;
+
+/// As Android's `write`: never through a last symlink, created 0600 if absent, truncated. And never a pipe
+/// or socket: the target may sit where a maker's program can write, and opening a pipe nobody reads would
+/// hold init for good. So the open does not wait, the kind is checked, then writes work as usual.
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    const O_NONBLOCK: i32 = 0o4000;
     const O_NOFOLLOW: i32 = if cfg!(target_arch = "aarch64") { 0o100_000 } else { 0o400_000 };
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .custom_flags(O_NOFOLLOW)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)?;
+    let kind = f.metadata()?.file_type();
+    if kind.is_fifo() || kind.is_socket() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a pipe, not a file"));
+    }
+    lsys::set_blocking(&f)?;
     f.write_all(bytes)
 }
 
@@ -573,6 +609,48 @@ mod tests {
 
     fn step(line: &str) -> Step {
         vendorrc::step(&vendorrc::script::words(line), &|s| Some(s.to_string())).expect("a step")
+    }
+
+    #[test]
+    fn only_real_programs_on_the_makers_partitions() {
+        let dir = std::env::temp_dir().join(format!("lumen-realprog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (vendor, system) = (dir.join("vendor/bin"), dir.join("system/bin"));
+        std::fs::create_dir_all(&vendor).expect("tmp");
+        std::fs::create_dir_all(&system).expect("tmp");
+        std::fs::write(vendor.join("hal"), b"\x7fELF rest").expect("write");
+        std::fs::write(vendor.join("script"), b"#!/vendor/bin/sh\n").expect("write");
+        std::fs::write(system.join("sh"), b"\x7fELF rest").expect("write");
+        std::os::unix::fs::symlink(system.join("sh"), vendor.join("link")).expect("link");
+        std::os::unix::fs::symlink(vendor.join("hal"), vendor.join("alias")).expect("link");
+        let roots = [std::fs::canonicalize(dir.join("vendor")).expect("root")];
+        assert!(real_program_under(&vendor.join("hal"), &roots).is_ok());
+        assert!(real_program_under(&vendor.join("alias"), &roots).is_ok());
+        for bad in ["script", "link", "missing", "../../system/bin/sh"] {
+            assert!(real_program_under(&vendor.join(bad), &roots).is_err(), "{bad}");
+        }
+        assert!(real_program_under(&vendor.join("hal"), &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pipe_in_a_steps_place_does_not_hold_init() {
+        let dir = std::env::temp_dir().join(format!("lumen-pipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmp");
+        let pipe = dir.join("pipe");
+        lsys::make_node(&pipe.to_string_lossy(), lsys::S_IFIFO, 0o600, 0, 0).expect("pipe");
+        // Nobody reads it: an open that waited would never come back.
+        assert!(write(&pipe, b"1").is_err());
+        // Somebody reads it: still not a file.
+        let reader = std::fs::OpenOptions::new().read(true).write(true).open(&pipe).expect("reader");
+        assert!(write(&pipe, b"1").is_err());
+        drop(reader);
+        let names = Names::android();
+        let copy = Step::Copy { from: "/pipe".into(), to: "/out".into() };
+        assert!(run(&copy, &names, &dir).is_err());
+        assert!(!dir.join("out").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

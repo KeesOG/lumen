@@ -282,38 +282,86 @@ pub fn firmware_folders() -> Vec<String> {
     firmware_dirs(&rc)
 }
 
+/// A firmware file by `name` in the first of `dirs` that has it: opened without waiting and only when it is
+/// a plain file. Links are followed (makers link calibration files into their data partitions), so what a
+/// link leads to may be a pipe or a device a maker's program put there: that is refused, not read.
+fn firmware_file(dirs: &[String], name: &str) -> Option<(String, fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    if name.is_empty() || name.starts_with('/') || name.split('/').any(|c| c == "..") {
+        return None;
+    }
+    dirs.iter().find_map(|d| {
+        let f = fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(Path::new(d).join(name)).ok()?;
+        f.metadata().ok()?.is_file().then(|| (format!("{d}{name}"), f))
+    })
+}
+
+/// Hands `file` to the kernel's loader at `sys` (the request's sysfs directory): piece by piece, so init never
+/// holds a whole firmware image in memory, whatever its size. The bytes handed over.
+fn hand_firmware(file: &mut fs::File, sys: &Path) -> io::Result<u64> {
+    fs::write(sys.join("loading"), "1")?;
+    let sent = fs::OpenOptions::new().write(true).open(sys.join("data")).and_then(|mut to| io::copy(file, &mut to));
+    // A read or write that failed half-way: the request is ended, never left with half a file marked whole.
+    fs::write(sys.join("loading"), if sent.is_ok() { "0" } else { "-1" })?;
+    sent
+}
+
 /// Answers one user-helper request: `devpath` = DEVPATH of the uevent, `name` = FIRMWARE. Runs on its own thread.
 pub fn serve_firmware(name: &str, devpath: &str) -> String {
     let (lock, cv) = &STORAGE;
     drop(cv.wait_while(lock.lock().unwrap_or_else(|p| p.into_inner()), |ready| !*ready));
     let sys = format!("/sys{devpath}");
-    let found = if name.contains("..") || name.starts_with('/') {
-        None
-    } else {
-        firmware_folders()
-            .iter()
-            .find_map(|d| fs::read(Path::new(d).join(name)).ok().map(|b| (format!("{d}{name}"), b)))
-    };
-    let r = (|| -> io::Result<String> {
-        fs::write(format!("{sys}/loading"), "1")?;
-        match &found {
-            Some((path, data)) => {
-                fs::write(format!("{sys}/data"), data)?;
-                fs::write(format!("{sys}/loading"), "0")?;
-                Ok(format!("firmware {name}: {path} ({} bytes)", data.len()))
-            }
-            None => {
-                fs::write(format!("{sys}/loading"), "-1")?; // abort now: the driver tries its next name
-                Ok(format!("firmware {name}: not found, request aborted"))
-            }
+    let r = match firmware_file(&firmware_folders(), name) {
+        Some((path, mut file)) => {
+            hand_firmware(&mut file, Path::new(&sys)).map(|n| format!("firmware {name}: {path} ({n} bytes)"))
         }
-    })();
+        // Abort now: the driver tries its next name.
+        None => {
+            fs::write(format!("{sys}/loading"), "-1").map(|()| format!("firmware {name}: not found, request aborted"))
+        }
+    };
     r.unwrap_or_else(|e| format!("firmware {name}: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmware_files_and_the_hand_over() {
+        let dir = std::env::temp_dir().join(format!("lumen-fw-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (fw, sys, other) = (dir.join("fw"), dir.join("sys"), dir.join("other"));
+        for d in [&fw, &sys, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let image: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(fw.join("a.bin"), &image).unwrap();
+        fs::write(other.join("real.bin"), b"cal").unwrap();
+        std::os::unix::fs::symlink(other.join("real.bin"), fw.join("link.bin")).unwrap();
+        lsys::make_node(&other.join("pipe").to_string_lossy(), lsys::S_IFIFO, 0o600, 0, 0).unwrap();
+        std::os::unix::fs::symlink(other.join("pipe"), fw.join("pipe.bin")).unwrap();
+        fs::create_dir_all(fw.join("folder.bin")).unwrap();
+        let dirs = [format!("{}/", fw.display())];
+        // A link to a plain file is followed; a pipe behind a link, a folder and names that leave are not taken.
+        assert!(firmware_file(&dirs, "link.bin").is_some());
+        for bad in ["pipe.bin", "folder.bin", "missing.bin", "../other/real.bin", "/etc/passwd", "", "x/../a.bin"] {
+            assert!(firmware_file(&dirs, bad).is_none(), "{bad:?}");
+        }
+        let (path, mut file) = firmware_file(&dirs, "a.bin").unwrap();
+        assert!(path.ends_with("/fw/a.bin"));
+        fs::write(sys.join("data"), b"").unwrap();
+        assert_eq!(hand_firmware(&mut file, &sys).unwrap(), image.len() as u64);
+        assert_eq!(fs::read(sys.join("data")).unwrap(), image);
+        assert_eq!(fs::read_to_string(sys.join("loading")).unwrap(), "0");
+        // No data file (the request is gone): ended, not marked whole.
+        fs::remove_file(sys.join("data")).unwrap();
+        let (_, mut file) = firmware_file(&dirs, "a.bin").unwrap();
+        assert!(hand_firmware(&mut file, &sys).is_err());
+        assert_eq!(fs::read_to_string(sys.join("loading")).unwrap(), "-1");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn firmware_dirs_from_rc() {

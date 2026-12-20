@@ -421,6 +421,16 @@ pub fn become_user_within(uid: u32, gid: u32, groups: &[u32], caps: u64, within:
 
 /// Makes a file descriptor non-blocking (`O_NONBLOCK` added to its status flags).
 pub fn set_nonblocking(fd: &impl std::os::fd::AsRawFd) -> io::Result<()> {
+    status_flags(fd, |f| f | O_NONBLOCK as i64)
+}
+
+/// Makes a file descriptor blocking again (`O_NONBLOCK` taken off): for one opened without waiting, so the
+/// open itself could not hang, whose reads and writes are then to work as usual.
+pub fn set_blocking(fd: &impl std::os::fd::AsRawFd) -> io::Result<()> {
+    status_flags(fd, |f| f & !(O_NONBLOCK as i64))
+}
+
+fn status_flags(fd: &impl std::os::fd::AsRawFd, change: impl Fn(i64) -> i64) -> io::Result<()> {
     const F_GETFL: i64 = 3;
     const F_SETFL: i64 = 4;
     const SYS_FCNTL: i64 = if cfg!(target_arch = "aarch64") { 25 } else { 72 };
@@ -428,7 +438,7 @@ pub fn set_nonblocking(fd: &impl std::os::fd::AsRawFd) -> io::Result<()> {
     // SAFETY: fcntl with integer arguments on a descriptor the caller holds open.
     let flags = unsafe { syscall(SYS_FCNTL, fd, F_GETFL) };
     // SAFETY: as above.
-    if flags < 0 || unsafe { syscall(SYS_FCNTL, fd, F_SETFL, flags | O_NONBLOCK as i64) } < 0 {
+    if flags < 0 || unsafe { syscall(SYS_FCNTL, fd, F_SETFL, change(flags)) } < 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
