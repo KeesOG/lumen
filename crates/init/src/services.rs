@@ -247,6 +247,15 @@ pub struct Spec {
     pub limits: Option<Limits>,
 }
 
+/// Whether the kernel has the device whose node is `node`: the node is there, or the kernel announces the device
+/// under one of its classes (the node is then made when the loop reaches that event).
+fn node_known(node: &str) -> bool {
+    let path = std::path::Path::new(node);
+    let Some(name) = path.file_name() else { return false };
+    path.exists()
+        || std::fs::read_dir("/sys/class").is_ok_and(|classes| classes.flatten().any(|c| c.path().join(name).exists()))
+}
+
 /// Lumen's services (D44) with their limits (D38).
 pub const TABLE: &[Spec] = &[
     #[cfg(feature = "dev")]
@@ -811,6 +820,10 @@ impl Supervisor {
                 !s.oneshot && rules.own_daemon(s).is_some() && rules.writes_node(s, crate::connsys::WIFI_CONTROL)
             })
         };
+        // Held only when the kernel has that device (its node may still be on its way).
+        if !names.iter().any(helps) || !node_known(crate::connsys::WIFI_CONTROL) {
+            return names;
+        }
         let (held, rest): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| helps(n));
         if !held.is_empty() {
             self.calib_waits.extend(held);
@@ -827,6 +840,12 @@ impl Supervisor {
             return;
         }
         if !std::path::Path::new(crate::connsys::CONTROL).exists() {
+            // Its node is made when the loop reaches the kernel's event. A kernel that did not announce the
+            // device at all has none: the maker's program runs.
+            if !node_known(crate::connsys::CONTROL) {
+                self.feed_asked = true;
+                crate::post(crate::Work::Fed(Err(format!("the kernel has no {}", crate::connsys::CONTROL)), 0.0));
+            }
             return;
         }
         let Some((scripts, _)) = &self.vendor else { return };
@@ -891,6 +910,11 @@ impl Supervisor {
             scripts.service(n).is_some_and(|s| !s.oneshot && !loads(n) && rules.writes_node(s, crate::connsys::CONTROL))
         };
         if self.chip_failed || !names.iter().any(loads) {
+            return names;
+        }
+        // A kernel that has not announced the detect device has no such driver loaded: nothing to wait for,
+        // the maker's programs run as the vendor's scripts say.
+        if !self.chip_asked && !node_known(crate::connsys::DETECT) {
             return names;
         }
         let (fed, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| feeds(n));
@@ -972,17 +996,29 @@ impl Supervisor {
     /// makers only measure, and the limits (charging, processor, backlight) or what the gauge learned about
     /// the battery are kept by a daemon of the vendor's. Which service that is, is read from the vendor's own
     /// policy: the one allowed to write what the kernel shows of that driver, by its own label.
-    fn start_policy_halves(&mut self, poller: &Poller) {
-        let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return };
+    fn start_policy_halves(&mut self, _poller: &Poller) {
         // The maker's table of temperature limits is loaded by Lumen itself where the phone has one (D116):
-        // then the maker's one-shot loader for it is not run.
-        let table =
-            power::thermal_table::load(std::path::Path::new(power::thermal_table::TABLE), std::path::Path::new("/"));
+        // then the maker's one-shot loader for it is not run. On a thread (its writes go into the maker's
+        // driver, and no such call is made on the loop); the halves are started when it is done.
+        std::thread::spawn(|| {
+            let t = Instant::now();
+            let table = power::thermal_table::load(
+                std::path::Path::new(power::thermal_table::TABLE),
+                std::path::Path::new("/"),
+            );
+            crate::post(crate::Work::Thermal(table, t.elapsed().as_secs_f64() * 1e3));
+        });
+    }
+
+    /// The maker's thermal table was loaded (or the phone has none): starts the vendor's halves of the kernel's
+    /// drivers, without the loader Lumen stood in for.
+    pub fn thermal_loaded(&mut self, table: Option<power::thermal_table::Loaded>, ms: f64, poller: &Poller) {
+        let (Some((scripts, _)), Some(rules)) = (&self.vendor, &self.rules) else { return };
         if let Some(t) = &table {
             let failed =
                 if t.failed.is_empty() { String::new() } else { format!("; not taken: {}", t.failed.join(", ")) };
             log(&format!(
-                "thermal: the maker's table loaded by Lumen: {} settings written, {} lines refused{failed}",
+                "thermal: the maker's table loaded by Lumen ({ms:.1} ms): {} settings written, {} lines refused{failed}",
                 t.written, t.refused
             ));
         }

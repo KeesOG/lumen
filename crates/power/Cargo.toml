@@ -8,3 +8,6 @@ description = "Clock policy (D28): CPU floor and GPU clock state, backends picke
 
 [lints]
 workspace = true
+
+[dependencies]
+lsys = { path = "../lsys" }

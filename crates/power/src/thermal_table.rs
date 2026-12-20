@@ -82,12 +82,8 @@ pub struct Loaded {
 /// Loads the maker's table at `table` into the kernel under `root` ("/" on a phone). None when the phone has
 /// no such table (or one too large to be one): then there is nothing of this kind to load.
 pub fn load(table: &Path, root: &Path) -> Option<Loaded> {
-    use std::io::Read;
-    let mut bytes = vec![];
-    std::fs::File::open(table).ok()?.take(MAX_TABLE.saturating_add(1)).read_to_end(&mut bytes).ok()?;
-    if u64::try_from(bytes.len()).is_ok_and(|n| n > MAX_TABLE) {
-        return None;
-    }
+    // A plain file of at most that size: no link, no pipe, nothing waited for.
+    let bytes = lsys::read_plain(table, MAX_TABLE).ok()?;
     let mut done = Loaded::default();
     for (path, value) in entries(&bytes) {
         let plain = value.len() <= MAX_VALUE && value.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
