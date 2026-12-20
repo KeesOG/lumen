@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         The firmware check reads a phone's real files on your PC; nothing is written to a phone.
-        How to run it: `cargo xtask phone add <maker-codename> <factory-image.zip>` (docs/INSTALL.md, section 4).
+        How to run it: `cargo xtask phone add <maker-codename> <factory-image.zip>` (docs/PHONES.md).
   - type: input
     attributes:
       label: Phone
@@ -29,7 +29,7 @@ body:
   - type: textarea
     attributes:
       label: Report
-      description: Paste what `cargo xtask phone add` (or `phone report`) printed.
+      description: Paste what `cargo xtask phone add` (or `phone report`) printed. Output of `cargo xtask phone ask` is welcome too; remove a serial number if one is shown.
       render: text
     validations:
       required: true

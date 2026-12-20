@@ -1,8 +1,8 @@
 <h1 align="center">Lumen</h1>
 
 <p align="center">
-  <b>An open, secure phone OS for every phone.</b><br>
-  Fast, light and good to look at, with native apps anyone can write.
+  <b>An open, secure phone OS for every phone, made for the age of AI.</b><br>
+  Not Android. The phone's own kernel and drivers, and everything above them written new in Rust.
 </p>
 
 <p align="center">
@@ -11,34 +11,33 @@
 
 <p align="center">
   <a href="#what-works-today">What works</a> ·
+  <a href="#try-it-in-five-minutes">Try it</a> ·
+  <a href="#take-part">Take part</a> ·
+  <a href="#test-your-phone">Test your phone</a> ·
   <a href="#security">Security</a> ·
-  <a href="#which-phones">Phones</a> ·
-  <a href="#try-it-on-your-pc">Try it</a> ·
-  <a href="#write-an-app">Write an app</a> ·
-  <a href="#roadmap">Roadmap</a> ·
-  <a href="#take-part">Take part</a>
+  <a href="#write-an-app">Write an app</a>
 </p>
 
-Lumen is not Android and not a skin on top of it. It keeps the Linux kernel and the hardware drivers a phone
-already has, because only the phone's maker can write those. Everything above them is new: the first process, the
-graphics, the home screen, the app system. It is written from scratch in Rust, and the pictures above are taken
-from a real phone running it.
-
 > [!IMPORTANT]
-> **Lumen is early.** It runs as the installed system on one reference phone, and starts on a virtual phone with
-> Google's generic kernel. It cannot make calls yet, it is not ready for daily use, and there is no installer for
-> other phones. This page keeps what works and what is planned apart.
+> **Lumen is early.** It runs as the installed system on one reference phone and starts on a virtual phone. It
+> cannot make calls yet and is not ready for daily use. This page keeps what works and what is planned apart.
 
-## Why Lumen
+## AI changed the rules, so Lumen starts from them
 
-- **Built as the defence.** AI now finds and exploits software bugs at scale. Lumen assumes that attacker from
-  the first line: very little code, the least privilege everywhere, every app in its own sandbox, no secret stored
-  unprotected.
-- **Yours.** Open source. No account, no tracking, no ads.
-- **Fast on cheap phones.** 60 frames per second on the cheapest supported phone is the floor. A dropped frame
-  is treated as a bug and measured on the device.
-- **Every phone, every maker.** One image for all 64-bit ARM phones. What differs between phones is read from
-  the phone itself, never written into the code by model name.
+AI now finds and exploits software bugs faster than people can fix them. A phone OS with tens of millions of
+lines cannot be defended against that. Lumen takes AI as the starting point, in two ways:
+
+- **Built against AI attackers.** Very little code (about 71,000 lines, no third-party code on the phone), the
+  least privilege everywhere, every app in its own sandbox, no secret stored unprotected, and post-quantum
+  signatures. Code that reads outside data is not allowed to crash on it, and the build enforces that.
+- **Built with AI, in the open.** Most of Lumen is written by AI agents working under short written rules
+  ([CLAUDE.md](CLAUDE.md)). The rule that makes this safe: nothing counts until a test, a device log, a
+  measurement or a screenshot proves it, and the docs must say what is proven and what is not. The repository is
+  set up so that **your AI assistant can contribute too**: open it in any AI coding tool and say what you want
+  ([Take part](#take-part)).
+
+The rest follows the goal in the first line: yours (no account, no tracking, no ads), fast on cheap phones
+(60 frames per second on the cheapest supported phone is the floor), and one image for phones of every maker.
 
 ## What works today
 
@@ -47,101 +46,76 @@ Each line in the middle column is proven on the reference phone with a test, a d
 | | Works | Not yet |
 |---|---|---|
 | **Start-up** | Own first process, boot logo, splash, charging screen | |
-| **Graphics** | Own GPU renderer with depth, blur and physics motion, drawn straight to the screen | Text in non-Latin scripts |
-| **System screens** | Home, lock screen with PIN, status bar, power menu, Settings, on-screen keyboard | Notifications |
+| **Graphics** | Own GPU renderer with glass, depth, blur and physics motion, drawn straight to the screen | Text in non-Latin scripts |
+| **System screens** | Home, lock screen with PIN, status bar, quick settings, power menu, Settings, keyboard | Notifications |
 | **Apps** | Sandboxed native apps, signed app files, an SDK for Rust and C, 7 sample apps | Typing inside apps, an app store |
 | **Your data** | Encrypted storage, unlocked by your PIN together with a key that never leaves the chip | Hardware key holders on chips other than MediaTek |
 | **Network** | Wi-Fi: scan, join with a password, reconnect | Mobile data, Bluetooth |
 | **Phone** | Battery, dimming, sleep and wake, clean power-off | Calls, SMS, sound, camera |
 | **Updates** | Signed system images, install with backup and read-back | Updates on the phone itself |
-| **Drivers** | The maker's drivers started by Lumen; 4 of the maker's helper programs replaced by Lumen's own code; firmware partitions locked against writing | The 2 helper programs that still run (battery gauge, Wi-Fi sign-in) |
-| **Developer tools** | `lum`: run, push, pull, screenshot, tap and flash over USB, also as tools for AI agents | |
+| **Drivers** | The maker's drivers started by Lumen; 4 of the maker's helper programs replaced by Lumen's own code | The 2 helper programs that still run |
+| **Developer tools** | `lum`: run, push, pull, screenshot, tap and flash over USB or Wi-Fi, also as tools for AI agents | |
 
-## Measured
+A few numbers, all measured ([docs/BENCH.md](docs/BENCH.md), [docs/AUDIT.md](docs/AUDIT.md)): **34 ms** from the
+kernel to Lumen's first process being up · **7.4 MiB** for everything Lumen needs to start, home screen
+included · **1.69 s** per PIN guess, enforced by the phone's chip · **0** third-party code on the phone except
+formally verified cryptography.
 
-| | |
-|---:|---|
-| **34 ms** | from the kernel handing over to Lumen's first process being up |
-| **59.6 fps** | home screen straight to the display on a 2019-class low-cost chip (eight Cortex-A53 cores) |
-| **7.4 MiB** | everything Lumen needs to start, home screen included |
-| **1.69 s** | for one PIN guess, enforced by the phone's own chip; ten wrong guesses erase the key |
-| **0** | third-party code in what runs on the phone, except formally verified cryptography |
-| **557** | tests, run with one command; every reader of outside data is tested with broken input |
-| **15** | phones from 9 makers whose real firmware Lumen's readers are checked against |
-| **378** | LineageOS-supported devices whose start-up scripts and device rules Lumen reads without a warning |
-| **35 of 37** | partitions of the reference phone the kernel refuses to write while Lumen runs |
+## Try it in five minutes
 
-About 71,000 lines of Rust in 67 small crates. Numbers come from [docs/BENCH.md](docs/BENCH.md) and
-[docs/AUDIT.md](docs/AUDIT.md) and [docs/DRIVERS.md](docs/DRIVERS.md).
+You need Linux and Rust ([rustup.rs](https://rustup.rs)). No phone.
 
-## How it is built
-
-```
-  Apps                Rust or C, each in its own sandbox. An app describes its screen; it does not draw it.
-  ──────────────────────────────────────────────────────────────────────────────────────────────────────
-  shell               home, lock screen, Settings, status bar, keyboard, the GPU renderer
-  appd · wifid        installs and starts apps · Wi-Fi
-  lumen-init          the first process: storage, encryption, PIN screen, services, power
-  ──────────────────────────────────────────────────────────────────────────────────────────────────────
-  vendor edge         the one layer that understands the files a maker wrote for Android
-  ──────────────────────────────────────────────────────────────────────────────────────────────────────
-  the maker's hardware drivers, and the few helper programs they still need, started by Lumen
-  the phone's own Linux kernel
+```sh
+git clone https://github.com/KeesOG/lumen && cd lumen
+./setup.sh           # checks your PC and says what is missing; installs nothing but Rust targets
+cargo xtask home     # the home screen in a window: click and drag as a finger would
+cargo xtask check    # format, lints and every test; ends with "check: ok"
 ```
 
-- **The kernel and drivers stay.** Lumen starts the maker's drivers the way they expect and talks to them
-  through the standard interfaces every Android phone has to offer. That is how one image can serve phones from
-  different makers.
-- **As few of the maker's programs as possible.** Some drivers come with a small closed program that feeds
-  them a table or a firmware file. Where open kernel source shows what such a program does, Lumen does the job
-  itself in a few lines and the program is no longer started. On the reference phone that is four so far:
-  the heat-limit table, the Wi-Fi and Bluetooth chip's start, that chip's firmware, and the Wi-Fi calibration. Each keeps the maker's
-  program as a fallback. [docs/DRIVERS.md](docs/DRIVERS.md) lists every one that still runs and why.
-- **Nothing of Android runs.** No Android services, no Java, no Android shell. Lumen only *reads* the files a
-  maker wrote for Android (start-up scripts, partition tables, service lists), in one small and heavily tested
-  layer.
-- **Apps describe, the system draws.** An app sends a description of its screen and the shell draws and animates
-  it on the GPU. An app that needs its own pixels, such as a game, is handed a surface with no copying.
-- **One program per job.** Each system program runs as its own user with only the kernel calls it was measured
-  to need.
+Further: `cargo xtask virt` starts Lumen on a virtual phone with Google's generic kernel (needs QEMU).
+[docs/INSTALL.md](docs/INSTALL.md) has every step, and the install on the reference phone.
 
-The whole design as one story: [docs/DESIGN.md](docs/DESIGN.md). The reasoning behind each choice:
-[docs/DECISIONS.md](docs/DECISIONS.md).
+## Take part
 
-## Security
+You do not need a phone, and you do not need to ask first for small things. Pick the row that fits you:
 
-| Attack | What stands in the way |
-|---|---|
-| A hostile app | Its own user, its own empty view of the file system, a short list of allowed kernel calls. It can open nothing by name: a file or photo is handed to it one item at a time, by you. |
-| A changed app or system image | Hybrid signatures (post-quantum ML-DSA-87 plus Ed25519). Apps are checked block by block while they run. |
-| A stolen phone | Storage is encrypted with AES-256. The key needs your PIN *and* a key inside the chip, so guessing must happen on that phone, at the chip's pace, with a limit. |
-| A prepared memory card or USB disk | Only the phone's own storage can provide system partitions. |
-| A bug in one of the maker's closed helper programs | Fewer of them run at all. None can hold more rights than its own program file grants or, if it starts as root, than the maker's own policy allows it. |
-| Something rewriting the phone's firmware or calibration | The kernel refuses writes to every partition but the two Lumen needs. The maker's programs save their data to a copy on encrypted storage instead. |
-| Hostile data from a file, the USB cable or the network | Code that reads outside data must not crash on it: no unchecked indexing or arithmetic, enforced by the build. |
-| Bugs in cryptography | No self-written cryptography: formally verified libraries, pinned. |
-| A large attack surface | No Android services, no interpreters, no third-party code in the system. |
+| You have | You can | Time |
+|---|---|---|
+| **An AI coding assistant** | Open the repository in it and say "pick a good first issue and do it". [AGENTS.md](AGENTS.md) gives it the commands, the rules and the proof it must show. | Minutes |
+| **A phone's factory image** | [Test your phone's model](#test-your-phone) on your PC. Nothing is written to any phone. | 15 minutes |
+| **A phone with fastboot mode** | `cargo xtask phone ask` reads what its bootloader says and changes nothing. Paste the output into an issue. | 5 minutes |
+| **A PC** | Fix a bug, add a test, improve a doc: [good first issues](https://github.com/KeesOG/lumen/labels/good%20first%20issue). | An evening |
+| **An app idea** | Write it with the SDK, starting from [crates/hello](crates/hello), and tell us where it was hard. | An evening |
+| **A security eye** | Read [docs/AUDIT.md](docs/AUDIT.md), try to break something, report in private: [SECURITY.md](SECURITY.md). | |
+| **A question or an idea** | [Discussions](https://github.com/KeesOG/lumen/discussions). | |
 
-**Known limits, said plainly.** The security audit is public, open findings included:
-[docs/AUDIT.md](docs/AUDIT.md). The reference phone's chip has a public boot-ROM weakness, so on that phone a long
-PIN is the real protection against someone holding it. Phones without a usable hardware key get a software-only
-PIN guard, and the phone says which protection it has. The partition lock and the replaced helper programs are
-proven on the reference phone only. The maker's drivers are closed code that Lumen can fence
-in but not fix.
+[CONTRIBUTING.md](CONTRIBUTING.md) is one page: where things are in the code, the rules, how to send a change.
 
-Found a problem? See [SECURITY.md](SECURITY.md).
+## Test your phone
 
-## Which phones
+Lumen has to run on phones of every maker, and nobody owns them all. This is the most useful thing you can do,
+and it is safe: the check runs on your PC with the same code the phone would run.
 
-The goal is every 64-bit ARM phone with an unlockable bootloader, and at least every phone LineageOS supports.
-Support grows step by step, and three kinds of proof are kept apart:
+```sh
+cargo xtask phone add fairphone-fp5 ~/Downloads/FP5-factory.zip    # a name you choose, the maker's download
+```
+
+It unpacks the firmware, runs every reader of Lumen over it, builds Lumen's boot image for that model and prints
+a report. Paste the report into [a new issue](https://github.com/KeesOG/lumen/issues/new?template=phone.yml).
+A line that says `GAP` is a real finding: a place where Lumen cannot handle that phone yet. The whole guide,
+also for phones without a factory download: [docs/PHONES.md](docs/PHONES.md).
+
+Where support stands, with three kinds of proof kept apart:
 
 | Proof | What it shows | Today |
 |---|---|---|
 | **Runs on the phone** | Everything, with the real drivers | 1 phone: the reference phone (MediaTek) |
-| **Virtual phone** | Lumen starts on Google's real generic kernel: the newer boot formats, driver modules, storage, the start-up screen | Passes |
-| **Firmware check** | Lumen reads that model's real files, and its boot image builds and fits | 15 phones |
-| **Configuration check** | Lumen reads the start-up scripts and device rules LineageOS publishes for a model. No firmware, so no boot image and no security policy | 378 devices, 0 warnings |
+| **Virtual phone** | Lumen starts on Google's generic kernel: newer boot formats, driver modules, storage, the start-up screen | Passes |
+| **Firmware check** | Lumen reads that model's real files, and its boot image builds and fits | 15 phones from 9 makers |
+| **Configuration check** | Lumen reads the start-up scripts and device rules LineageOS publishes for a model | 378 devices, 0 warnings |
+
+The goal is every 64-bit ARM phone with an unlockable bootloader, and at least every phone LineageOS supports.
+**Installing works on the reference phone only.** Please do not try it on another model yet.
 
 <details>
 <summary><b>The 15 firmware-checked phones</b> (read and built on a PC, not booted)</summary>
@@ -170,33 +144,54 @@ The Galaxy S24 was read from a locked phone, so only its configuration files are
 
 </details>
 
-Lumen uses the kernel each phone already has, so the kernel version a phone shows is its own.
+## Security
 
-## Try it on your PC
+| Attack | What stands in the way |
+|---|---|
+| A hostile app | Its own user, its own empty view of the file system, a short list of allowed kernel calls. It can open nothing by name: a file or photo is handed to it one item at a time, by you. |
+| A changed app or system image | Hybrid signatures (post-quantum ML-DSA-87 plus Ed25519). Apps are checked block by block while they run. |
+| A stolen phone | Storage encrypted with AES-256. The key needs your PIN *and* a key inside the chip, so guessing happens on that phone, at the chip's pace, with a limit. |
+| Hostile data from a file, the USB cable or the network | Code that reads outside data must not crash on it: no unchecked indexing or arithmetic, enforced by the build, each reader tested with broken input. |
+| A bug in one of the maker's closed helper programs | Fewer of them run at all, each with no more rights than its own file grants. The kernel refuses writes to 35 of the reference phone's 37 partitions. |
+| Bugs in cryptography | No self-written cryptography: formally verified libraries, pinned. |
 
-You need Linux and Rust. `./setup.sh` checks your PC for everything below and says what is missing; it installs
-nothing except the Rust targets.
+**Known limits, said plainly.** The audit is public, open findings included: [docs/AUDIT.md](docs/AUDIT.md). The
+reference phone's chip has a public boot-ROM weakness, so on that phone a long PIN is the real protection against
+someone holding it. Phones without a usable hardware key get a software-only PIN guard, and the phone says which
+protection it has. The partition lock and the replaced helper programs are proven on the reference phone only.
+The maker's drivers are closed code that Lumen can fence in but not fix.
 
-```sh
-./setup.sh
-cargo xtask check                                         # format, lints, all tests; ends with "check: ok"
-cargo run -p shell --features dev -- --host --seconds 6   # the home screen in a window
-cargo xtask virt                                          # start Lumen on the virtual phone (needs QEMU)
-cargo run -p installer -- check                           # read-only: what Lumen knows about a phone in fastboot mode
+## How it is built
+
+```
+  Apps                Rust or C, each in its own sandbox. An app describes its screen; it does not draw it.
+  ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  shell               home, lock screen, Settings, status bar, keyboard, the GPU renderer
+  appd · wifid        installs and starts apps · Wi-Fi
+  lumen-init          the first process: storage, encryption, PIN screen, services, power
+  ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  vendor edge         the one layer that understands the files a maker wrote for Android
+  ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  the maker's hardware drivers, and the few helper programs they still need, started by Lumen
+  the phone's own Linux kernel
 ```
 
-**Putting Lumen on a phone** works for the reference phone only. Please do not try another model yet: a phone
-can be left unable to start. [docs/INSTALL.md](docs/INSTALL.md) explains the install as it works today, the safety
-rules it keeps (a full backup first, a test slot before the real one, every write read back) and what an
-installer for other phones still needs. The installer, `lumen-install`, has two steps: `check` reads a phone's
-bootloader and changes nothing, and `try` asks the bootloader to start Lumen once from memory in a mode that
-holds the phone's storage read-only (proven on the virtual phone and the reference phone's test slot; starting
-from memory is not proven on a real phone yet).
+- **The kernel and drivers stay**, because only the phone's maker can write those. Lumen starts them the way
+  they expect and talks to them through the interfaces every Android phone has to offer. That is how one image
+  can serve phones of different makers.
+- **Nothing of Android runs.** No Android services, no Java, no Android shell. Lumen only *reads* the files a
+  maker wrote for Android, in one small and heavily tested layer.
+- **Apps describe, the system draws.** An app sends a description of its screen; the shell draws and animates it
+  on the GPU. An app that needs its own pixels, such as a game, is handed a surface with no copying.
+- **One program per job**, each as its own user with only the kernel calls it was measured to need.
+
+The design as one story: [docs/DESIGN.md](docs/DESIGN.md). The reason behind each choice, numbered:
+[docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Write an app
 
-An app is a small native program that tells the system what its screen looks like and waits for events. This is
-the heart of the sample app [crates/hello](crates/hello), shortened:
+An app is a small native program that tells the system what its screen looks like and waits for events. The
+heart of the sample app [crates/hello](crates/hello), shortened:
 
 ```rust
 let mut app = App::connect("hello")?;
@@ -218,11 +213,8 @@ loop {
 ```
 
 The same in C: [sdk/examples/counter.c](sdk/examples/counter.c). A bigger one:
-[crates/calculator](crates/calculator). An app's name and icon live in [apps](apps).
-
-```sh
-cargo xtask app calculator     # build, package and sign the app file
-```
+[crates/calculator](crates/calculator). `cargo xtask app calculator` builds, packages and signs the app file.
+The SDK is being reworked into a declarative one with live reload; expect this API to change.
 
 ## Roadmap
 
@@ -230,23 +222,16 @@ cargo xtask app calculator     # build, package and sign the app file
 |---|---|---|
 | 1 | Lumen starts as the phone's system, with its own developer link | Done |
 | 2 | Hardening: every system program with the least rights | Done |
-| 3 | Apps: sandbox, signed app files, SDK | Core done; typing and widgets next |
+| 3 | Apps: sandbox, signed app files, SDK | Core done |
 | 4 | Phone basics: Wi-Fi, lock screen, battery, then sound, calls, SMS | In progress |
-| 5 | Second security audit: fixes, firmware check, virtual phone | In progress |
-| 6 | Many phones: the shell on newer kernels' display path, one real phone per chip family, an installer | Started: start-up screens draw on newer kernels (virtual phone), installer `check` and `try` |
+| 5 | The new look ("living light") and the declarative SDK | In progress |
+| 6 | Many phones: one real phone per chip family, an installer for everyone | Started |
 | 7 | Developer launch: SDK guide, app template, app store | Planned |
 | 8 | For phone makers: mainline-kernel phones, signed over-the-air updates | Planned |
 
-The working version, with every detail, is [docs/ROADMAP.md](docs/ROADMAP.md).
+Every detail: [docs/ROADMAP.md](docs/ROADMAP.md). Where things stand this week: [docs/STATUS.md](docs/STATUS.md).
 
 ## Questions
-
-<details>
-<summary><b>Is this Android?</b></summary>
-
-No. Lumen keeps the phone's Linux kernel and the maker's drivers, because nobody else can write those.
-Everything you see and everything that runs your apps is Lumen's own.
-</details>
 
 <details>
 <summary><b>Do Android apps run?</b></summary>
@@ -264,15 +249,17 @@ Not yet. Calls, SMS, sound, camera and mobile data are missing.
 <details>
 <summary><b>Will it work on my phone?</b></summary>
 
-If its bootloader can be unlocked, that is the goal. Today it runs on one phone; see
-[Which phones](#which-phones). Some phones cannot be unlocked at all.
+If its bootloader can be unlocked, that is the goal. Today it runs on one phone. You can find out now how far
+Lumen gets with your model, without touching the phone: <a href="#test-your-phone">Test your phone</a>.
 </details>
 
 <details>
-<summary><b>Why Rust?</b></summary>
+<summary><b>Can code written by AI be trusted?</b></summary>
 
-It rules out the most common kind of security bug, memory errors, before the program ever runs, at the speed
-of C.
+Not on its word, and neither can code written by people. That is why every claim here needs a proof that
+anyone can run again: 550+ tests behind one command, every reader of outside data tested with broken input, a
+public audit with its open findings, measurements taken on the phone, and builds anyone can reproduce bit for
+bit. Design choices are made by the maintainer and recorded with their reasons.
 </details>
 
 <details>
@@ -282,39 +269,18 @@ Lumen runs on the kernel the phone came with. The parts that protect you sit abo
 phone.
 </details>
 
-<details>
-<summary><b>Is it written with AI?</b></summary>
-
-Yes, largely, under rules that are in the repository: [CLAUDE.md](CLAUDE.md). Every claim needs a proof (a test,
-a device log, a measurement), and the docs must say what is proven and what is not.
-</details>
-
-## Take part
-
-- **Test your phone's model.** No need to risk the phone: `cargo xtask phone add <name> <factory-image.zip>`
-  reads its firmware on your PC and prints a report to paste into an issue.
-  [docs/INSTALL.md](docs/INSTALL.md#4-add-a-phone-to-the-firmware-check)
-- **Bring your AI assistant.** [AGENTS.md](AGENTS.md) tells any AI coding tool how to build, test a phone and
-  follow the project's rules.
-- **Write an app** with the SDK and tell us where it was hard.
-- **Send a change.** [CONTRIBUTING.md](CONTRIBUTING.md) has the rules the code follows.
-- **Report a security problem** in private. [SECURITY.md](SECURITY.md)
-
 ## Find your way
 
 | Where | What |
 |---|---|
-| [docs/INSTALL.md](docs/INSTALL.md) | Trying, installing, adding a phone |
-| [docs/DESIGN.md](docs/DESIGN.md) | The design as one story |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | The numbered log of every design decision and its reason |
-| [docs/AUDIT.md](docs/AUDIT.md) | Security audit: findings, fixes, what is still open |
-| [docs/BENCH.md](docs/BENCH.md) | Measured speed |
-| [docs/DRIVERS.md](docs/DRIVERS.md) | Which of the maker's programs run, which Lumen replaced, with the proof |
-| [docs/STATUS.md](docs/STATUS.md), [docs/ROADMAP.md](docs/ROADMAP.md) | Working notes: where things stand today |
-| `crates/` | The system, one small crate per job |
-| `apps/`, `sdk/` | App names and icons; the C header and example |
-| `devices/` | What is known about each phone Lumen runs on |
-| `xtask/` | The build, image and test commands |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Taking part: the code map, the rules, sending a change |
+| [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md) | The same for AI assistants; the project's full rules |
+| [docs/PHONES.md](docs/PHONES.md) | Testing a phone model |
+| [docs/INSTALL.md](docs/INSTALL.md) | PC set-up, the virtual phone, installing |
+| [docs/DESIGN.md](docs/DESIGN.md), [docs/DECISIONS.md](docs/DECISIONS.md) | The design as one story; every decision and its reason |
+| [docs/AUDIT.md](docs/AUDIT.md), [docs/BENCH.md](docs/BENCH.md) | Security audit with open findings; measured speed |
+| [docs/DRIVERS.md](docs/DRIVERS.md) | Which of the maker's programs run, which Lumen replaced |
+| `crates/` · `apps/`, `sdk/` · `devices/` · `xtask/` | The system, one small crate per job · apps and the C header · what is known per phone · build and test commands |
 
 ## Licence
 

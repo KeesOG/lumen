@@ -18,8 +18,8 @@ the Rust targets.
 ## 2. Try it on the PC
 
 ```
-cargo xtask check                                        # everything must end with "check: ok"
-cargo run -p shell --features dev -- --host --seconds 6  # the home screen in a window
+cargo xtask home     # the home screen in a window (--light, --show settings, --seconds N)
+cargo xtask check    # format, lints and every test; must end with "check: ok"
 ```
 
 ## 3. The virtual phone
@@ -37,22 +37,11 @@ It passes when Lumen's first process loads the 147 driver modules, waits for a d
 mounts the booted slot's partitions, ignores a second disk that carries the same partition names, and draws its
 start-up light on the virtual screen (a picture is saved in `.private/logs/virt-screen.png`).
 
-## 4. Add a phone to the firmware check
+## 4. Test a phone model
 
-The firmware check reads a model's real files with the same code the phone runs, and builds Lumen's boot image
-for it. You do not need the phone.
-
-```
-cargo xtask phone add <maker-codename> <factory-image.zip>          # a maker's full factory image
-cargo xtask phone add <maker-codename> --dump <maker/codename> <branch>   # or: config files from a public dump
-cargo xtask phone report <maker-codename>                           # the report again
-cargo xtask phone list                                              # every phone you have, with its gaps
-```
-
-The first command unpacks the image into the corpus folder (`.private/corpus`, or `$LUMEN_CORPUS`), fills in what
-the phone's files say about it (`phone.txt`: name, chip, Android version), runs every reader and prints a report
-ready to paste into an issue with the form "Firmware check of a phone". `cargo run -p corpus` reports all phones. Firmware is the maker's: it stays outside the repo and is only read, never run.
-A `GAP` line is a real finding: please open an issue with the report's lines for that phone.
+The firmware check reads a model's real files on your PC with the same code the phone runs, and
+`cargo xtask phone ask` reads what a phone's bootloader says. Neither writes to a phone. The guide is
+[PHONES.md](PHONES.md).
 
 ## 5. Install on the reference phone
 
@@ -86,7 +75,7 @@ and `programs` are proven on the reference phone only. `check` only reads; try
 it on any phone with a bootloader in fastboot mode, it cannot change anything:
 
 ```
-cargo run -p installer -- check
+cargo xtask phone ask          # the same as: cargo run -p installer -- check
 ```
 
 `try` asks the bootloader to start Lumen once from the phone's memory, in **try mode**: Lumen holds every storage

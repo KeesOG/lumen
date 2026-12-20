@@ -15,6 +15,8 @@ cargo xtask phone <cmd>
   report <id>                         run Lumen's readers over <id> and write the report (also to
                                       .private/reports/<id>.md), ready to paste into a GitHub issue
   list                                the phones in the corpus
+  ask                                 ask a phone in fastboot mode what it is (model, lock state, partitions);
+                                      reads only, changes nothing
 <id> is a short name of your choice: maker-codename, e.g. fairphone-fp5.
 The corpus folder is $LUMEN_CORPUS, else .private/corpus (made when missing; about 1-3 GB a phone).";
 
@@ -119,7 +121,7 @@ fn report(id: &str) -> R<()> {
     fs::write(&file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
     println!("{text}");
     println!("Saved to {}.", file.display());
-    println!("To share it: open a new issue with the form \"Firmware check of a phone\" and paste the text above.");
+    println!("To share it: paste the text above into https://github.com/KeesOG/lumen/issues/new?template=phone.yml");
     Ok(())
 }
 
@@ -145,6 +147,17 @@ pub fn run(args: &[String]) -> R<()> {
             report(id)
         }
         ["report", id] => report(id),
+        ["ask"] => {
+            // The installer's `check`: it only sends the bootloader's read commands.
+            let mut cmd = Command::new("cargo");
+            cmd.current_dir(root()).args(["run", "-q", "-p", "installer", "--", "check"]);
+            let status = cmd.status().map_err(|e| format!("cargo: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("no answer: is the phone in fastboot mode and on the cable?".into())
+            }
+        }
         ["list"] => {
             for p in corpus::phones(&corpus()?) {
                 let r = corpus::report(&p);

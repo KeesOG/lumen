@@ -2,29 +2,43 @@
 
 Thank you for looking. You do not need a phone, and you do not need to ask first for small things.
 
-## Your first 15 minutes
+## Your first five minutes
 
 ```sh
 git clone https://github.com/KeesOG/lumen && cd lumen
-./setup.sh              # checks your PC and says what is missing; installs nothing but Rust targets
-cargo xtask check       # format, lints and all tests; must end with "check: ok"
-cargo run -p shell --features dev -- --host --seconds 6    # the home screen in a window
+./setup.sh           # checks your PC and says what is missing; installs nothing but Rust targets
+cargo xtask home     # the home screen in a window
+cargo xtask check    # format, lints and every test; must end with "check: ok"
 ```
 
-Linux and Rust (through `rustup`) are enough for all of this. The Android NDK is only needed to build for a real
+Linux and Rust (through `rustup`) are enough for this. The Android NDK is only needed to build for a real
 phone, QEMU only for the virtual phone.
 
-## Ways to help
+## What to work on
 
-| You have | You can |
-|---|---|
-| A PC | Fix a bug, add a test, improve a doc. Issues marked `good first issue` are small and explained. |
-| A PC and a phone's factory image | Test that phone model: `cargo xtask phone add <maker-codename> <factory-image.zip>` prints a report you paste into an issue. Nothing is written to any phone. See [docs/INSTALL.md](docs/INSTALL.md#4-add-a-phone-to-the-firmware-check). |
-| Any phone with fastboot mode | `cargo run -p installer -- check` reads what its bootloader says (model, lock state, partition sizes) and changes nothing. Paste the output into the same issue. |
-| An idea for an app | Write one with the SDK (start from [crates/hello](crates/hello)) and tell us where it was hard. |
-| A security eye | Read [docs/AUDIT.md](docs/AUDIT.md), try to break something, report it in private: [SECURITY.md](SECURITY.md). |
+- **A phone model**: the most useful help, safe, and it needs no phone. [docs/PHONES.md](docs/PHONES.md)
+- **A prepared job**: issues marked [good first issue](https://github.com/KeesOG/lumen/labels/good%20first%20issue)
+  are small and explained; [help wanted](https://github.com/KeesOG/lumen/labels/help%20wanted) are bigger.
+- **An app**: start from [crates/hello](crates/hello) and tell us where the SDK was hard.
+- **Security**: read [docs/AUDIT.md](docs/AUDIT.md), try to break something, report in private
+  ([SECURITY.md](SECURITY.md)).
+- **Anything you tripped over**: a wrong sentence in a doc, an unclear error message. Those are real fixes.
 
-## Finding your way in the code
+Unsure, or just an idea? Ask in [Discussions](https://github.com/KeesOG/lumen/discussions).
+
+## With an AI assistant
+
+Lumen is largely written by AI agents, and yours is welcome. Open the repository in your tool and say what you
+want, for example:
+
+- "Add my phone to the firmware check. Its factory image is at ~/Downloads/….zip."
+- "Pick a good first issue and do it."
+- "Explain how an app's screen gets from the app to the display."
+
+Most tools read [AGENTS.md](AGENTS.md) by themselves; it gives the assistant the commands, the rules and the
+proof it has to show. You remain responsible for what you send, and no assistant may write to your phone.
+
+## Where things are
 
 | Area | Crates |
 |---|---|
@@ -35,12 +49,14 @@ phone, QEMU only for the virtual phone.
 | Boot images and phone layouts | `bootimg`, `avb`, `lp`, `imgsig`, `modlist`, `corpus` (the firmware check) |
 | Wi-Fi | `wifid`, `wifiproto` |
 | Developer link | `lum` (on the PC), `lumd` (on the phone), `lumproto`, `probe` |
-| Build and test tool | `xtask` |
+| Build and test tool | `xtask` (`cargo xtask` lists its commands) |
 
-[docs/DESIGN.md](docs/DESIGN.md) explains how these fit together. [docs/STATUS.md](docs/STATUS.md) is one page on
-where things stand. Each larger piece of work has a task file in `docs/tasks/`.
+[docs/DESIGN.md](docs/DESIGN.md) explains how these fit together, [docs/STATUS.md](docs/STATUS.md) is one page
+on where things stand, and each larger piece of work has a task file in `docs/tasks/`.
 
 ## The rules the code follows
+
+These are the short form. The full text, for people and AI agents alike, is [CLAUDE.md](CLAUDE.md).
 
 - **Ground up.** Code that runs on the phone uses no third-party crates (verified cryptography is the one
   exception). Tools that run on the PC may.
@@ -51,35 +67,19 @@ where things stand. Each larger piece of work has a task file in `docs/tasks/`.
   A new reader comes with a test that feeds it broken input.
 - **Fix causes.** No delays, retries or magic numbers to make a symptom go away.
 - **Proof.** A change is done when a test, a device log, a measurement or a screenshot shows it. Say what was
-  run and what was not.
-- **Honest words.** Docs say what is built and proven, never what is planned as if it were there.
-- **Nothing personal in the repository.** No names of people, private messages, home network names, serial
-  numbers, hardware (MAC) addresses or IP addresses in code, tests, docs, logs or screenshots. Use made-up values
-  such as `02:00:00:00:00:01`.
+  run and what was not. Docs say what is built and proven, never what is planned as if it were there.
+- **Nothing personal in the repository.** No names of people, network names, serial numbers, hardware (MAC) or
+  IP addresses in code, tests, docs, logs or screenshots. Use made-up values such as `02:00:00:00:00:01`.
 
 ## Sending a change
 
-1. For a fix or a small addition, just open a pull request. For anything that changes the design, open an issue
-   first: design choices are recorded as numbered decisions in [docs/DECISIONS.md](docs/DECISIONS.md), and a
-   change that goes against one needs a new decision.
-2. Keep a pull request to one subject. `cargo xtask check` must print `check: ok`; the same check runs
-   automatically on every pull request.
+1. A fix or a small addition: just open a pull request. Anything that changes the design: open an issue first.
+   Design choices are numbered decisions in [docs/DECISIONS.md](docs/DECISIONS.md); a change that goes against
+   one needs a new decision.
+2. One subject per pull request. `cargo xtask check` must print `check: ok`; the same check runs on every pull
+   request.
 3. In its text say what changed, why, and how you checked it: on the PC, on the virtual phone
    (`cargo xtask virt`) or on a phone.
 
-## Working with an AI assistant
-
-Welcome, and prepared for: [AGENTS.md](AGENTS.md) is read automatically by most AI coding tools (Claude Code reads
-[CLAUDE.md](CLAUDE.md), which holds the full rules). Open the repository in your tool and say what you want, for
-example:
-
-- "Add my phone to the firmware check. Its factory image is at ~/Downloads/….zip."
-- "Pick a `good first issue` and do it."
-- "The firmware check shows a GAP for my phone. Find the cause and fix it."
-
-The assistant will find the commands, the rules and the proof it has to give. You remain responsible for what
-you send, and no assistant may write to your phone.
-
-Be kind and stay on the subject: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-
-By sending a change you agree it is licensed as the project is: MIT or Apache 2.0.
+Be kind and stay on the subject: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). By sending a change you agree it is
+licensed as the project is: MIT or Apache 2.0.
