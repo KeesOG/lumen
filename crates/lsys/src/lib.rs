@@ -44,6 +44,28 @@ pub unsafe fn ioctl_ptr<T>(fd: RawFd, req: u64, arg: *mut T) -> io::Result<i32> 
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
+/// Opens `path` for reading only if it is a plain file: a link in its last part is refused, a pipe or device
+/// is neither waited for nor read. For files that a less trusted program could have put there.
+pub fn open_plain(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    const O_NOFOLLOW: i32 = if cfg!(target_arch = "aarch64") { 0o100_000 } else { 0o400_000 };
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path)?;
+    if f.metadata()?.is_file() { Ok(f) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file")) }
+}
+
+/// [`open_plain`], then the whole file when it is at most `most` bytes (an error past that).
+pub fn read_plain(path: &std::path::Path, most: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    open_plain(path)?.take(most.saturating_add(1)).read_to_end(&mut out)?;
+    if out.len() as u64 > most {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "longer than such a file is"))
+    } else {
+        Ok(out)
+    }
+}
+
 /// `ioctl` whose argument is a number, not a pointer; the kernel's answer or its error.
 pub fn ioctl_value(fd: RawFd, req: u64, arg: u64) -> io::Result<i32> {
     // SAFETY: the kernel reads `arg` as a value for the requests this is used with; no memory is passed.
@@ -883,6 +905,28 @@ pub fn sealed_memory(name: &str, size: u64) -> io::Result<std::os::fd::OwnedFd> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_plain_takes_only_plain_files() {
+        let dir = std::env::temp_dir().join(format!("lsys-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("file");
+        std::fs::write(&file, b"twelve bytes").unwrap();
+        assert_eq!(super::read_plain(&file, 12).unwrap(), b"twelve bytes");
+        assert!(super::read_plain(&file, 11).is_err());
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(super::open_plain(&link).is_err());
+        assert!(super::open_plain(&dir).is_err());
+        let pipe = dir.join("pipe");
+        let c = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string; mknod with the pipe type makes a pipe file in our own directory.
+        assert_eq!(unsafe { super::mknod(c.as_ptr(), 0o010_600, 0) }, 0);
+        // A pipe with no writer: opened without waiting, then refused.
+        assert!(super::open_plain(&pipe).is_err());
+        assert!(super::open_plain(&dir.join("absent")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     /// A FIFO blocks a real open for reading until a writer comes; an O_PATH open returns at once. So this hangs

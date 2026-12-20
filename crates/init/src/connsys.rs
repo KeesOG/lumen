@@ -154,7 +154,7 @@ fn firmware(dirs: &[String]) -> Vec<(String, Head)> {
     let mut out = Vec::new();
     for entry in dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
         let mut bytes = [0u8; 32];
-        let read = std::fs::File::open(entry.path()).and_then(|mut f| f.read(&mut bytes));
+        let read = lsys::open_plain(&entry.path()).and_then(|mut f| f.read(&mut bytes));
         let h = read.ok().and_then(|n| bytes.get(..n)).and_then(head);
         if let (Some(h), Ok(name)) = (h, entry.file_name().into_string())
             && !out.iter().any(|(n, _)| *n == name)
@@ -221,6 +221,10 @@ pub fn feed(dirs: &[String], power: u64, listening: impl FnOnce()) -> Result<Vec
         if question.revents & lsys::POLLIN == 0 {
             if over.revents != 0 {
                 break;
+            }
+            // Ready but with nothing to read: the device is in error. Not waited on again.
+            if question.revents != 0 {
+                break failed = Some(format!("{CONTROL} reports an error"));
             }
             continue;
         }
@@ -306,21 +310,27 @@ pub fn calibration_message(file: &[u8], address: Option<[u8; 6]>) -> Option<Vec<
 /// write to the driver's control device. The bytes sent, or why not (then the maker's helper runs).
 /// The maker's helper stays to send the file again when it changes; nothing on Lumen changes it.
 pub fn calibrate() -> Result<usize, String> {
-    use std::io::{Read, Write};
-    let name = match std::fs::read_to_string(CALIBRATION_NAME) {
+    use std::io::Write;
+    // These files lie where the maker's own programs may write: only plain files are read, links and pipes
+    // refused, none past a small size.
+    let small = |path: &str| {
+        lsys::read_plain(std::path::Path::new(path), 256).map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
+    let name = match small(CALIBRATION_NAME) {
         Ok(n) if !n.trim().is_empty() => n.trim().to_string(),
-        _ => "WIFI".to_string(),
+        Ok(_) => "WIFI".to_string(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => "WIFI".to_string(),
+        Err(e) => return Err(format!("{CALIBRATION_NAME}: {e}")),
     };
     if name.contains('/') || name == ".." || name == "." {
         return Err(format!("{CALIBRATION_NAME} names {name:?}, not a file in the calibration folder"));
     }
     let path = format!("{CALIBRATION_DIR}/{name}");
-    let mut file = Vec::new();
-    let read = std::fs::File::open(&path).and_then(|f| f.take(CALIBRATION_MOST).read_to_end(&mut file));
-    read.map_err(|e| format!("{path}: {e}"))?;
-    let other = match std::fs::read_to_string(ADDRESS) {
+    let file = lsys::read_plain(std::path::Path::new(&path), CALIBRATION_MOST).map_err(|e| format!("{path}: {e}"))?;
+    let other = match small(ADDRESS) {
         Ok(text) => Some(address(&text).ok_or_else(|| format!("{ADDRESS} holds no hardware address"))?),
-        Err(_) => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{ADDRESS}: {e}")),
     };
     let message =
         calibration_message(&file, other).ok_or_else(|| format!("{path}: {} bytes is no calibration", file.len()))?;
