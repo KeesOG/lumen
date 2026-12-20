@@ -31,12 +31,14 @@ fn main() -> ExitCode {
         ["status"] => status(),
         // What the shell says before the phone sleeps and after it woke (W2); here for trying it by hand.
         [what @ ("asleep" | "awake")] => wifiproto::ask(what).map(|r| println!("{what}: {}", r.trim())),
+        // What happened to the link and the sleep filter (W2), oldest first: seconds since start, sleep counted.
+        ["events"] => wifiproto::ask("events").map(|r| print!("{r}")),
         ["scan"] => scan(),
         ["join", name] => join(name, false),
         ["join", name, "-"] => join(name, true),
         ["forget", name] => wifiproto::ask(&format!("forget {}", hex(name.as_bytes()))).map(|_| println!("forgotten")),
         _ => {
-            eprintln!("usage: wifid serve | status | scan | join <name> [-] | forget <name> | asleep | awake");
+            eprintln!("usage: wifid serve | status | scan | join <name> [-] | forget <name> | asleep | awake | events");
             return ExitCode::from(2);
         }
     };

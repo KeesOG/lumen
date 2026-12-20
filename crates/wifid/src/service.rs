@@ -31,6 +31,9 @@ const JOIN_TIME: Duration = Duration::from_secs(45);
 const REQUEST_TIME: Duration = Duration::from_secs(1);
 /// RFC 2131: a renewal that got no answer is tried again at half the time left, but not more often than this.
 const MIN_RETRY: Duration = Duration::from_secs(60);
+/// How many link and sleep events `wifid events` keeps (W2: what happened while the phone slept, read after it
+/// woke: the kernel log holds only seconds of an idle phone).
+const JOURNAL: usize = 64;
 
 pub fn run() -> Result<(), String> {
     let listener = listen()?;
@@ -45,6 +48,7 @@ pub fn run() -> Result<(), String> {
         held: None,
         bssid: String::new(),
         asleep: false,
+        journal: std::collections::VecDeque::new(),
         lease_timer: match lsys::event::Timer::across_sleep() {
             Ok((t, wakes)) => {
                 let how = if wakes { "wakes the phone when due" } else { "kept at the next wake (no wake alarm here)" };
@@ -84,6 +88,9 @@ struct Service {
     asleep: bool,
     /// Fires when the lease is due for renewal, sleep counted.
     lease_timer: Option<lsys::event::Timer>,
+    /// The last link and sleep events, oldest first, each with its time since start, sleep counted. Never a
+    /// network's name or an address in them.
+    journal: std::collections::VecDeque<String>,
 }
 
 /// A request answered when something happens.
@@ -254,9 +261,22 @@ impl Service {
     fn set(&mut self, f: impl FnOnce(&mut Status)) {
         let before = self.status.clone();
         f(&mut self.status);
+        if self.status.state != before.state {
+            self.note(format!("{} → {}", before.state.word(), self.status.state.word()));
+        }
         if self.status != before {
             self.publish();
         }
+    }
+
+    /// One event for the journal (and the kernel log): text without a name or an address.
+    fn note(&mut self, what: String) {
+        println!("wifid: {what}");
+        if self.journal.len() >= JOURNAL {
+            self.journal.pop_front();
+        }
+        let t = lsys::boottime();
+        self.journal.push_back(format!("{}.{:01} {what}", t.as_secs(), t.subsec_millis() / 100));
     }
 
     // ---- requests ----
@@ -278,6 +298,7 @@ impl Service {
         let w: Vec<&str> = line.split(' ').collect();
         match w.as_slice() {
             ["status"] => answer(stream, Ok(self.status.text())),
+            ["events"] => answer(stream, Ok(self.journal.iter().map(|l| format!("{l}\n")).collect())),
             // The shell, before the phone sleeps and after it woke for good (W2, D120).
             ["asleep"] => answer(stream, self.sleep_filter(true)),
             ["awake"] => {
@@ -333,7 +354,7 @@ impl Service {
             _ => "answered",
         };
         if changed {
-            println!("wifid: sleep filter {}: {how} ({word})", if asleep { "on" } else { "off" });
+            self.note(format!("sleep filter {}: {how} ({word})", if asleep { "on" } else { "off" }));
         }
         Ok(format!("{how}\n"))
     }
@@ -407,7 +428,7 @@ impl Service {
             }
         } else if t.starts_with("CTRL-EVENT-DISCONNECTED") {
             // Why, for the log (W2: what ends a link around a sleep), without a name or an address.
-            println!("wifid: link lost: {}", wpa::left_why(t));
+            self.note(format!("link lost: {}", wpa::left_why(t)));
             self.disconnected();
         } else if t.starts_with("CTRL-EVENT-SSID-TEMP-DISABLED") && t.contains("reason=WRONG_KEY") {
             self.wrong_key(t);
@@ -575,7 +596,7 @@ impl Service {
             Err(_) if expires.is_some_and(|e| e <= now) => true,
             Err(e) => {
                 let left = expires.map_or(MIN_RETRY, |x| x.saturating_sub(now) / 2).max(MIN_RETRY);
-                println!("wifid: lease renewal: {e}; again in {} s", left.as_secs());
+                self.note(format!("lease renewal: {e}; again in {} s", left.as_secs()));
                 if let Some(h) = &mut self.held {
                     h.renew_at = Some(now.saturating_add(left));
                 }
@@ -589,14 +610,15 @@ impl Service {
                 s.address = None;
             });
             if let Err(e) = dhcp::lease(&iface, mac).and_then(|l| self.take(index, l)) {
-                println!("wifid: no address: {e}");
+                self.note(format!("no address: {e}"));
             }
         }
     }
 
     fn renewed(&mut self, index: u32, lease: dhcp::Lease) {
-        if let Err(e) = self.take(index, lease) {
-            println!("wifid: renewed lease: {e}");
+        match self.take(index, lease) {
+            Ok(_) => self.note("lease renewed".into()),
+            Err(e) => self.note(format!("renewed lease: {e}")),
         }
     }
 

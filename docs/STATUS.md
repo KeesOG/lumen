@@ -17,8 +17,8 @@
 1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
    (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
-   wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: asleep, no answer (not even
-   ARP) for 8+ minutes, until the power key: find why.
+   wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
+   ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
 3. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next there: a home tile, `lum health`.
 4. I8 try notice: built (init's `try` line, home countdown, Settings without PIN), PC shots, tests. Device shot
