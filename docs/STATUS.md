@@ -13,8 +13,8 @@
   Today card, search, app library, all glass (V1 step 4 first half); quick settings pulled from the top (D131):
   Wi-Fi on/off + list, look, lock, Settings, brightness (all on the phone 12-20).
 ## Next, in order
-1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
-   (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
+1. **X1 first** (docs/tasks/X1.md): audit of all UI and SDK work (speed, ergonomics, style) and the D129 NEON
+   backlog (1 rewrite done of many), by a stronger model. Code audit AUDIT.md: A1–A36 fixed; open O5, O8.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
    apps comes with the SDK (step 5). Next: cards (step 4 rest), steps 2, 3, 5-8 (step 8: README + hero).
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
