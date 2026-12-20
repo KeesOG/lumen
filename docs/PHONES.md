@@ -34,7 +34,7 @@ it.
    | `ok` | Lumen reads this part of the phone |
    | `GAP` | A real finding: Lumen cannot handle this phone here yet |
 
-4. **Share it.** Open [a new issue with the form "Firmware check of a phone"](https://github.com/KeesOG/lumen/issues/new?template=phone.yml)
+4. **Share it.** Open [a new issue with the form "Firmware check of a phone"](https://github.com/KeesOG/lumenOS/issues/new?template=phone.yml)
    and paste the report. A report without gaps is as welcome as one with: it adds a phone to the list.
 
 `cargo xtask phone list` shows every phone you have checked; `cargo xtask phone report <name>` prints a report

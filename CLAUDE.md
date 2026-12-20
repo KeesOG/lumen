@@ -1,6 +1,6 @@
-# Lumen OS: rules for everyone who changes it, people and AI agents (short; read fully)
+# LumenOS: rules for everyone who changes it, people and AI agents (short; read fully)
 
-Lumen is an open, secure phone OS for every phone: fast, light, rich graphics (depth, blur, physics motion), native
+LumenOS (Lumen for short) is an open, secure phone OS for every phone: fast, light, rich graphics (depth, blur, physics motion), native
 apps anyone can write. It is built to hold in an age where AI finds and exploits bugs at scale (D90). Linux kernel (the phone's own, or mainline) + everything above it written by us in Rust and asm.
 Maintainer decisions are law: docs/DECISIONS.md. Never contradict one; propose a new decision instead.
 

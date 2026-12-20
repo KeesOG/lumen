@@ -121,7 +121,7 @@ fn report(id: &str) -> R<()> {
     fs::write(&file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
     println!("{text}");
     println!("Saved to {}.", file.display());
-    println!("To share it: paste the text above into https://github.com/KeesOG/lumen/issues/new?template=phone.yml");
+    println!("To share it: paste the text above into https://github.com/KeesOG/lumenOS/issues/new?template=phone.yml");
     Ok(())
 }
 

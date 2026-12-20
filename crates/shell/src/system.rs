@@ -198,7 +198,7 @@ fn seconds(s: u64) -> String {
 /// About's lines, from what the kernel reports.
 fn about() -> Vec<(String, String)> {
     let read = |p: &str| std::fs::read_to_string(p).ok();
-    let mut v = vec![("System".to_string(), "Lumen".to_string())];
+    let mut v = vec![("System".to_string(), "LumenOS".to_string())];
     if let Some(m) = read("/proc/device-tree/model") {
         let m = m.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
         if !m.is_empty() {

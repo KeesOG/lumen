@@ -317,7 +317,7 @@ impl Painter {
         let size = |t: TextRole| st.text(t).size * u;
         let (white, on) = ink(st.color(Role::OnGlass));
         let (soft, dim) = ink(st.color(Role::OnGlassDim));
-        self.text(buf, "Welcome to Lumen", size(TextRole::Title), cx, top - 160.0 * u, white, on);
+        self.text(buf, "Welcome to LumenOS", size(TextRole::Title), cx, top - 160.0 * u, white, on);
         let lead = "An open phone that keeps what is yours, yours.";
         self.text(buf, lead, size(TextRole::Label), cx, top - 116.0 * u, soft, dim);
         for (i, line) in WELCOME.iter().enumerate() {

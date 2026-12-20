@@ -1,11 +1,11 @@
-# Taking part
+# Taking part in LumenOS
 
 Thank you for looking. You do not need a phone, and you do not need to ask first for small things.
 
 ## Your first five minutes
 
 ```sh
-git clone https://github.com/KeesOG/lumen && cd lumen
+git clone https://github.com/KeesOG/lumenOS && cd lumenOS
 ./setup.sh           # checks your PC and says what is missing; installs nothing but Rust targets
 cargo xtask home     # the home screen in a window
 cargo xtask check    # format, lints and every test; must end with "check: ok"
@@ -17,14 +17,14 @@ phone, QEMU only for the virtual phone.
 ## What to work on
 
 - **A phone model**: the most useful help, safe, and it needs no phone. [docs/PHONES.md](docs/PHONES.md)
-- **A prepared job**: issues marked [good first issue](https://github.com/KeesOG/lumen/labels/good%20first%20issue)
-  are small and explained; [help wanted](https://github.com/KeesOG/lumen/labels/help%20wanted) are bigger.
+- **A prepared job**: issues marked [good first issue](https://github.com/KeesOG/lumenOS/labels/good%20first%20issue)
+  are small and explained; [help wanted](https://github.com/KeesOG/lumenOS/labels/help%20wanted) are bigger.
 - **An app**: start from [crates/hello](crates/hello) and tell us where the SDK was hard.
 - **Security**: read [docs/AUDIT.md](docs/AUDIT.md), try to break something, report in private
   ([SECURITY.md](SECURITY.md)).
 - **Anything you tripped over**: a wrong sentence in a doc, an unclear error message. Those are real fixes.
 
-Unsure, or just an idea? Ask in [Discussions](https://github.com/KeesOG/lumen/discussions).
+Unsure, or just an idea? Ask in [Discussions](https://github.com/KeesOG/lumenOS/discussions).
 
 ## With an AI assistant
 

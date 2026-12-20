@@ -1,4 +1,4 @@
-<h1 align="center">Lumen</h1>
+<h1 align="center">LumenOS</h1>
 
 <p align="center">
   <b>An open, secure phone OS for every phone, made for the age of AI.</b><br>
@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" width="860" alt="Lumen's lock screen, home screen, Calculator and Phone app">
+  <img src="docs/screenshots/hero.png" width="860" alt="LumenOS: lock screen, home screen, Calculator and Phone app">
 </p>
 
 <p align="center">
@@ -19,8 +19,9 @@
 </p>
 
 > [!IMPORTANT]
-> **Lumen is early.** It runs as the installed system on one reference phone and starts on a virtual phone. It
-> cannot make calls yet and is not ready for daily use. This page keeps what works and what is planned apart.
+> **LumenOS (Lumen for short) is early.** It runs as the installed system on one reference phone and starts on a
+> virtual phone. It cannot make calls yet and is not ready for daily use. This page keeps what works and what is
+> planned apart.
 
 ## AI changed the rules, so Lumen starts from them
 
@@ -66,7 +67,7 @@ formally verified cryptography.
 You need Linux and Rust ([rustup.rs](https://rustup.rs)). No phone.
 
 ```sh
-git clone https://github.com/KeesOG/lumen && cd lumen
+git clone https://github.com/KeesOG/lumenOS && cd lumenOS
 ./setup.sh           # checks your PC and says what is missing; installs nothing but Rust targets
 cargo xtask home     # the home screen in a window: click and drag as a finger would
 cargo xtask check    # format, lints and every test; ends with "check: ok"
@@ -84,10 +85,10 @@ You do not need a phone, and you do not need to ask first for small things. Pick
 | **An AI coding assistant** | Open the repository in it and say "pick a good first issue and do it". [AGENTS.md](AGENTS.md) gives it the commands, the rules and the proof it must show. | Minutes |
 | **A phone's factory image** | [Test your phone's model](#test-your-phone) on your PC. Nothing is written to any phone. | 15 minutes |
 | **A phone with fastboot mode** | `cargo xtask phone ask` reads what its bootloader says and changes nothing. Paste the output into an issue. | 5 minutes |
-| **A PC** | Fix a bug, add a test, improve a doc: [good first issues](https://github.com/KeesOG/lumen/labels/good%20first%20issue). | An evening |
+| **A PC** | Fix a bug, add a test, improve a doc: [good first issues](https://github.com/KeesOG/lumenOS/labels/good%20first%20issue). | An evening |
 | **An app idea** | Write it with the SDK, starting from [crates/hello](crates/hello), and tell us where it was hard. | An evening |
 | **A security eye** | Read [docs/AUDIT.md](docs/AUDIT.md), try to break something, report in private: [SECURITY.md](SECURITY.md). | |
-| **A question or an idea** | [Discussions](https://github.com/KeesOG/lumen/discussions). | |
+| **A question or an idea** | [Discussions](https://github.com/KeesOG/lumenOS/discussions). | |
 
 [CONTRIBUTING.md](CONTRIBUTING.md) is one page: where things are in the code, the rules, how to send a change.
 
@@ -101,7 +102,7 @@ cargo xtask phone add fairphone-fp5 ~/Downloads/FP5-factory.zip    # a name you 
 ```
 
 It unpacks the firmware, runs every reader of Lumen over it, builds Lumen's boot image for that model and prints
-a report. Paste the report into [a new issue](https://github.com/KeesOG/lumen/issues/new?template=phone.yml).
+a report. Paste the report into [a new issue](https://github.com/KeesOG/lumenOS/issues/new?template=phone.yml).
 A line that says `GAP` is a real finding: a place where Lumen cannot handle that phone yet. The whole guide,
 also for phones without a factory download: [docs/PHONES.md](docs/PHONES.md).
 
