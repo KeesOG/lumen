@@ -318,3 +318,22 @@ measured by leaving parts out (end-of-frame finish, same scene): the panel's edg
 Also: a pane's textures have room to grow (a pulled panel no longer makes new ones each frame: glass processor
 time in those frames 2.3–3.2 → 1.0 ms), and the textures of a pane that went serve the next one. 3 pulls: 2 late
 frames left (present waits 24–27 ms at a pull's end), was 3.
+
+### Glass backdrops: thin things no longer streak behind frosted glass (2026-12-20)
+Behind the quick panel (blur 32, backdrop at 1/8) the status bar's icons showed as streaks and blocks, flickering as
+they moved. Two causes: a layer thinner than a backdrop texel got a quad that covered no texel's middle (not drawn,
+or drawn whole where it did), and the blur's 9-tap kernel spread by √2 read past whole texels (one bright thing
+came out as separate copies). Now each layer's quad covers every backdrop texel it touches, four reads average a
+texel's footprint, and the blur is the plain 9-tap kernel (no holes, sigma 2 texels) on texels of blur/2.83
+pixels (down 8 → 11 for the panel, 3 → 4 for the home cards), so it blurs as far as before. Test: a 3 px line
+behind frosted glass blurs to one soft hump (fails with either old part). A 13-tap kernel in 7 × 7 reads instead
+cost 3 ms more a frame and was dropped.
+
+| GPU per frame (home + 3 panel pulls, end-of-frame finish) | 2 backdrops | 3 backdrops |
+|---|---|---|
+| before | 12.6 ms | 10.1 ms |
+| 13-tap kernel, 7 × 7 reads (dropped) | 15.9 ms | 13.8 ms |
+| 9-tap kernel without holes, bigger texels, footprint reads | **11.4 ms** | **8.8 ms** |
+
+Also: a frame whose layers changed nothing is no longer drawn or shown (the shell waits for the next vsync
+instead); after each gesture ~0.3 s of such frames were composed and presented.

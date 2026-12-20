@@ -1266,114 +1266,129 @@ fn run(a: Args) -> Result<(), String> {
         // A buffer that never held a frame (age 0) is drawn at once: every later change then redraws only what it
         // damaged, never the whole screen because an old buffer is still blank.
         if !off && (changed || shoot || redraw || screen.age() == 0) {
-            if let Some(f) = &mut floor {
-                let _ = f.busy(std::time::Instant::now());
-            }
-            let full = render::Rect::new(0.0, 0.0, w, h);
-            let clip = if shoot || redraw { None } else { history.clip(&ui.scene, full, screen.age()) };
-            redraw = false;
-            let fbo = screen.target(&ctx);
-            let t0 = lsys::monotonic_ns();
-            r.used(t0.saturating_sub(now) as f32 / 1e6);
-            let st = r.frame(&ui.scene, fbo, [mode.width, mode.height], screen.bgr(), clip.as_deref())?;
-            ui.waiting(r.waiting());
-            if a.finish {
-                // SAFETY: plain GL call on the current context.
-                unsafe { (ctx.gl.glFinish)() };
-            }
-            let t1 = lsys::monotonic_ns();
-            if a.finish {
-                draws.push(((t1 - t0) as f64 / 1e6, st.painted, st.composed, ui.app.open.is_some()));
-            }
-            screen.present(&ctx)?;
-            if let Some(p) = sleep.as_mut().filter(|p| p.light_after_frame) {
-                p.light_after_frame = false;
-                p.apply(shell::sleep::Change::Bright, &mut screen);
-            }
-            let t = lsys::monotonic_ns();
-            if let Some(l) = last_drawn {
-                let gap = (t - l) as f64 / 1e6;
-                intervals.push(gap);
-                if gap > 20.0 {
-                    // With the processor's state: a slow frame at a low frequency is the floor's to fix.
-                    let cpu = floor.as_ref().map_or(String::new(), |f| {
-                        format!("; cpu {} MHz, {:?}", f.running_khz().unwrap_or(0) / 1000, f.level())
-                    });
-                    println!(
-                        "slow     {secs:.2} s: {gap:.1} ms since the last frame (toolkit {:.1}, draw {:.1} [sort {:.1}, \
+            'draw: {
+                if let Some(f) = &mut floor {
+                    let _ = f.busy(std::time::Instant::now());
+                }
+                let full = render::Rect::new(0.0, 0.0, w, h);
+                let clip = if shoot || redraw { None } else { history.clip(&ui.scene, full, screen.age()) };
+                // Changed, but not on screen (a spring settling under a pixel): the picture shown stays and no frame is
+                // drawn or sent; the loop waits for the next vsync in its place (where the screen tells when that is).
+                if clip.is_some()
+                    && history.unchanged()
+                    && r.waiting().is_empty()
+                    && let Some(ns) = screen.to_next_vsync()
+                {
+                    idle = Duration::from_nanos(ns);
+                    // The next frame's gap is not a frame late: none was due.
+                    last_drawn = None;
+                    break 'draw;
+                }
+                redraw = false;
+                let fbo = screen.target(&ctx);
+                let t0 = lsys::monotonic_ns();
+                r.used(t0.saturating_sub(now) as f32 / 1e6);
+                let st = r.frame(&ui.scene, fbo, [mode.width, mode.height], screen.bgr(), clip.as_deref())?;
+                ui.waiting(r.waiting());
+                if a.finish {
+                    // SAFETY: plain GL call on the current context.
+                    unsafe { (ctx.gl.glFinish)() };
+                }
+                let t1 = lsys::monotonic_ns();
+                if a.finish {
+                    draws.push(((t1 - t0) as f64 / 1e6, st.painted, st.composed, ui.app.open.is_some()));
+                }
+                screen.present(&ctx)?;
+                if let Some(p) = sleep.as_mut().filter(|p| p.light_after_frame) {
+                    p.light_after_frame = false;
+                    p.apply(shell::sleep::Change::Bright, &mut screen);
+                }
+                let t = lsys::monotonic_ns();
+                if let Some(l) = last_drawn {
+                    let gap = (t - l) as f64 / 1e6;
+                    intervals.push(gap);
+                    if gap > 20.0 {
+                        // With the processor's state: a slow frame at a low frequency is the floor's to fix.
+                        let cpu = floor.as_ref().map_or(String::new(), |f| {
+                            format!("; cpu {} MHz, {:?}", f.running_khz().unwrap_or(0) / 1000, f.level())
+                        });
+                        println!(
+                            "slow     {secs:.2} s: {gap:.1} ms since the last frame (toolkit {:.1}, draw {:.1} [sort {:.1}, \
                          paint {:.1}, glass {:.1}, compose {:.1}], present {:.1} ms; {} painted, {} composed, {} backdrops{cpu})",
-                        (t0 - now) as f64 / 1e6,
-                        (t1 - t0) as f64 / 1e6,
-                        st.cpu_us[0] as f64 / 1e3,
-                        st.cpu_us[1] as f64 / 1e3,
-                        st.cpu_us[2] as f64 / 1e3,
-                        st.cpu_us[3] as f64 / 1e3,
-                        (t - t1) as f64 / 1e6,
-                        st.painted,
-                        st.composed,
-                        st.backdrops
-                    );
-                }
-            }
-            last_drawn = Some(t);
-            drawn += 1;
-            // Surface frames shown in this one are on screen: the app may draw its next (D65). A buffer the GPU read
-            // as it is goes back with a fence that signals once this frame no longer reads it (D66).
-            if let Some(r) = app.as_mut() {
-                let released = r.surfaces.drawn(|id| ui.at_rest(shell::remote::KEY_BASE | u64::from(id)));
-                let fence = released.iter().any(|x| x.gpu).then(|| gpu.done_fence());
-                for x in released {
-                    let fence = fence.as_ref().filter(|_| x.gpu).and_then(|f| f.as_ref()?.try_clone().ok());
-                    let m = appproto::Released { id: x.id, buffer: x.buffer, fence };
-                    let _ = r.tell(&appproto::Msg::Released(m));
-                }
-            }
-            // Images of buffers gone before this frame: no frame from now on reads them.
-            for i in gpu.graveyard.take() {
-                ctx.drop_image(i);
-            }
-            if shoot {
-                let rgba = screen.shot().map(|mut rgba| {
-                    if screen.bgr() {
-                        rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+                            (t0 - now) as f64 / 1e6,
+                            (t1 - t0) as f64 / 1e6,
+                            st.cpu_us[0] as f64 / 1e3,
+                            st.cpu_us[1] as f64 / 1e3,
+                            st.cpu_us[2] as f64 / 1e3,
+                            st.cpu_us[3] as f64 / 1e3,
+                            (t - t1) as f64 / 1e6,
+                            st.painted,
+                            st.composed,
+                            st.backdrops
+                        );
                     }
-                    std::sync::Arc::new(rgba)
-                });
-                for s in asks.drain(..) {
-                    answer_shot(s, rgba.clone().map(|px| (mode.width, mode.height, px)));
                 }
-                if file_due {
-                    let (_, path) = shots.remove(0);
-                    let rgba = rgba?;
-                    std::fs::write(&path, pngw::encode(mode.width, mode.height, &rgba)).map_err(|e| e.to_string())?;
-                    println!("shot     {path} at {secs:.2} s");
+                last_drawn = Some(t);
+                drawn += 1;
+                // Surface frames shown in this one are on screen: the app may draw its next (D65). A buffer the GPU read
+                // as it is goes back with a fence that signals once this frame no longer reads it (D66).
+                if let Some(r) = app.as_mut() {
+                    let released = r.surfaces.drawn(|id| ui.at_rest(shell::remote::KEY_BASE | u64::from(id)));
+                    let fence = released.iter().any(|x| x.gpu).then(|| gpu.done_fence());
+                    for x in released {
+                        let fence = fence.as_ref().filter(|_| x.gpu).and_then(|f| f.as_ref()?.try_clone().ok());
+                        let m = appproto::Released { id: x.id, buffer: x.buffer, fence };
+                        let _ = r.tell(&appproto::Msg::Released(m));
+                    }
                 }
-            }
-            if drawn == 1 && !a.taps.is_empty() {
-                let mut finger =
-                    if a.host { Finger::Host(host_tx.clone()) } else { Finger::uinput((mode.width, mode.height))? };
-                let mut taps = a.taps.clone();
-                taps.sort_by(|x, y| x.0.total_cmp(&y.0));
-                std::thread::spawn(move || {
-                    let from = std::time::Instant::now();
-                    for (at, x, y) in taps {
-                        std::thread::sleep(Duration::from_secs_f64(at).saturating_sub(from.elapsed()));
-                        if let Err(e) = finger.tap((x, y)) {
-                            println!("tap      {e}");
+                // Images of buffers gone before this frame: no frame from now on reads them.
+                for i in gpu.graveyard.take() {
+                    ctx.drop_image(i);
+                }
+                if shoot {
+                    let rgba = screen.shot().map(|mut rgba| {
+                        if screen.bgr() {
+                            rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
                         }
+                        std::sync::Arc::new(rgba)
+                    });
+                    for s in asks.drain(..) {
+                        answer_shot(s, rgba.clone().map(|px| (mode.width, mode.height, px)));
                     }
-                });
-            }
-            if drawn == 1 && a.script {
-                let (finger, seen) = if a.host {
-                    (Finger::Host(host_tx.clone()), None)
-                } else {
-                    (Finger::uinput((mode.width, mode.height))?, seen_rx.take())
-                };
-                script = Some(match a.play.as_ref().or(a.apps.first().map(|p| &p.0)) {
-                    None => play(&ui, finger, seen, (mode.width, mode.height))?,
-                    Some(tile) => play_app(&ui, finger, seen, tile, nodes.clone(), (a.keep, a.pick, a.watch))?,
-                });
+                    if file_due {
+                        let (_, path) = shots.remove(0);
+                        let rgba = rgba?;
+                        std::fs::write(&path, pngw::encode(mode.width, mode.height, &rgba))
+                            .map_err(|e| e.to_string())?;
+                        println!("shot     {path} at {secs:.2} s");
+                    }
+                }
+                if drawn == 1 && !a.taps.is_empty() {
+                    let mut finger =
+                        if a.host { Finger::Host(host_tx.clone()) } else { Finger::uinput((mode.width, mode.height))? };
+                    let mut taps = a.taps.clone();
+                    taps.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    std::thread::spawn(move || {
+                        let from = std::time::Instant::now();
+                        for (at, x, y) in taps {
+                            std::thread::sleep(Duration::from_secs_f64(at).saturating_sub(from.elapsed()));
+                            if let Err(e) = finger.tap((x, y)) {
+                                println!("tap      {e}");
+                            }
+                        }
+                    });
+                }
+                if drawn == 1 && a.script {
+                    let (finger, seen) = if a.host {
+                        (Finger::Host(host_tx.clone()), None)
+                    } else {
+                        (Finger::uinput((mode.width, mode.height))?, seen_rx.take())
+                    };
+                    script = Some(match a.play.as_ref().or(a.apps.first().map(|p| &p.0)) {
+                        None => play(&ui, finger, seen, (mode.width, mode.height))?,
+                        Some(tile) => play_app(&ui, finger, seen, tile, nodes.clone(), (a.keep, a.pick, a.watch))?,
+                    });
+                }
             }
         } else {
             // Nothing moves: sleep until input, the next minute, a shot or the end.

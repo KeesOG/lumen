@@ -331,6 +331,19 @@ impl Screen {
         Ok((0..h).flat_map(|y| src[y * pitch..][..w * 4].iter().copied()).collect())
     }
 
+    /// How long until the display's next vsync (ns), where the screen can tell (the composer path, from its vsync
+    /// times); None elsewhere. A caller with no new picture waits this long in place of a frame to pace it.
+    pub fn to_next_vsync(&self) -> Option<u64> {
+        let Path::Composer(h) = &self.path else { return None };
+        let period = h.presenter.period_ns();
+        let (seen, last) = composer::vsync();
+        if seen == 0 || period == 0 || last <= 0 {
+            return None;
+        }
+        let since = lsys::monotonic_ns().saturating_sub(last as u64);
+        Some(period - since % period)
+    }
+
     /// Composer counters: (presents, without validate, composed by the composer, vsyncs); None on other paths.
     pub fn composer_counts(&self) -> Option<(u64, u64, u64, u64)> {
         match &self.path {

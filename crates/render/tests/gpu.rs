@@ -1018,3 +1018,32 @@ fn shot_without_pane(ctx: &Context, screen: &mut Screen) -> Vec<u8> {
     let mut r = Gles::new(ctx).unwrap();
     draw(ctx, screen, &mut r, &s, None).1
 }
+
+#[test]
+fn a_thin_bright_line_behind_frosted_glass_blurs_to_one_soft_hump_not_copies() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let mut s = Scene::new(Mode::Beautiful);
+    s.add([0.0, 0.0], [W as f32, H as f32], Paint::Card { color: [0.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    // A status bar's thin icon stroke: 3 px of white, at a place that is no multiple of the backdrop's texels.
+    s.add([181.0, 0.0], [3.0, H as f32], Paint::Card { color: [1.0, 1.0, 1.0, 1.0], radius: 0.0, elevation: 0.0 });
+    // The quick panel's frost, no lens, no tint: only the blur shows.
+    let glass = Paint::Glass { radius: 0.0, tint: [0.0, 0.0, 0.0, 0.0], blur: 32.0, bend: 0.0 };
+    s.add([40.0, 200.0], [280.0, 240.0], glass);
+    s.light = [0.0, 0.0];
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    let row: Vec<i32> = (60..300).map(|x| px(&shot, x, 320)[0] as i32).collect();
+    let (peak, top) = row.iter().enumerate().max_by_key(|(_, v)| **v).map(|(i, v)| (i, *v)).unwrap();
+    assert!(top > row[0] + 16 && top < 200, "a soft hump, neither gone nor sharp: {top} over {}", row[0]);
+    // Falling away from the top on both sides (1 level of rounding allowed): one hump.
+    for w in row[peak..]
+        .windows(2)
+        .chain(row[..=peak].windows(2).map(|w| [w[1], w[0]]).collect::<Vec<_>>().iter().map(|a| &a[..]))
+    {
+        assert!(w[1] <= w[0] + 1, "a second hump beside the first (copies): {row:?}");
+    }
+}

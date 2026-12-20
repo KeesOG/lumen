@@ -141,10 +141,29 @@ void main() {
   o = u_bgr > 0.5 ? t.bgra : t;
 }";
 
+/// A layer drawn small into a glass pane's backdrop (at 1/down): four filtered reads `u_spread` apart around each
+/// texel's middle, so it averages its whole footprint, not the 2 x 2 pixels one read takes. With one read, thin
+/// bright things (the status bar's icons) were hit or missed: blocks, streaks behind the glass and a shimmer when
+/// they move. The reads stay in the layer's slot (`u_rect`: its rim of 1 transparent texel included).
+const FS_DOWN: &str = "#version 300 es
+precision mediump float;
+uniform sampler2D u_tex; uniform float u_opacity; uniform highp vec2 u_spread; uniform highp vec4 u_rect;
+in highp vec2 v_uv;
+out vec4 o;
+void main() {
+  vec4 t = texture(u_tex, clamp(v_uv + vec2(-u_spread.x, -u_spread.y), u_rect.xy, u_rect.zw));
+  t += texture(u_tex, clamp(v_uv + vec2(u_spread.x, -u_spread.y), u_rect.xy, u_rect.zw));
+  t += texture(u_tex, clamp(v_uv + vec2(-u_spread.x, u_spread.y), u_rect.xy, u_rect.zw));
+  t += texture(u_tex, clamp(v_uv + vec2(u_spread.x, u_spread.y), u_rect.xy, u_rect.zw));
+  o = t * (0.25 * u_opacity);
+}";
+
 /// The whole blur in one pass (G2.6: on a tile-based GPU each pass into a target costs ~1.4 ms on the GE8320, so
-/// one 2D pass replaces four separable ones): 25 filtered fetches, each the 9-tap Gaussian's pair weights on both
-/// axes, spread by √2 so it blurs as far as two separable passes there and back did. Over a whole small target:
-/// what lies behind a glass pane, at a fraction of its size.
+/// one 2D pass replaces four separable ones): the 9-tap Gaussian (binomial, sigma 2 texels) on both axes, as 5 x 5
+/// filtered fetches, each between the two texels it weighs. (Spread by √2 to blur further, its reads skipped
+/// texels: a small bright thing came out as separate copies, streaks behind the glass. A wider blur now takes
+/// bigger texels, `glass_down`, which also costs less; a 13-tap kernel in 7 x 7 fetches cost 3 ms more a frame.)
+/// Over a whole small target: what lies behind a glass pane, at a fraction of its size.
 const FS_BLUR: &str = "#version 300 es
 precision mediump float;
 uniform sampler2D u_tex; uniform vec2 u_step; uniform vec2 u_inv; uniform vec4 u_lim;
@@ -153,7 +172,7 @@ const float OFF[5] = float[5](-3.2307692308, -1.3846153846, 0.0, 1.3846153846, 3
 const float W[5] = float[5](0.0702702703, 0.3162162162, 0.2270270270, 0.3162162162, 0.0702702703);
 void main() {
   vec2 uv = gl_FragCoord.xy * u_inv;
-  vec2 s = u_step * 1.4142135624;
+  vec2 s = u_step;
   vec4 acc = vec4(0.0);
   for (int j = 0; j < 5; j++) {
     for (int i = 0; i < 5; i++) {
@@ -560,6 +579,14 @@ impl Atlas {
     }
 }
 
+struct DownProg {
+    prog: GLuint,
+    size: GLint,
+    opacity: GLint,
+    spread: GLint,
+    rect: GLint,
+}
+
 struct BlurProg {
     prog: GLuint,
     step: GLint,
@@ -630,9 +657,10 @@ impl Fold {
     }
 }
 
-/// Screen pixels per backdrop texel for a blur of `blur` pixels: a softer blur needs fewer texels.
+/// Screen pixels per backdrop texel for a blur of `blur` pixels: a softer blur needs fewer texels. The blur pass
+/// spreads 2 texels (sigma), so a texel of blur/2.83 pixels blurs blur·0.71 pixels, as far as before.
 fn glass_down(blur: f32) -> f32 {
-    (blur / 4.0).floor().clamp(2.0, 8.0)
+    (blur / 2.83).floor().clamp(2.0, 12.0)
 }
 
 struct Compose {
@@ -663,6 +691,7 @@ pub struct Gles {
     /// The same uniforms, for a pane's middle ([`FS_GLASS_INNER`]).
     glass_inner: GlassProg,
     glass_edge: GlassProg,
+    down_prog: DownProg,
     /// Whether straight edges take [`FS_GLASS_EDGE`] (off only to test that it draws what the full shader does).
     edge_shader: bool,
     panes: HashMap<LayerId, Pane>,
@@ -800,6 +829,14 @@ impl Gles {
             (gl.glVertexAttribPointer)(1, 2, c::FLOAT, 0, 16, 8 as *const _);
             (gl.glBindVertexArray)(0);
         }
+        let dp = ctx.program(VS_COMPOSE, FS_DOWN, &["a_pos", "a_uv"])?;
+        let down_prog = DownProg {
+            prog: dp,
+            size: uni(dp, "u_size"),
+            opacity: uni(dp, "u_opacity"),
+            spread: uni(dp, "u_spread"),
+            rect: uni(dp, "u_rect"),
+        };
         let b = ctx.program(VS_FULL, FS_BLUR, &[])?;
         let blur = BlurProg { prog: b, step: uni(b, "u_step"), inv: uni(b, "u_inv"), lim: uni(b, "u_lim") };
         let glass_prog = |fs: &str| -> Result<GlassProg, String> {
@@ -847,6 +884,7 @@ impl Gles {
             glass,
             glass_inner,
             glass_edge,
+            down_prog,
             edge_shader: true,
             panes: HashMap::new(),
             spare: vec![],
@@ -1404,7 +1442,8 @@ impl Gles {
                 }
                 // The layers under it, composed into its region at 1/down.
                 let mut verts: Vec<f32> = vec![];
-                let mut parts = vec![]; // (texture, opacity, first vertex, vertices)
+                // (texture, opacity, spread, slot rect, first vertex): each its own draw (its own slot).
+                let mut parts = vec![];
                 for (uid, u, e) in &under {
                     let Some(cc) = self.cache.get(uid) else { continue };
                     let (su, sv) = (cc.used[0] / e.w / cc.tw as f32, cc.used[1] / e.h / cc.th as f32);
@@ -1413,30 +1452,37 @@ impl Gles {
                     if p.is_empty() || e.w <= 0.0 || e.h <= 0.0 {
                         continue;
                     }
+                    // Out to whole backdrop pixels: a layer thinner than one (a status bar icon's stroke at 1/8)
+                    // covered no pixel's middle and was not drawn, or drawn whole where it did: gone or a hard
+                    // block, flickering as it moved. Past its slot the reads find the transparent rim.
+                    let (fx0, fy0) = ((p.x - region.x) / down, (p.y - region.y) / down);
+                    let (fx1, fy1) = (fx0 + p.w / down, fy0 + p.h / down);
+                    let (x0, y0, x1, y1) = (fx0.floor(), fy0.floor(), fx1.ceil(), fy1.ceil());
                     let (u0, v0) = (ou + (p.x - e.x) * su, ov + (p.y - e.y) * sv);
-                    let (u1, v1) = (u0 + p.w * su, v0 + p.h * sv);
-                    let (x0, y0) = ((p.x - region.x) / down, (p.y - region.y) / down);
-                    let (x1, y1) = (x0 + p.w / down, y0 + p.h / down);
+                    let (u0, v0) = (u0 - (fx0 - x0) * down * su, v0 - (fy0 - y0) * down * sv);
+                    let (u1, v1) = (u0 + (x1 - x0) * down * su, v0 + (y1 - y0) * down * sv);
                     let first = (verts.len() / 4) as i32;
                     #[rustfmt::skip]
                     verts.extend_from_slice(&[
                         x0, y0, u0, v0,  x1, y0, u1, v0,  x0, y1, u0, v1,
                         x1, y0, u1, v0,  x1, y1, u1, v1,  x0, y1, u0, v1,
                     ]);
-                    // A layer on the same page and opacity right after the one before joins its draw (each GL call
-                    // costs the driver processor time).
-                    match parts.last_mut() {
-                        Some((tex, opacity, f, n)) if *tex == cc.tex && *opacity == u.opacity && *f + *n == first => {
-                            *n += 6;
-                        }
-                        _ => parts.push((cc.tex, u.opacity, first, 6)),
-                    }
+                    // Reads a quarter of a backdrop texel each way: four of them cover its footprint.
+                    let spread = [0.25 * down * su, 0.25 * down * sv];
+                    let (tw, th) = (cc.tw as f32, cc.th as f32);
+                    let rect = [
+                        (cc.x as f32 - 0.5) / tw,
+                        (cc.y as f32 - 0.5) / th,
+                        (cc.x as f32 + cc.used[0] + 0.5) / tw,
+                        (cc.y as f32 + cc.used[1] + 0.5) / th,
+                    ];
+                    parts.push((cc.tex, u.opacity, spread, rect, first));
                 }
                 let gl = self.gl;
                 self.made = self.made.saturating_add(1);
                 let Some(pane) = self.panes.get_mut(&id) else { continue };
                 (pane.key, pane.region, pane.w, pane.h, pane.down) = (key, region, w, h, down);
-                let (k, b) = (&self.compose, &self.blur);
+                let (k, b, dp) = (&self.compose, &self.blur, &self.down_prog);
                 let (cw, ch) = (pane.cap[0] as f32, pane.cap[1] as f32);
                 // SAFETY: GL calls on the current context; the pane's textures and framebuffers, the compose
                 // program and buffer are this backend's, and `verts` outlives the upload.
@@ -1450,15 +1496,16 @@ impl Gles {
                     (gl.glBindBuffer)(c::ARRAY_BUFFER, k.vbo);
                     let bytes = (verts.len() * 4) as isize;
                     (gl.glBufferData)(c::ARRAY_BUFFER, bytes, verts.as_ptr().cast(), c::STREAM_DRAW);
-                    (gl.glUseProgram)(k.prog);
-                    (gl.glUniform2f)(k.size, w as f32, h as f32);
-                    (gl.glUniform1f)(k.bgr, 0.0);
+                    (gl.glUseProgram)(dp.prog);
+                    (gl.glUniform2f)(dp.size, w as f32, h as f32);
                     (gl.glEnable)(c::BLEND);
                     (gl.glBlendFunc)(c::ONE, c::ONE_MINUS_SRC_ALPHA);
-                    for (tex, opacity, first, n) in parts {
+                    for (tex, opacity, spread, rect, first) in parts {
                         (gl.glBindTexture)(c::TEXTURE_2D, tex);
-                        (gl.glUniform1f)(k.opacity, opacity);
-                        (gl.glDrawArrays)(c::TRIANGLES, first, n);
+                        (gl.glUniform1f)(dp.opacity, opacity);
+                        (gl.glUniform2f)(dp.spread, spread[0], spread[1]);
+                        (gl.glUniform4f)(dp.rect, rect[0], rect[1], rect[2], rect[3]);
+                        (gl.glDrawArrays)(c::TRIANGLES, first, 6);
                     }
                     // Blurred in one pass: 1 -> 0.
                     (gl.glDisable)(c::BLEND);

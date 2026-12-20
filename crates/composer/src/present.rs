@@ -80,6 +80,11 @@ impl Presenter {
         })
     }
 
+    /// The display's refresh period (ns), as the composer reported it.
+    pub fn period_ns(&self) -> u64 {
+        self.period_ns
+    }
+
     /// Show `buf` once `acquire` (a GPU fence, taken; -1: ready now) signals. Waits for the frame before to be on
     /// the glass (one frame in flight: the display paces the caller). Returns when the buffer shown before is free:
     /// its release fence (ours; -1: free now).

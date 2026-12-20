@@ -650,19 +650,33 @@ pub struct History {
     before: Vec<Drawn>,
     /// Newest last; each frame's damage against the frame before it.
     frames: std::collections::VecDeque<Vec<Rect>>,
+    /// Whether the last frame noted changed nothing on screen.
+    unchanged: bool,
 }
 
 /// Buffer ages beyond this redraw everything (screens rotate at most 3–4 buffers).
 const MAX_AGE: usize = 4;
 
 impl History {
+    /// Whether the frame last given to [`History::clip`] looks exactly like the one before: it need not be drawn or
+    /// shown (a present per vsync of the same picture costs the composer and the battery for nothing).
+    pub fn unchanged(&self) -> bool {
+        self.unchanged
+    }
+
     /// Notes this frame of `scene` and returns what to redraw in a buffer `age` frames old: `None` = everything
     /// (unknown age, too old, or all of the screen); `Some(rects)` (maybe empty: nothing changed).
     pub fn clip(&mut self, scene: &Scene, screen: Rect, age: u32) -> Option<Vec<Rect>> {
         let now = scene.record();
         let d = damage(&self.before, &now, screen);
         self.before = now;
-        self.frames.push_back(d);
+        // A frame that changes nothing is not noted: one not shown (see `unchanged`) leaves every buffer as it was,
+        // and one shown anyway only makes the damage of older buffers reach one frame further back (more, never
+        // less, is redrawn).
+        self.unchanged = d.is_empty();
+        if !self.unchanged {
+            self.frames.push_back(d);
+        }
         while self.frames.len() > MAX_AGE {
             self.frames.pop_front();
         }
@@ -870,12 +884,34 @@ mod tests {
     }
 
     #[test]
+    fn frames_not_shown_because_nothing_changed_leave_the_buffers_damage_right() {
+        let mut s = Scene::new(Mode::Minimal);
+        let a = s.add([0.0, 0.0], [10.0, 10.0], card(0.0));
+        let mut h = History::default();
+        h.clip(&s, SCREEN, 0);
+        s.place(a).unwrap().at = [100.0, 0.0];
+        let moved = h.clip(&s, SCREEN, 1).unwrap();
+        assert!(!h.unchanged() && !moved.is_empty());
+        // Three frames with nothing new: not shown, so the buffers are as they were.
+        for _ in 0..3 {
+            h.clip(&s, SCREEN, 1);
+            assert!(h.unchanged());
+        }
+        // Then a change: the buffer two frames old (before the move) still gets the move redrawn.
+        s.place(a).unwrap().at = [300.0, 0.0];
+        let d = h.clip(&s, SCREEN, 2).unwrap();
+        assert!(d.iter().any(|r| r.contains(&Rect::new(0.0, 0.0, 10.0, 10.0))), "the first move's old place: {d:?}");
+        assert!(d.iter().any(|r| r.contains(&Rect::new(300.0, 0.0, 10.0, 10.0))), "the new place: {d:?}");
+    }
+
+    #[test]
     fn history_redraws_what_an_old_buffer_missed() {
         let mut s = Scene::new(Mode::Minimal);
         let a = s.add([0.0, 0.0], [10.0, 10.0], card(0.0));
         let mut h = History::default();
         assert_eq!(h.clip(&s, SCREEN, 0), None, "first frame: everything");
-        assert_eq!(h.clip(&s, SCREEN, 1), Some(vec![]), "nothing changed");
+        h.clip(&s, SCREEN, 1);
+        assert!(h.unchanged(), "nothing changed: not drawn, not shown");
         s.place(a).unwrap().at = [100.0, 0.0];
         assert_eq!(h.clip(&s, SCREEN, 1).unwrap().len(), 2);
         s.place(a).unwrap().at = [200.0, 0.0];
