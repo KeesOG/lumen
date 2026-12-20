@@ -101,6 +101,32 @@ pub fn read_plain_under(root: &std::path::Path, parts: &[&str], most: u64) -> io
     }
 }
 
+/// Has the kernel ask a silent peer of this TCP connection whether it is still there: after `idle` seconds
+/// without traffic, every `every` seconds, and ends the connection after `tries` unanswered questions (reads
+/// and writes then fail). Without it a connection whose other end vanished (a computer that went to sleep)
+/// stays open for ever.
+pub fn tcp_keepalive(fd: &impl std::os::fd::AsRawFd, idle: u32, every: u32, tries: u32) -> io::Result<()> {
+    const SOL_SOCKET: i32 = 1;
+    const SO_KEEPALIVE: i32 = 9;
+    const IPPROTO_TCP: i32 = 6;
+    const TCP_KEEPIDLE: i32 = 4;
+    const TCP_KEEPINTVL: i32 = 5;
+    const TCP_KEEPCNT: i32 = 6;
+    for (level, name, value) in [
+        (IPPROTO_TCP, TCP_KEEPIDLE, idle),
+        (IPPROTO_TCP, TCP_KEEPINTVL, every),
+        (IPPROTO_TCP, TCP_KEEPCNT, tries),
+        (SOL_SOCKET, SO_KEEPALIVE, 1),
+    ] {
+        let value = value as i32;
+        // SAFETY: a descriptor the caller holds open; the value is 4 valid bytes for the call.
+        if unsafe { setsockopt(fd.as_raw_fd(), level, name, (&raw const value).cast(), 4) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// [`open_plain`], then the whole file when it is at most `most` bytes (an error past that).
 pub fn read_plain(path: &std::path::Path, most: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
@@ -968,6 +994,15 @@ pub fn sealed_memory(name: &str, size: u64) -> io::Result<std::os::fd::OwnedFd> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_silent_peer_is_asked_and_only_a_tcp_socket_can_be() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        super::tcp_keepalive(&c, 30, 10, 3).unwrap();
+        let u = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        assert!(super::tcp_keepalive(&u, 30, 10, 3).is_err());
+    }
+
     #[test]
     fn a_link_in_a_folders_place_is_not_followed() {
         let dir = std::env::temp_dir().join(format!("lsys-under-{}", std::process::id()));

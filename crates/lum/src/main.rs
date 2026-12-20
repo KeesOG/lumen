@@ -322,7 +322,7 @@ fn flash(tcp: Option<String>, part: &str, img: &str, opts: &[&str]) -> i32 {
     let opt = |name: &str| opts.iter().position(|o| *o == name).and_then(|i| opts.get(i + 1)).copied();
     let data = std::fs::read(img).unwrap_or_else(|e| die(format!("{img}: {e}")));
     let dev = format!("/dev/block/by-name/{part}");
-    let mut c = connect(tcp);
+    let mut c = connect(tcp.clone());
     if let Some(bak) = opt("--backup") {
         let mut f = File::create(bak).unwrap_or_else(|e| die(format!("{bak}: {e}")));
         if call(&mut c, &["pull", &dev], None, &mut f) != 0 {
@@ -331,16 +331,37 @@ fn flash(tcp: Option<String>, part: &str, img: &str, opts: &[&str]) -> i32 {
         eprintln!("backup  {bak} ({} MiB)", f.metadata().map(|m| m.len() >> 20).unwrap_or(0));
     }
     let t = lsys::now_ns();
-    if call(&mut c, &["write", &dev], Some(Box::new(std::io::Cursor::new(data.clone()))), &mut io::sink()) != 0 {
-        die("write failed");
-    }
-    let mut back = Vec::new();
-    if call(&mut c, &["pull", &dev, &data.len().to_string()], None, &mut back) != 0 || back != data {
-        die(format!("read-back of {part} differs from {img}: restore the backup"));
+    // Whole or not at all, where the image is small enough for it: the phone takes the image, checks it against
+    // this hash, and only then writes and reads it back itself. A link that drops (Wi-Fi) leaves the partition
+    // as it was. An older bridge does not know the service (status 127): then the streamed way.
+    let staged = if data.len() as u64 <= lumproto::STAGED_MOST {
+        let (len, hash) = (data.len().to_string(), lumproto::image_hash(&data));
+        let words = ["flash", dev.as_str(), len.as_str(), hash.as_str()];
+        match call(&mut c, &words, Some(Box::new(std::io::Cursor::new(data.clone()))), &mut io::sink()) {
+            0 => true,
+            127 => {
+                eprintln!("flash   the phone's bridge has no whole-image write yet: streaming (keep the link up)");
+                c = connect(tcp.clone());
+                false
+            }
+            _ => die("flash failed"),
+        }
+    } else {
+        false
+    };
+    if !staged {
+        if call(&mut c, &["write", &dev], Some(Box::new(std::io::Cursor::new(data.clone()))), &mut io::sink()) != 0 {
+            die("write failed");
+        }
+        let mut back = Vec::new();
+        if call(&mut c, &["pull", &dev, &data.len().to_string()], None, &mut back) != 0 || back != data {
+            die(format!("read-back of {part} differs from {img}: restore the backup"));
+        }
     }
     eprintln!(
-        "flashed {part}: {} KiB, read back identical ({:.1} s)",
+        "flashed {part}: {} KiB, read back identical{} ({:.1} s)",
         data.len() / 1024,
+        if staged { " on the phone, written whole" } else { "" },
         (lsys::now_ns() - t) as f64 / 1e9
     );
     match opt("--reboot") {

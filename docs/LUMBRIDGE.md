@@ -53,6 +53,13 @@ computer over one cable; a network reaches everyone on it, so:
   different exchange with each side, so a signature passed along does not verify.
 - Before a computer has signed in: 8 s to speak, at most 4 such sessions at once, and while no computer is
   approved every connection is closed unread.
+- The phone stays awake for as long as a session lasts (the kernel's wakeup source of an epoll event, no
+  maker's interface): asleep it is woken to receive, not to send an answer it owes. A computer that vanished
+  is noticed by the kernel's keep-alive within a minute. A debug image stays awake for as long as the port
+  listens, as with a cable in (AUDIT O8: until the Wi-Fi driver is told what may wake the phone).
+- Writing a partition over a link that may drop: `lum flash` sends images up to 96 MiB to the `flash`
+  service, which writes nothing until the whole image arrived and its SHA-256 matches, then writes and reads
+  back on the phone. The streamed `write` stays for larger images (use a cable for those).
 - Not built: the phone has no key of its own, so the computer does not know which phone answered (a false
   phone on the network could take what is pushed to it). Approving a computer needs USB or the phone's Settings.
 Measured on the reference phone (2026-12-20): 8 MiB there and back identical in 2.3 s; `boot` written and read

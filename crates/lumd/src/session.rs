@@ -177,7 +177,8 @@ pub fn run(
             Kind::Open if crate::setup::active() && !crate::setup::is_request(&f.payload) => {
                 exit(&out, f.stream, 1, "set-up mode: this phone takes only Lumen's programs image now (D105)");
             }
-            Kind::Open if !authed && !open && !crate::setup::active() => {
+            // Set-up mode lets any computer in at the USB port only: a session from the network signs in always.
+            Kind::Open if !authed && !open && (net.is_some() || !crate::setup::active()) => {
                 exit(&out, f.stream, 1, "not authenticated: the bridge needs an approved computer (D62)");
             }
             Kind::Open => {
@@ -226,6 +227,7 @@ fn serve(words: Vec<String>, id: u32, rx: Receiver<Frame>, out: Out) {
         ("run", [_, ..]) => run_cmd(&args, id, rx, &out),
         ("push", [path, mode]) => push(path, mode, id, rx, &out),
         ("write", [path]) => write_in_place(path, id, rx, &out),
+        ("flash", [path, len, hash]) => write_staged(path, len, hash, id, rx, &out),
         ("logs", _) => logs(id, rx, &out),
         ("input", []) => input_events(None, id, rx, &out),
         ("input", [recent]) => input_events(Some(recent), id, rx, &out),
@@ -235,10 +237,13 @@ fn serve(words: Vec<String>, id: u32, rx: Receiver<Frame>, out: Out) {
 
 fn serve_no_input(service: &str, args: &[&str], id: u32, out: &Out) {
     match service {
-        "pull" if args.len() == 1 => pull(args[0], None, id, out),
-        "pull" if args.len() == 2 => match args[1].parse() {
-            Ok(n) => pull(args[0], Some(n), id, out),
-            Err(_) => exit(out, id, 2, "pull: bad length"),
+        "pull" if matches!(args.len(), 1 | 2) => match args {
+            [path] => pull(path, None, id, out),
+            [path, n] => match n.parse() {
+                Ok(n) => pull(path, Some(n), id, out),
+                Err(_) => exit(out, id, 2, "pull: bad length"),
+            },
+            _ => {}
         },
         // The shell's own frame first (it hands frames to the composer without a copy, so the framebuffer shows
         // something older); the framebuffer when no shell answers (the PIN screen, a test run without one).
@@ -333,6 +338,7 @@ fn cat(paths: &[&str], id: u32, out: &Out) {
 }
 
 fn run_cmd(argv: &[&str], id: u32, rx: Receiver<Frame>, out: &Out) {
+    let Some((program, its_args)) = argv.split_first() else { return exit(out, id, 2, "run: no command") };
     if let ["cat", paths @ ..] = argv
         && !paths.is_empty()
     {
@@ -341,37 +347,38 @@ fn run_cmd(argv: &[&str], id: u32, rx: Receiver<Frame>, out: &Out) {
     if let Some(r) = builtins::run(argv) {
         let (status, stdout, stderr) = match r {
             Ok(text) => (0, text, String::new()),
-            Err(e) => (1, String::new(), format!("{}: {e}\n", argv[0])),
+            Err(e) => (1, String::new(), format!("{program}: {e}\n")),
         };
         let _ = send(out, Kind::Data, id, stdout.as_bytes());
         let _ = send(out, Kind::Err, id, stderr.as_bytes());
         return exit(out, id, status, "");
     }
-    let mut child = match Command::new(argv[0])
-        .args(&argv[1..])
+    let mut child = match Command::new(program)
+        .args(its_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => return exit(out, id, 127, &format!("{}: {e}", argv[0])),
+        Err(e) => return exit(out, id, 127, &format!("{program}: {e}")),
     };
     let pid = child.id() as i32;
-    let pump = |mut r: Box<dyn Read + Send>, kind: Kind| {
+    let pump = |r: Option<Box<dyn Read + Send>>, kind: Kind| {
         let out = out.clone();
         thread::spawn(move || {
+            let Some(mut r) = r else { return };
             let mut buf = vec![0u8; CHUNK];
             while let Ok(n @ 1..) = r.read(&mut buf) {
-                if send(&out, kind, id, &buf[..n]).is_err() {
+                if send(&out, kind, id, buf.get(..n).unwrap_or_default()).is_err() {
                     break;
                 }
             }
         })
     };
     let pumps = [
-        pump(Box::new(child.stdout.take().expect("piped")), Kind::Data),
-        pump(Box::new(child.stderr.take().expect("piped")), Kind::Err),
+        pump(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>), Kind::Data),
+        pump(child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>), Kind::Err),
     ];
     let mut stdin = child.stdin.take();
     let done = Arc::new(AtomicBool::new(false));
@@ -452,7 +459,7 @@ fn pull(path: &str, limit: Option<u64>, id: u32, out: &Out) {
             if n == 0 {
                 return Ok(());
             }
-            send(out, Kind::Data, id, &buf[..n])?;
+            send(out, Kind::Data, id, buf.get(..n).unwrap_or_default())?;
         }
     })();
     match r {
@@ -472,14 +479,104 @@ fn partition_of(path: &str) -> Option<String> {
     ev.lines().find_map(|l| l.strip_prefix("PARTNAME=")).map(str::to_string)
 }
 
-/// Writes DATA into an existing file or block device in place (no temp file, no truncation), then syncs.
-fn write_in_place(path: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
+/// Err when `path` is a partition the bridge may not write (a plain file passes).
+fn may_write(path: &str) -> Result<(), String> {
     let is_block = fs::metadata(path).map(|m| std::os::unix::fs::FileTypeExt::is_block_device(&m.file_type()));
     if let Ok(true) = is_block {
         match partition_of(path) {
             Some(p) if WRITABLE_PARTITIONS.contains(&p.as_str()) => {}
-            p => return exit(out, id, 1, &format!("write: {path} ({p:?}) is not a writable partition")),
+            p => return Err(format!("{path} ({p:?}) is not a writable partition")),
         }
+    }
+    Ok(())
+}
+
+/// A partition written whole or not at all, for a link that may drop (a network): the image is taken into memory
+/// first, its length and SHA-256 are checked against what the computer announced, and only then is it written,
+/// synced and read back, all on the phone. A link lost half-way leaves the partition as it was; the streamed
+/// `write` would leave it half new, and a phone with one boot slot would not start again.
+fn write_staged(path: &str, len: &str, hash: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
+    if let Err(e) = may_write(path) {
+        return exit(out, id, 1, &format!("flash: {e}"));
+    }
+    let image = match staged(path, len, hash, &rx) {
+        Ok(i) => i,
+        Err(e) => return exit(out, id, 1, &format!("flash: {e}: nothing written")),
+    };
+    match write_checked(path, &image) {
+        Ok(()) => exit(out, id, 0, &format!("{} bytes written to {path} and read back identical", image.len())),
+        Err(e) => exit(out, id, 1, &format!("flash: {path}: {e} (PARTLY WRITTEN: write it again before a restart)")),
+    }
+}
+
+/// The whole announced image from the stream, or why not (nothing is written here). The length and the stream
+/// are the computer's (foreign): memory is reserved only for a length that fits the target and the limit.
+fn staged(path: &str, len: &str, hash: &str, rx: &Receiver<Frame>) -> Result<Vec<u8>, String> {
+    use std::io::{Seek, SeekFrom};
+    let len: u64 = len.parse().map_err(|_| "bad length".to_string())?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad hash".into());
+    }
+    if len == 0 || len > lumproto::STAGED_MOST {
+        return Err(format!("{len} bytes is not a size this service takes (1 to {})", lumproto::STAGED_MOST));
+    }
+    let room = File::open(path).and_then(|mut f| f.seek(SeekFrom::End(0))).map_err(|e| format!("{path}: {e}"))?;
+    if len > room {
+        return Err(format!("{len} bytes do not fit {path} ({room} bytes)"));
+    }
+    let want = usize::try_from(len).map_err(|_| "bad length".to_string())?;
+    let mut image = Vec::new();
+    image.try_reserve_exact(want).map_err(|_| "no memory for the image".to_string())?;
+    let mut whole = false;
+    for fr in rx {
+        match fr.kind {
+            Kind::Data => {
+                if fr.payload.len() > want.saturating_sub(image.len()) {
+                    return Err("more bytes than announced".into());
+                }
+                image.extend_from_slice(&fr.payload);
+            }
+            Kind::Eof => {
+                whole = true;
+                break;
+            }
+            Kind::Kill => return Err("cancelled".into()),
+            _ => {}
+        }
+    }
+    if !whole {
+        return Err("the computer went away half-way".into());
+    }
+    if image.len() != want || !lumproto::image_hash(&image).eq_ignore_ascii_case(hash) {
+        return Err("what arrived is not the announced image".into());
+    }
+    Ok(image)
+}
+
+/// Writes `image` at the start of `path`, syncs, and reads it back.
+fn write_checked(path: &str, image: &[u8]) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    // init holds every partition but Lumen's data read-only in the kernel: lifted for this write only.
+    let _held = lsys::block_writable(path)?;
+    let mut f = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    f.write_all(image)?;
+    f.sync_all()?;
+    f.seek(SeekFrom::Start(0))?;
+    let mut back = vec![0u8; CHUNK];
+    for part in image.chunks(CHUNK) {
+        let got = back.get_mut(..part.len()).ok_or_else(|| io::Error::other("buffer"))?;
+        f.read_exact(got)?;
+        if got != part {
+            return Err(io::Error::other("read back differs from what was written"));
+        }
+    }
+    Ok(())
+}
+
+/// Writes DATA into an existing file or block device in place (no temp file, no truncation), then syncs.
+fn write_in_place(path: &str, id: u32, rx: Receiver<Frame>, out: &Out) {
+    if let Err(e) = may_write(path) {
+        return exit(out, id, 1, &format!("write: {e}"));
     }
     let r = (|| -> io::Result<u64> {
         // init holds every partition but Lumen's data read-only in the kernel: lifted for this write only.
@@ -527,7 +624,7 @@ fn logs(id: u32, rx: Receiver<Frame>, out: &Out) {
                         if stop.load(Ordering::Acquire) {
                             break;
                         }
-                        let line = builtins::kmsg_line(&buf[..n]);
+                        let line = builtins::kmsg_line(buf.get(..n).unwrap_or_default());
                         if send(&out, Kind::Data, id, line.as_bytes()).is_err() {
                             break;
                         }
@@ -570,22 +667,27 @@ fn input_events(recent_ms: Option<&str>, id: u32, rx: Receiver<Frame>, out: &Out
     }
 }
 
-/// Box filter by an integer factor (screenshots for agents need fewer pixels than the panel has).
+/// Box filter by an integer factor (screenshots for agents need fewer pixels than the panel has). The frame is
+/// another program's (the shell's): the factor never makes a side zero, and a frame shorter than its size says
+/// is taken as black where it ends.
 fn downscale(w: u32, h: u32, rgba: &[u8], k: u32) -> (u32, u32, Vec<u8>) {
-    if k == 1 {
+    let k = k.min(w).min(h);
+    if k <= 1 {
         return (w, h, rgba.to_vec());
     }
-    let (nw, nh, k) = (w / k, h / k, k as usize);
-    let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
+    let (nw, nh) = (w / k, h / k);
+    let (width, k) = (w as usize, k as usize);
+    let mut out = Vec::with_capacity((nw as usize).saturating_mul(nh as usize).saturating_mul(4));
     for y in 0..nh as usize {
         for x in 0..nw as usize {
             let mut acc = [0u32; 4];
             for dy in 0..k {
-                let row = (y * k + dy) * w as usize;
+                let row = (y * k + dy) * width;
                 for dx in 0..k {
                     let p = (row + x * k + dx) * 4;
-                    for c in 0..4 {
-                        acc[c] += rgba[p + c] as u32;
+                    let px = rgba.get(p..).and_then(|r| r.first_chunk::<4>()).unwrap_or(&[0; 4]);
+                    for (a, v) in acc.iter_mut().zip(px) {
+                        *a += u32::from(*v);
                     }
                 }
             }
@@ -663,6 +765,69 @@ mod session_tests {
         f.extend((0..STREAM_QUEUE * 3).map(|_| (Kind::Data, 1, vec![0u8; 16])));
         let out = session(&f);
         assert!(out.iter().any(|f| f.kind == Kind::Exit && f.stream == 1));
+    }
+
+    #[test]
+    fn a_staged_image_is_whole_and_the_announced_one_or_nothing_is_written() {
+        let path = std::env::temp_dir().join(format!("lumd-staged-{}", std::process::id()));
+        let old = vec![7u8; 4096];
+        fs::write(&path, &old).unwrap();
+        let p = path.to_str().unwrap();
+        let image: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
+        let hash = lumproto::image_hash(&image);
+        let frame = |kind, payload: &[u8]| Frame { kind, stream: 1, payload: payload.to_vec() };
+        let run = |len: &str, hash: &str, frames: Vec<Frame>| {
+            let (tx, rx) = sync_channel(64);
+            for f in frames {
+                tx.send(f).unwrap();
+            }
+            drop(tx);
+            staged(p, len, hash, &rx)
+        };
+        let good = || vec![frame(Kind::Data, &image[..1000]), frame(Kind::Data, &image[1000..]), frame(Kind::Eof, &[])];
+        assert_eq!(run("3000", &hash, good()).unwrap(), image);
+        assert_eq!(run("3000", &hash.to_uppercase(), good()).unwrap(), image);
+        // The computer went away, cancelled, sent too little, too much, or other bytes; or lied about the size.
+        let cut = vec![frame(Kind::Data, &image[..1000])];
+        assert!(run("3000", &hash, cut).unwrap_err().contains("went away"));
+        assert!(run("3000", &hash, vec![frame(Kind::Data, &image[..9]), frame(Kind::Kill, &[])]).is_err());
+        assert!(run("3000", &hash, vec![frame(Kind::Data, &image[..2999]), frame(Kind::Eof, &[])]).is_err());
+        let over = vec![frame(Kind::Data, &image), frame(Kind::Data, &[1]), frame(Kind::Eof, &[])];
+        assert!(run("3000", &hash, over).unwrap_err().contains("more bytes"));
+        let mut other = image.clone();
+        other[5] ^= 1;
+        assert!(run("3000", &hash, vec![frame(Kind::Data, &other), frame(Kind::Eof, &[])]).is_err());
+        for (len, hash) in [
+            ("0", &hash[..]),
+            ("x", &hash),
+            ("4097", &hash),
+            ("99999999999999", &hash),
+            ("3000", "zz"),
+            ("3000", &hash[1..]),
+        ] {
+            assert!(run(len, hash, good()).is_err(), "{len} {hash}");
+        }
+        assert!(staged("/nonexistent/lumd", "3000", &hash, &sync_channel(1).1).is_err());
+        assert_eq!(fs::read(&path).unwrap(), old, "nothing was written by any of these");
+        // The write itself: the image at the start, the rest as it was.
+        write_checked(p, &image).unwrap();
+        let now = fs::read(&path).unwrap();
+        assert_eq!((&now[..3000], &now[3000..]), (&image[..], &old[3000..]));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_frame_is_scaled_without_a_zero_side_or_a_read_past_its_end() {
+        let frame = |w: u32, h: u32| vec![200u8; (w * h * 4) as usize];
+        assert_eq!(downscale(8, 4, &frame(8, 4), 2), (4, 2, vec![200; 4 * 2 * 4]));
+        // A frame narrower than the factor: the factor gives way, no side becomes zero.
+        let (w, h, px) = downscale(3, 5, &frame(3, 5), 8);
+        assert_eq!((w, h, px.len()), (1, 1, 4));
+        assert_eq!(downscale(1, 9, &frame(1, 9), 4), (1, 9, frame(1, 9)));
+        // Fewer bytes than the size says: black where it ends, never a read past it.
+        let (w, h, px) = downscale(4, 4, &frame(4, 2), 2);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(px, [vec![200; 8], vec![0; 8]].concat());
     }
 
     #[test]

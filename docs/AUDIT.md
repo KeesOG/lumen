@@ -100,6 +100,20 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - **A26 A program that ended 5 times in 60 s stayed stopped until the next start of the phone** (the shell or
   the bridge: a dead phone). Asked, decided D119: started again after a wait that doubles from 1 s to 60 s,
   logged each time. Tests.
+- **A27 The bridge, now reading from the network, could be ended by a small frame**: a screenshot narrower
+  than the asked scale factor gave a side of zero (a panic in the image writer). The factor now gives way;
+  the bridge is under the no-panic lints; set-up mode lets any computer in at the USB port only. Tests.
+- **A28 A session over Wi-Fi stopped half-way when the phone went to sleep** (cable out, screen off): asleep
+  the phone is woken to receive, not to send, so a partition read back hung for ever (a write to `boot` was
+  left unverified; a fresh read showed it identical). A network session now holds the phone awake
+  (`lsys::event::Awake`, the kernel's own way), and a vanished computer is dropped by keep-alive. Proven on
+  the phone: no sleep attempt during a read; three 32 MiB reads complete.
+- **A29 A partition write over the bridge streamed straight into the partition**: a link lost half-way left
+  it half new, and a phone with one boot slot would not start again (seen coming: an install over weak Wi-Fi
+  hung, that time after the write). New `flash` service: the phone takes the whole image into memory, checks
+  its length and SHA-256 against what the computer announced, and only then writes, syncs and reads back
+  itself. `lum flash` uses it for images up to 96 MiB. Tests with cut, long, changed and cancelled streams.
+  **Not yet run on the phone** (the build with it is not installed: the Wi-Fi link was too poor to write).
 
 ## Read and found sound
 - S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and
@@ -112,6 +126,12 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   check, the key is erased at the 20th.
 
 ## Open (found, not fixed yet)
+- **O8 Wi-Fi and sleep (needs a design, ask first).** With the screen off and no cable the phone sleeps and
+  is woken again several times a second: the Wi-Fi driver is told nothing about what may wake the phone, so
+  every broadcast does, and the link is lost and joined again around those sleeps (measured: 41 sleeps in
+  100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's
+  wake-on-wireless interface first, a maker's driver command where a phone has only that), the lease clock
+  counted across sleep. Until then a debug image stays awake while its network bridge listens.
 - O1 `services.rs` (1,590 lines): restart rules, output handling and the HAL-on-demand path not read line by
   line in this audit.
 - O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's

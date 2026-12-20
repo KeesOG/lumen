@@ -46,7 +46,9 @@ pub fn descriptors() -> Vec<u8> {
     }
     d.extend_from_slice(&body);
     let len = d.len() as u32;
-    d[4..8].copy_from_slice(&len.to_le_bytes());
+    if let Some(at) = d.get_mut(4..8) {
+        at.copy_from_slice(&len.to_le_bytes());
+    }
     d
 }
 

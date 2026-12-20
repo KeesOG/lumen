@@ -19,10 +19,10 @@
   approved key signed into it. Commands, files, screenshots and `cargo xtask install` run over it.
 - A debug image can run without a PIN (D118; `.private/no-pin`): the phone returns on Wi-Fi by itself.
 ## Next, in order
-1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): init and what it links are read, 20 findings
-   fixed, the Wi-Fi daemon too. Next to read: render/gles, shell/ui, bootimg/installer, the rest of the
-   PIN and disk-key code.
-2. Open speed items: SHA-2/Argon2, text layout. Text shaping (D31 (3)). Keymaster `KeyGuard` (A2 step 3).
+1. The code audit (docs/AUDIT.md, "Audit 2026-12-20"): init, the Wi-Fi daemon and the bridge are read,
+   28 findings fixed. Next to read: render/gles, shell/ui, bootimg/installer, the rest of the PIN code.
+2. Wi-Fi and sleep (AUDIT O8, ask first): asleep the phone is woken by every broadcast and loses its link.
+   A debug image stays awake while its network bridge listens. Then: speed items, text shaping (D31 (3)).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart.
 - Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.

@@ -11,6 +11,9 @@
 //! `--setup NODE` is set-up mode (D105, [`setup`]): the only thing taken, from any computer, is Lumen's programs
 //! image, written to NODE and kept only if it is the image the signed ramdisk names.
 
+// The root bridge reads what a computer sends, over USB and the network: no index, no unwrap.
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 mod builtins;
 mod events;
 mod gate;
@@ -42,8 +45,8 @@ fn main() {
     let mut net = None;
     let mut want_usb = false;
     let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    while let Some(arg) = args.get(i) {
+        match arg.as_str() {
             "--usb" => want_usb = true,
             "--allow-reboot" => ALLOW_REBOOT.store(true, Ordering::Relaxed),
             "--setup" => {
@@ -135,6 +138,20 @@ fn serve_net(port: u16) {
         Err(e) => return log(&format!("network port {port}: {e}")),
     };
     log(&format!("network: listening on port {port} (encrypted, approved keys only)"));
+    // A debug image is worked on over this port as over a cable, and a cable holds a phone awake. Asleep, this
+    // phone is woken by every broadcast on the network and loses its Wi-Fi link over and over (AUDIT O8: the
+    // Wi-Fi driver is not yet told what may wake the phone), so a computer often cannot reach it.
+    #[cfg(feature = "dev")]
+    let _awake = match lsys::event::Awake::hold() {
+        Ok(a) => {
+            log("network: DEBUG PHONE: it stays awake while this port listens, as with a cable in");
+            Some(a)
+        }
+        Err(e) => {
+            log(&format!("network: staying awake: {e}"));
+            None
+        }
+    };
     for mut conn in l.incoming().flatten() {
         // While the owner approved no computer nobody can sign in: closed at once, not a byte read.
         if !approved() {
@@ -146,6 +163,15 @@ fn serve_net(port: u16) {
         }
         thread::spawn(move || {
             let peer = conn.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+            // A computer is talking to the phone: it stays awake for as long as the session lasts, as it does
+            // with a cable in. Asleep, the phone is woken by a packet that arrives, but not to send an answer
+            // it owes: a long answer (a partition read back) stopped half-way and the computer waited for ever.
+            let awake = lsys::event::Awake::hold().map_err(|e| log(&format!("network: staying awake: {e}"))).ok();
+            // The other half: a computer that vanished must not hold the phone awake. The kernel asks a silent
+            // one and ends the session within a minute.
+            if let Err(e) = lsys::tcp_keepalive(&conn, 30, 10, 3) {
+                log(&format!("network: {peer}: no dead-peer check: {e}"));
+            }
             let _ = conn.set_nodelay(true);
             let _ = conn.set_read_timeout(Some(NET_WAIT));
             let _ = conn.set_write_timeout(Some(NET_WAIT));
@@ -179,6 +205,7 @@ fn serve_net(port: u16) {
                 Some(session::Net { bind: keys.bind, signed_in }),
             );
             log(&format!("network: session {peer} ended: {end}"));
+            drop(awake);
         });
     }
 }

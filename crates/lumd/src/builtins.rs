@@ -6,8 +6,8 @@ use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
 pub fn run(argv: &[&str]) -> Option<io::Result<String>> {
-    let a = &argv[1..];
-    Some(match argv[0] {
+    let (name, a) = argv.split_first()?;
+    Some(match *name {
         "ls" => ls(a.first().copied().unwrap_or("/")),
         "ps" => ps(),
         "dmesg" => dmesg(),
@@ -16,7 +16,10 @@ pub fn run(argv: &[&str]) -> Option<io::Result<String>> {
         "info" => info(),
         "rm" => a.iter().try_for_each(fs::remove_file).map(|()| String::new()),
         "mkdir" => a.iter().try_for_each(fs::create_dir_all).map(|()| String::new()),
-        "mv" if a.len() == 2 => fs::rename(a[0], a[1]).map(|()| String::new()),
+        "mv" if a.len() == 2 => match a {
+            [from, to] => fs::rename(from, to).map(|()| String::new()),
+            _ => Ok(String::new()),
+        },
         "kill" if !a.is_empty() => a
             .iter()
             .map(|p| p.parse().map_err(|_| io::Error::other(format!("bad pid {p}"))))
@@ -107,15 +110,16 @@ fn ps() -> io::Result<String> {
     for pid in pids {
         let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
         // comm is in parentheses and may contain spaces: fields after the last ')'.
-        let Some(close) = stat.rfind(')') else { continue };
-        let f: Vec<&str> = stat[close + 2..].split(' ').collect();
+        // The name is the process's own choice (any bytes): every cut is a checked one.
+        let Some((head, rest)) = stat.rsplit_once(')') else { continue };
+        let f: Vec<&str> = rest.trim_start().split(' ').collect();
         let ppid = f.get(1).copied().unwrap_or("?");
         let rss_pages: u64 = f.get(21).and_then(|v| v.parse().ok()).unwrap_or(0);
         let cmd = fs::read(format!("/proc/{pid}/cmdline"))
             .ok()
             .filter(|c| !c.is_empty())
             .map(|c| String::from_utf8_lossy(&c).replace('\0', " ").trim().to_string())
-            .unwrap_or_else(|| format!("[{}]", &stat[stat.find('(').map_or(0, |i| i + 1)..close]));
+            .unwrap_or_else(|| format!("[{}]", head.split_once('(').map_or(head, |(_, name)| name)));
         let _ = writeln!(s, "{pid:>5} {ppid:>5} {:>8}  {cmd}", rss_pages * 4);
     }
     Ok(s)
@@ -147,7 +151,7 @@ fn dmesg() -> io::Result<String> {
     loop {
         match f.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => s.push_str(&kmsg_line(&buf[..n])),
+            Ok(n) => s.push_str(&kmsg_line(buf.get(..n).unwrap_or_default())),
             Err(e) if e.raw_os_error() == Some(32) => continue,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
             Err(e) => return Err(e),

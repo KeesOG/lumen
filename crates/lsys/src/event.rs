@@ -279,9 +279,37 @@ impl AsRawFd for Waker {
     }
 }
 
+/// Holds the phone awake while it lives, the kernel's own way (no maker's interface): an event that is ready
+/// in an epoll set with EPOLLWAKEUP keeps the kernel from suspending until it is read, and this one is never
+/// read. For work the kernel cannot see is going on (a computer waiting for an answer over the network).
+/// Needs CAP_BLOCK_SUSPEND: without it the kernel ignores the flag and the phone may sleep as before.
+pub struct Awake {
+    // Dropped in this order: leaving the set lets go of the hold.
+    _set: Poller,
+    _ready: Waker,
+}
+
+impl Awake {
+    pub fn hold() -> io::Result<Awake> {
+        let (set, ready) = (Poller::new()?, Waker::new()?);
+        ready.wake();
+        set.add_wakeup(&ready, 0)?;
+        Ok(Awake { _set: set, _ready: ready })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hold_can_be_taken_and_let_go() {
+        // Without the capability the kernel ignores the flag: taking the hold still succeeds, twice over.
+        let a = Awake::hold().unwrap();
+        let b = Awake::hold().unwrap();
+        drop(a);
+        drop(b);
+    }
 
     #[test]
     fn timers_wakers_and_pipes_come_back_with_their_tokens() {

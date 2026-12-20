@@ -12,6 +12,15 @@ use std::io::{self, Read, Write};
 
 pub const PROTO: u32 = 1;
 pub const TCP_PORT: u16 = 5038;
+/// The largest image the `flash` service takes (it holds the image in memory until it is whole and checked;
+/// boot, recovery and logo images are far below this). Larger ones go through `write`.
+pub const STAGED_MOST: u64 = 96 << 20;
+
+/// How the `flash` service names an image: its SHA-256, in hex.
+pub fn image_hash(image: &[u8]) -> String {
+    auth::hex(&crypto::sha256(image))
+}
+
 /// lumd's port for the encrypted session on a network (D62 (3)).
 pub const NET_PORT: u16 = 5039;
 pub const MAX_PAYLOAD: usize = 1 << 20;
