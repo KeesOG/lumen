@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -126,6 +127,9 @@ int lumen_set_fill_style(lumen_app *a, uint32_t id, uint8_t role, uint8_t radius
 int lumen_set_label_style(lumen_app *a, uint32_t id, const char *text, size_t len, uint8_t text_style, uint8_t role,
                           uint8_t align);
 int lumen_set_look_spring(lumen_app *a, uint32_t id, float opacity, float scale, uint8_t spring);
+/* The node's state, drawn by the system the same in every app: disabled (dimmed, no taps reach it or what is under
+ * it) and selected (the accent's soft card, its text in the matching ink). */
+int lumen_set_state(lumen_app *a, uint32_t id, bool disabled, bool selected);
 int lumen_wait(lumen_app *a, lumen_event *e);
 /* Asks for something outside the app (D64): LUMEN_ASK_FILE = a file the user picks (the pick is the grant). The
  * answer comes through lumen_wait as GRANTED or DENIED with tag == ask. */

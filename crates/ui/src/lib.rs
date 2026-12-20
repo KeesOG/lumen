@@ -57,6 +57,8 @@ struct Item<M> {
     on_tap: Option<M>,
     on_hold: Option<M>,
     on_drag: Option<OnDrag<M>>,
+    /// Disabled, or inside a disabled view: takes no tap, hold or press, and stops them going further out.
+    inert: bool,
     /// Paths of this view and its ancestors (a fling moves all of them).
     line: Vec<u64>,
     /// The scrolling view it is in (innermost), and the lazy list it is a row of (or inside a row of).
@@ -392,9 +394,12 @@ impl<A: App> Ui<A> {
                 Gesture::Down { x, y } => {
                     let items = &self.items;
                     let hit: Vec<&Item<A::Msg>> = self.hit(x, y).into_iter().filter_map(|i| items.get(i)).collect();
-                    let tapped = hit.iter().rev().find(|it| it.on_tap.is_some()).copied();
+                    // The innermost view that takes the tap; a disabled one takes it and does nothing with it.
+                    let tapped = hit.iter().rev().find(|it| it.inert || it.on_tap.is_some()).copied();
+                    let tapped = tapped.filter(|it| !it.inert);
                     self.tap = tapped.and_then(|it| it.on_tap.clone());
-                    let held = hit.iter().rev().find_map(|it| it.on_hold.clone());
+                    let held = hit.iter().rev().find(|it| it.inert || it.on_hold.is_some());
+                    let held = held.filter(|it| !it.inert).and_then(|it| it.on_hold.clone());
                     self.hold = held.map(|m| (m, self.now + view::HOLD_FIRST, false));
                     // The innermost thing a finger moves: a draggable view, or a scrolling one.
                     self.drag = hit.iter().rev().find_map(|it| match (&it.on_drag, it.scroll) {
@@ -733,8 +738,15 @@ impl<A: App> Ui<A> {
         let mut items = vec![];
         let pressed = self.press.and_then(|(p, _, shown)| shown.then_some(p));
         let mut cx = Flat { frames: &frames, i: 0, unit: self.unit, out: &mut items, pressed };
-        let root =
-            Ctx { parent: 0, x: Xform { s: 1.0, t: [0.0; 2] }, opacity: 1.0, spring: default, under: None, list: None };
+        let root = Ctx {
+            parent: 0,
+            x: Xform { s: 1.0, t: [0.0; 2] },
+            opacity: 1.0,
+            spring: default,
+            under: None,
+            list: None,
+            inert: false,
+        };
         flatten(&view, 0, root, &[], &mut cx);
         // Scrolling views: kept by path (new ones start at their start), their frames moved like layers.
         let old: std::collections::HashSet<u64> = self.scrolls.keys().copied().collect();
@@ -1040,6 +1052,7 @@ struct Ctx {
     spring: Spring,
     under: Option<u64>,
     list: Option<u64>,
+    inert: bool,
 }
 
 /// The flattening's input (frames in pre-order) and output.
@@ -1139,6 +1152,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         on_tap: v.on_tap.clone(),
         on_hold: v.on_hold.clone(),
         on_drag: v.on_drag.clone(),
+        inert: cx.inert || v.disabled,
         line: line.clone(),
         under: cx.under,
         list: cx.list,
@@ -1154,6 +1168,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         spring,
         under: if scrolls { Some(path) } else { cx.under },
         list: if v.lazy.is_some() { Some(path) } else { cx.list },
+        inert: cx.inert || v.disabled,
     };
     // A scrolling view's content ends after its last child and its own padding.
     let a = (v.axis == Axis::Column) as usize;
@@ -1751,6 +1766,41 @@ mod tests {
         u.touch(1000 * MS, &finger(60.0, 40.0));
         u.frame(1010 * MS);
         assert_eq!(pressed(&u), 1, "the button");
+    }
+
+    /// A tappable card with a disabled button on it, whose label wants taps of its own.
+    struct Off(Vec<u8>);
+
+    impl App for Off {
+        type Msg = u8;
+        fn update(&mut self, m: u8) {
+            self.0.push(m);
+        }
+        fn view(&self) -> View<u8> {
+            let label = row(vec![]).size(40.0, 20.0).on_tap(3).on_hold(4);
+            let button = column(vec![label]).size(120.0, 48.0).fill([0.9; 4], 12.0, 0.0).on_tap(1).disabled(true);
+            column(vec![button]).padding(20.0).grow(1.0).fill([0.2; 4], 16.0, 0.0).on_tap(0)
+        }
+    }
+
+    #[test]
+    fn a_disabled_control_swallows_taps_holds_and_the_press_and_nothing_behind_gets_them() {
+        let mut u = Ui::new(Off(vec![]), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        // On the button's edge, then on the label inside it (held long enough to repeat).
+        for (x, y) in [(130.0, 60.0), (30.0, 25.0)] {
+            u.touch(1000 * MS, &finger(x, y));
+            u.frame(1010 * MS);
+            assert!(u.press.is_none(), "no press look");
+            u.frame(2000 * MS);
+            u.touch(2010 * MS, &[]);
+            u.frame(2020 * MS);
+        }
+        assert!(u.app.0.is_empty(), "nothing sent, not even the card's tap behind it: {:?}", u.app.0);
+        u.touch(3000 * MS, &finger(300.0, 400.0));
+        u.touch(3050 * MS, &[]);
+        u.frame(3060 * MS);
+        assert_eq!(u.app.0, [0], "the card itself still takes taps");
     }
 
     /// A key that repeats: tap = one; held = one after the wait, then one per repeat, and no tap at the lift.

@@ -35,6 +35,16 @@ struct Node {
     spring: Option<style::Motion>,
     /// Shows the app's own pixels (D65), this many each way; the node's box is that size.
     surface: Option<(u32, u32)>,
+    /// The state the app says the node is in (K1 step 2): passed to the children, drawn by the system.
+    disabled: bool,
+    selected: bool,
+}
+
+/// The state a node's parents pass down to it.
+#[derive(Clone, Copy, Default)]
+struct Passed {
+    disabled: bool,
+    selected: bool,
 }
 
 /// A card: raw values, and the style tokens that take their place where the app named one this system knows
@@ -196,6 +206,10 @@ impl Tree {
                 n.look = Some((units(l.opacity, 1.0), units(l.scale, 4.0)));
                 n.spring = token(l.spring, style::Motion::from_u8);
             }
+            Msg::State(st) => {
+                let n = self.node(st.id)?;
+                (n.disabled, n.selected) = (st.disabled, st.selected);
+            }
             Msg::Surface(f) => self.node(f.id)?.surface = crate::surface::size(f.width, f.height)?,
             Msg::Commit(_) => {
                 self.shown = Rc::new(self.nodes.clone());
@@ -226,13 +240,23 @@ impl Shown {
     /// The committed tree as views in the style `st`: tokens the app named become that style's values. A tap on
     /// a node with a tag sends `tap(tag)`.
     pub fn view<M: Clone>(&self, st: &style::Style, fonts: &Fonts, tap: &impl Fn(u32) -> M) -> View<M> {
-        self.build(0, st, fonts, tap)
+        self.build(0, Passed::default(), st, fonts, tap)
     }
 
-    fn build<M: Clone>(&self, id: u32, st: &style::Style, fonts: &Fonts, tap: &impl Fn(u32) -> M) -> View<M> {
+    fn build<M: Clone>(
+        &self,
+        id: u32,
+        from: Passed,
+        st: &style::Style,
+        fonts: &Fonts,
+        tap: &impl Fn(u32) -> M,
+    ) -> View<M> {
+        use style::Role;
         let Some(n) = self.nodes.get(&id) else { return stack(vec![]) };
+        // Disabled is drawn once, at the node that says it (its opacity covers the children).
+        let here = Passed { disabled: from.disabled || n.disabled, selected: from.selected || n.selected };
         // Depth is bounded by MAX_DEPTH, so this recursion is too.
-        let kids = n.children.iter().map(|&c| self.build(c, st, fonts, tap)).collect();
+        let kids = n.children.iter().map(|&c| self.build(c, here, st, fonts, tap)).collect();
         let mut v = match n.axis {
             1 => row(kids),
             2 => stack(kids),
@@ -244,7 +268,15 @@ impl Shown {
                 Some(t) => (st.text(t).size, st.text(t).weight),
                 None => (l.size, if l.bold { 600 } else { 400 }),
             };
-            let color = l.role.map_or(rgba(l.color), |r| st.color(r));
+            // On a selected card, text in a surface colour (or a raw one) takes the soft accent's ink; a role
+            // that means something of its own (danger, the accent) stays.
+            let surface_ink =
+                matches!(l.role, None | Some(Role::OnSurface | Role::OnSurfaceDim | Role::OnSurfaceFaint));
+            let color = match l.role {
+                _ if here.selected && surface_ink => st.color(Role::OnAccentSoft),
+                Some(r) => st.color(r),
+                None => rgba(l.color),
+            };
             let mut t = text(l.text.clone(), fonts.weight(weight), size).color(color).align(a);
             t.children = v.children;
             v = t;
@@ -273,8 +305,10 @@ impl Shown {
             }
         }
         if let Some(f) = &n.fill {
+            let color =
+                if n.selected { st.color(Role::AccentSoft) } else { f.role.map_or(rgba(f.color), |r| st.color(r)) };
             v = v.fill(
-                f.role.map_or(rgba(f.color), |r| st.color(r)),
+                color,
                 f.radius_role.map_or(f.radius, |r| st.radius(r)),
                 f.elevation_role.map_or(f.elevation, |e| st.elevation(e)),
             );
@@ -282,12 +316,17 @@ impl Shown {
         if let Some(m) = n.spring {
             v = v.spring(st.spring(m).into());
         }
-        if let Some((o, s)) = n.look {
+        let (o, s) = n.look.unwrap_or((1.0, 1.0));
+        let o = if n.disabled && !from.disabled { o * style::DISABLED } else { o };
+        if n.look.is_some() || o != 1.0 {
             v = v.opacity(o).scale(s);
         }
         if let Some(t) = n.tap {
             v = v.on_tap(tap(t));
         }
+        // Disabled: the toolkit lets no tap reach the node or anything under it, whatever the app asked, and
+        // none falls through to what is behind (the window's "tap to go back").
+        v = v.disabled(n.disabled);
         v
     }
 }
@@ -372,6 +411,50 @@ mod tests {
         }
         assert_ne!(dark.color(Role::Surface), light.color(Role::Surface));
         assert_eq!(light.text(TextRole::Body).size, 22.5);
+    }
+
+    /// Disabled: dimmed once (not again for each child), no taps under it; selected: the soft accent card and
+    /// its ink on surface text, while text in a role of its own keeps it. A later State undoes both.
+    #[test]
+    fn states_are_drawn_by_the_system_and_pass_to_the_children() {
+        use appproto::{Fill as F, State};
+        use style::Role;
+        let mut t = Tree::default();
+        t.apply(node(1, 0)).unwrap();
+        t.apply(node(2, 1)).unwrap();
+        t.apply(node(3, 1)).unwrap();
+        t.apply(Msg::Fill(F { id: 1, role: Role::Surface as u8 + 1, ..Default::default() })).unwrap();
+        let label =
+            |id, role: Role| Label { id, text: "x".into(), size: 10.0, role: role as u8 + 1, ..Default::default() };
+        t.apply(Msg::Label(label(2, Role::OnSurface))).unwrap();
+        t.apply(Msg::Label(label(3, Role::Danger))).unwrap();
+        for id in 1..=3 {
+            t.apply(Msg::Tap(Tap { id, tag: id })).unwrap();
+        }
+        let st = style::Style::default();
+        let view = |t: &mut Tree| {
+            t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+            t.shown().view(&st, &fonts(), &|t| t)
+        };
+        t.apply(Msg::State(State { id: 1, disabled: true, selected: false })).unwrap();
+        let v = view(&mut t);
+        let card = &v.children[0];
+        assert_eq!(card.opacity, style::DISABLED);
+        assert!(card.children.iter().all(|c| c.opacity == 1.0), "dimmed once, at the node that said it");
+        assert!(card.disabled, "the toolkit keeps taps from it and from what is under it");
+
+        t.apply(Msg::State(State { id: 1, disabled: false, selected: true })).unwrap();
+        let v = view(&mut t);
+        let card = &v.children[0];
+        assert_eq!(card.fill.unwrap().color, st.color(Role::AccentSoft));
+        assert_eq!(card.children[0].label.as_ref().unwrap().color, st.color(Role::OnAccentSoft));
+        assert_eq!(card.children[1].label.as_ref().unwrap().color, st.color(Role::Danger));
+        assert!(!card.disabled && card.opacity == 1.0);
+
+        t.apply(Msg::State(State { id: 1, disabled: false, selected: false })).unwrap();
+        let v = view(&mut t);
+        assert_eq!(v.children[0].fill.unwrap().color, st.color(Role::Surface));
+        assert!(t.apply(Msg::State(State { id: 99, disabled: true, selected: false })).is_err(), "no node 99");
     }
 
     fn node(id: u32, parent: u32) -> Msg {

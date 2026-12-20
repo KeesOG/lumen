@@ -112,6 +112,14 @@ pub struct Present {
     pub buffer: u8,
 }
 
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct State {
+    pub id: u32,
+    pub disabled: bool,
+    pub selected: bool,
+}
+
 /// From the system.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Welcome {
@@ -179,6 +187,7 @@ pub enum Msg {
     Ask(Ask),
     Surface(Surface),
     Present(Present),
+    State(State),
     Welcome(Welcome),
     Tapped(Tapped),
     Close(Close),
@@ -203,6 +212,7 @@ impl Msg {
             Msg::Ask(_) => 10,
             Msg::Surface(_) => 11,
             Msg::Present(_) => 12,
+            Msg::State(_) => 13,
             Msg::Welcome(_) => 64,
             Msg::Tapped(_) => 65,
             Msg::Close(_) => 66,
@@ -228,6 +238,7 @@ impl Msg {
             Msg::Ask(_) => true,
             Msg::Surface(_) => true,
             Msg::Present(_) => true,
+            Msg::State(_) => true,
             Msg::Welcome(_) => false,
             Msg::Tapped(_) => false,
             Msg::Close(_) => false,
@@ -322,6 +333,12 @@ impl Msg {
             Msg::Present(m) => {
                 w.u32(1, m.id);
                 w.u8(2, m.buffer);
+                let _ = m;
+            }
+            Msg::State(m) => {
+                w.u32(1, m.id);
+                w.bool(2, m.disabled);
+                w.bool(3, m.selected);
                 let _ = m;
             }
             Msg::Welcome(m) => {
@@ -562,6 +579,21 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Present(m))
+            }
+            13 => {
+                let mut m = State::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::BOOL) => m.disabled = r.bool()?,
+                        (3, ty::BOOL) => m.selected = r.bool()?,
+                        (1 | 2 | 3, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::State(m))
             }
             64 => {
                 let mut m = Welcome::default();

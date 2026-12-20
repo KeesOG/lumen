@@ -114,6 +114,9 @@ pub struct View<M> {
     /// lifts (a key that repeats); a tap that held does not tap too.
     pub on_hold: Option<M>,
     pub on_drag: Option<OnDrag<M>>,
+    /// Out of reach (a disabled control): a finger on it or on anything inside it taps, holds and presses
+    /// nothing, and the touch ends there (it does not reach what is behind). Drags and scrolling still pass.
+    pub disabled: bool,
     /// Scrolls its children along its axis (Column: up and down, Row: sideways) inside its frame, which clips them.
     pub scroll: bool,
     /// Rows built on demand (a long list): only those near the viewport exist; see [`list`].
@@ -150,6 +153,7 @@ impl<M> View<M> {
             on_tap: None,
             on_hold: None,
             on_drag: None,
+            disabled: false,
             scroll: false,
             lazy: None,
             children,
@@ -220,6 +224,11 @@ impl<M> View<M> {
     /// How changes of this view and its children move (`Spring::NONE`: they jump, e.g. under a finger).
     pub fn spring(mut self, s: Spring) -> Self {
         self.spring = Some(s);
+        self
+    }
+    /// Out of reach: see [`View::disabled`] (the field). How it looks is the caller's (the style's dimming).
+    pub fn disabled(mut self, yes: bool) -> Self {
+        self.disabled = yes;
         self
     }
     pub fn on_tap(mut self, m: M) -> Self {

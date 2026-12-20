@@ -170,6 +170,12 @@ impl App {
         ok(lumenc::lumen_set_look_spring(self.0, n.0, opacity, scale, spring as u8))
     }
 
+    /// Disabled (dimmed, no taps reach it or its children) and selected (the accent's soft card): the system
+    /// draws both, the same in every app.
+    pub fn state(&mut self, n: Node, disabled: bool, selected: bool) -> io::Result<()> {
+        ok(lumenc::lumen_set_state(self.0, n.0, disabled, selected))
+    }
+
     pub fn on_tap(&mut self, n: Node, tag: u32) -> io::Result<()> {
         ok(lumenc::lumen_set_tap(self.0, n.0, tag))
     }

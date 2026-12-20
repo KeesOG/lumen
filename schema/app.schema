@@ -97,6 +97,15 @@ message 12 Present app {
     1 id: u32
     2 buffer: u8
 }
+# What state a node is in (K1 step 2, D110): the system draws it, the same in every app, and keeps to it. Disabled:
+# the node and everything under it dimmed, no taps reach them. Selected: the node's card takes the accent's soft
+# fill, and text on it in a surface colour the matching ink. Both pass to the children; a later State replaces
+# the earlier one.
+message 13 State app {
+    1 id: u32
+    2 disabled: bool
+    3 selected: bool
+}
 
 # ---- from the system ----
 message 64 Welcome system {

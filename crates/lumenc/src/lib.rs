@@ -392,6 +392,13 @@ pub extern "C" fn lumen_set_look(a: *mut LumenApp, id: u32, opacity: f32, scale:
     app(a).map_or(-1, |a| status(a.conn.send(&Msg::Look(appproto::Look { id, opacity, scale, spring: 0 }))))
 }
 
+/// The node's state (K1 step 2): disabled (dimmed, no taps reach it or its children) and selected (the accent's
+/// soft card), drawn by the system the same in every app.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_state(a: *mut LumenApp, id: u32, disabled: bool, selected: bool) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::State(appproto::State { id, disabled, selected }))))
+}
+
 /// Opacity and scale, and how changes of this node and its children move: a spring token (`LUMEN_SPRING_*`).
 /// -1: not a token.
 #[unsafe(no_mangle)]

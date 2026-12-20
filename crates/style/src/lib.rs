@@ -195,6 +195,9 @@ pub const NIGHT: Color = [0.085, 0.06, 0.19, 1.0];
 
 /// The smallest side of anything a finger is meant to hit, in units (WCAG 2.2 asks 24 for AA, 44 for AAA).
 pub const TOUCH_MIN: f32 = 48.0;
+/// How much of its opacity a disabled control keeps (the same in every app and the system, K1 step 2): plainly
+/// out of reach, still readable.
+pub const DISABLED: f32 = 0.38;
 
 /// A text style: the size in units, the weight (100 to 900; 400 is regular) and the line height as a multiple
 /// of the size.

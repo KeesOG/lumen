@@ -101,6 +101,12 @@
 #define LUMEN_PRESENT_ID 1 /* u32 */
 #define LUMEN_PRESENT_BUFFER 2 /* u8 */
 
+/* State (from the app) */
+#define LUMEN_MSG_STATE 13
+#define LUMEN_STATE_ID 1 /* u32 */
+#define LUMEN_STATE_DISABLED 2 /* bool */
+#define LUMEN_STATE_SELECTED 3 /* bool */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */
