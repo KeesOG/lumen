@@ -119,6 +119,9 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - **A30 A maker's service named as one of Lumen's own was taken for it**: asked for on demand, Lumen's
   program was started in its place (or the maker's driver helper was never started). Services are now looked
   up among the maker's only.
+- **A31 A maker script's `writepid` paths were opened by init with a waiting open**: a pipe at such a path
+  (where a maker's program can write) held init for ever at the next start of that service. Opened without
+  waiting now, and only a plain file is kept. Test with a pipe nobody reads.
 
 ## Read and found sound
 - S1 Service managers (`hwsm`, `sm`), composer, app daemon, ION helper: each flagged index, `expect` and
@@ -135,6 +138,8 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
 - S5 Shell and composer, every index and `expect`: an app's buffer number is checked against what the app
   holds before it is used; the composer's `expect` on a reply rests on the binder code's own rule (a two-way
   call returns a reply or an error). The rest index Lumen's own tables.
+- S6 Partition-table and verified-boot readers (`lp`, `avb`), the disk-key reader and header code in init:
+  no unchecked sum on a number from the disk; a zero group size is refused before it divides.
 
 ## Open (found, not fixed yet)
 - **O8 Wi-Fi and sleep (needs a design, ask first).** With the screen off and no cable the phone sleeps and
@@ -143,9 +148,6 @@ Each finding says what the code did, what it does now, and what proves it. "Phon
   100 s, 3 joins). Costs battery and reach. Needs: wake only for packets to this phone (the kernel's
   wake-on-wireless interface first, a maker's driver command where a phone has only that), the lease clock
   counted across sleep. Until then a debug image stays awake while its network bridge listens.
-- O1 `services.rs`: restart rules (D119), output handling (only Lumen's own managers are listened to; a
-  line is bounded) and the on-demand start are read. Not read line by line: the command builder (users,
-  groups, capabilities, security domain of a maker's program).
 - O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's
   contract in this audit.
 - O3 `text` and `glow` (init draws its PIN screen and splash with them) are not under the no-panic lints: 51

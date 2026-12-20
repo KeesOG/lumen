@@ -531,8 +531,9 @@ impl Service {
         // `writepid`: the files are opened here; the child writes its own pid into each before it is its
         // program, so every thread the program makes is in the group (as Android's init does it). A file that
         // is not there is left out, as init does: scripts name the groups of every board.
-        let pidfiles: Vec<std::fs::File> =
-            self.writepid.iter().filter_map(|f| std::fs::OpenOptions::new().write(true).open(f).ok()).collect();
+        // The paths are the script's and may lie where a maker's program can write: opened without waiting
+        // (a pipe put there would hold init for ever at this open), and only a plain file is kept.
+        let pidfiles: Vec<std::fs::File> = self.writepid.iter().filter_map(|f| pid_file(f)).collect();
         let (nice, ioprio, rlimits) = (self.priority, self.ioprio, self.rlimits.clone());
         // Read before the fork: what the program's own file grants is the most the service can ever hold.
         let within = self.argv.first().map(|p| lsys::file_capabilities(p));
@@ -566,6 +567,15 @@ impl Service {
         };
         Ok(cmd)
     }
+}
+
+/// A `writepid` file, open for writing: None when it is not there or is not a plain file (a control-group file
+/// is one). Never waits: a pipe or a device at the path is opened without blocking and then left out.
+fn pid_file(path: &str) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    let f = std::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(path).ok()?;
+    f.metadata().ok()?.is_file().then_some(f)
 }
 
 /// Run ownership lines ([`Scripts::ownership`]) under `root`: (applied, errors). Paths that do not exist are
@@ -605,6 +615,23 @@ pub fn apply_ownership(lines: &[Vec<String>], names: &Names, root: &Path) -> (us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pid_file_is_a_plain_file_and_a_pipe_never_holds_the_start() {
+        let dir = std::env::temp_dir().join(format!("vendorrc-pidfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (plain, pipe) = (dir.join("tasks"), dir.join("pipe"));
+        std::fs::write(&plain, b"").unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        assert!(pid_file(plain.to_str().unwrap()).is_some());
+        // Nobody reads the pipe: a waiting open would never return.
+        assert!(pid_file(pipe.to_str().unwrap()).is_none());
+        assert!(pid_file(dir.to_str().unwrap()).is_none(), "a folder");
+        assert!(pid_file(dir.join("absent").to_str().unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn socket_lines() {
