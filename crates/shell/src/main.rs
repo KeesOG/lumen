@@ -1300,10 +1300,14 @@ fn run(a: Args) -> Result<(), String> {
                         format!("; cpu {} MHz, {:?}", f.running_khz().unwrap_or(0) / 1000, f.level())
                     });
                     println!(
-                        "slow     {secs:.2} s: {gap:.1} ms since the last frame (toolkit {:.1}, draw {:.1}, present {:.1} ms; \
-                         {} painted, {} composed, {} backdrops{cpu})",
+                        "slow     {secs:.2} s: {gap:.1} ms since the last frame (toolkit {:.1}, draw {:.1} [sort {:.1}, \
+                         paint {:.1}, glass {:.1}, compose {:.1}], present {:.1} ms; {} painted, {} composed, {} backdrops{cpu})",
                         (t0 - now) as f64 / 1e6,
                         (t1 - t0) as f64 / 1e6,
+                        st.cpu_us[0] as f64 / 1e3,
+                        st.cpu_us[1] as f64 / 1e3,
+                        st.cpu_us[2] as f64 / 1e3,
+                        st.cpu_us[3] as f64 / 1e3,
                         (t - t1) as f64 / 1e6,
                         st.painted,
                         st.composed,

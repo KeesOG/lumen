@@ -145,6 +145,13 @@ fn main() {
             format!("{:.1} us a glyph, {:.0} ns a pixel", t * 1e3 / 95.0, t * 1e6 / px as f64),
         );
     }
+    // The glyph's running sum (D129): 64 x 64 cells, the reference and the NEON one.
+    let acc: Vec<f32> = (0..64 * 64).map(|i| ((i * 7919) % 2001) as f32 / 1000.0 - 1.0).collect();
+    let mut cov = vec![0u8; acc.len()];
+    let slow = best(200, || text::raster::coverage_for_bench(black_box(&acc), &mut cov, false));
+    let fast = best(200, || text::raster::coverage_for_bench(black_box(&acc), &mut cov, true));
+    line("glyph coverage sum, 64x64, Rust", slow, String::new());
+    line("glyph coverage sum, 64x64, NEON", fast, format!("{:.1}x", slow / fast));
     let para = "The key to your data can be tied to a secret inside this phone's chip. A thief who copies the \
                 storage then cannot try PINs on a fast computer: every guess has to run on this phone.";
     let t = best(50, || {

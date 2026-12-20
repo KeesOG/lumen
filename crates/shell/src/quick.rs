@@ -4,7 +4,7 @@
 
 use crate::home::{Home, Msg, WifiAsk};
 use style::{Radius, Role, TextRole};
-use ui::{Cross, Main, Phase, Size, View, column, row, spacer, text};
+use ui::{Cross, Main, Phase, Size, Spring, View, column, row, spacer, text};
 
 pub const QUICK: u64 = 4400;
 pub const QUICK_PANEL: u64 = 4401;
@@ -33,6 +33,8 @@ pub struct Quick {
     pub pull: f32,
     /// The brightness when a drag on the slider began.
     pub bright_from: Option<f32>,
+    /// A finger holds the panel now: it follows exactly, no spring (a spring trails the finger).
+    pub held: bool,
 }
 
 /// The four tiles, in order.
@@ -63,11 +65,12 @@ impl Home {
                 let q = self.quick.get_or_insert_with(Quick::default);
                 if d.phase == Phase::End {
                     let open = q.pull > PULL || d.vy > FLING;
-                    self.quick = open.then_some(Quick { open: true, pull: 0.0, bright_from: None });
+                    self.quick = open.then_some(Quick { open: true, pull: 0.0, bright_from: None, held: false });
                     if open {
                         self.taps += 1;
                     }
                 } else if !q.open {
+                    q.held = true;
                     q.pull = d.dy.max(0.0);
                 }
             }
@@ -78,8 +81,10 @@ impl Home {
                         self.quick = None;
                     } else {
                         q.pull = 0.0;
+                        q.held = false;
                     }
                 } else {
+                    q.held = true;
                     q.pull = d.dy.min(0.0);
                 }
             }
@@ -248,14 +253,16 @@ impl Home {
         } else {
             ((q.pull - HEIGHT).min(0.0), (q.pull / HEIGHT).min(1.0))
         };
-        column(vec![panel.offset(0.0, y), spacer().grow(1.0)])
+        let shade = column(vec![panel.offset(0.0, y), spacer().grow(1.0)])
             .cross(Cross::Stretch)
             .padding_each(10.0, 8.0, 10.0, 0.0)
             .grow(1.0)
             .fill(n.color_at(Role::Scrim, shown.clamp(0.0, 1.0)), 0.0, 0.0)
             .on_tap(Msg::QuickClose)
             .on_drag(Msg::QuickPush)
-            .key(QUICK)
+            .key(QUICK);
+        // Under the finger the panel and its shade follow it exactly; let go, they settle on the usual spring.
+        if q.held { shade.spring(Spring::NONE) } else { shade }
     }
 }
 

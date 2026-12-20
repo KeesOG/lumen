@@ -872,3 +872,38 @@ fn a_glass_panes_cheap_middle_meets_its_edge_without_a_seam() {
         assert!(near(a, b), "seam at ({bx}, {by}): ring {a:?}, middle {b:?}");
     }
 }
+
+#[test]
+fn what_an_opaque_glass_pane_hides_is_left_out_of_compose_but_still_shows_in_its_backdrop() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, _, _) = home(Mode::Beautiful);
+    // A dim over the whole screen (blended: the GPU shades every pixel of it), then a green bar as wide as the
+    // pane behind it (inside the pane's full-width band, outside the box inside its corners), then the pane.
+    let dim = s.add(
+        [0.0, 0.0],
+        [W as f32, H as f32],
+        Paint::Card { color: [0.0, 0.0, 0.0, 0.4], radius: 0.0, elevation: 0.0 },
+    );
+    let bar =
+        s.add([22.0, 220.0], [316.0, 40.0], Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    let pane = s.add(
+        [20.0, 160.0],
+        [320.0, 140.0],
+        Paint::Glass { radius: 28.0, tint: [1.0, 1.0, 1.0, 0.1], blur: 12.0, bend: 10.0 },
+    );
+    s.order(&[dim, bar, pane]);
+    let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert!(st.hidden >= 1, "the bar behind the pane is not composed: {st:?}");
+    // The dim is drawn around the pane (cut: its middle is shaded only once, by the pane).
+    let outside = px(&shot, 180, 100);
+    let lower = px(&shot, 180, 400);
+    assert!(outside.iter().zip(lower).all(|(a, b)| a.abs_diff(b) <= 40), "dim on both sides: {outside:?} {lower:?}");
+    // The bar still shows through the pane, blurred: greener over it than beside it.
+    let (over, beside) = (px(&shot, 180, 240), px(&shot, 180, 180));
+    assert!(over[1] > beside[1] + 30 && over[1] > over[0], "green through the pane: over {over:?} beside {beside:?}");
+}

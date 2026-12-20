@@ -214,6 +214,9 @@ pub struct Ui<A: App> {
     press: Option<(u64, f64, bool)>,
     /// The view a finger drags (its path): drawn over the others, with what it holds, until it is back at rest.
     lifted: Option<u64>,
+    /// The view a finger drags now (path, from the drag's start to its end): it and what it holds follow the
+    /// finger exactly, no spring (a spring trails the finger); let go, they settle on their springs.
+    dragging: Option<u64>,
     /// Colour changes in flight, by the layer they belong to.
     ghosts: HashMap<(u64, Role), Ghost>,
     /// Colour changes being made ready, by the layer they will replace.
@@ -276,6 +279,7 @@ impl<A: App> Ui<A> {
             now: 0.0,
             press: None,
             lifted: None,
+            dragging: None,
             ghosts: HashMap::new(),
             fresh: HashMap::new(),
             hold: None,
@@ -462,6 +466,7 @@ impl<A: App> Ui<A> {
                     self.dragged(phase, dx, dy, vx, vy);
                 }
                 Gesture::Cancel => {
+                    self.dragging = None;
                     self.hold = None;
                     self.release();
                     (self.tap, self.drag) = (None, None);
@@ -475,6 +480,7 @@ impl<A: App> Ui<A> {
     fn dragged(&mut self, phase: Phase, dx: f32, dy: f32, vx: f32, vy: f32) {
         match self.drag.clone() {
             Some(Target::App(f, path)) => {
+                self.dragging = (phase != Phase::End).then_some(path);
                 let u = self.unit;
                 let m = f(Drag { phase, dx: dx / u, dy: dy / u, vx: vx / u, vy: vy / u });
                 if phase == Phase::End {
@@ -795,7 +801,7 @@ impl<A: App> Ui<A> {
         let default = if self.scene.mode == Mode::Minimal { Spring::QUICK } else { Spring::SMOOTH };
         let mut items = vec![];
         let pressed = self.press.and_then(|(p, _, shown)| shown.then_some(p));
-        let mut cx = Flat { frames: &frames, i: 0, unit: self.unit, out: &mut items, pressed };
+        let mut cx = Flat { frames: &frames, i: 0, unit: self.unit, out: &mut items, pressed, dragged: self.dragging };
         let root = Ctx {
             parent: 0,
             x: Xform { s: 1.0, t: [0.0; 2] },
@@ -1130,6 +1136,8 @@ struct Flat<'a, M> {
     out: &'a mut Vec<Item<M>>,
     /// The view a finger presses (path).
     pressed: Option<u64>,
+    /// The view a finger drags (path): it and what it holds take no spring.
+    dragged: Option<u64>,
 }
 
 fn path_of<M>(v: &View<M>, sibling: usize, parent: u64) -> u64 {
@@ -1188,7 +1196,11 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
     let x = cx.x;
     // Pressed, it sinks in quickly (what it holds with it); let go, it springs back as the tree's spring says.
     let press = if fl.pressed == Some(path) { pressed_scale(f.w, f.h, unit) } else { 1.0 };
-    let spring = v.spring.unwrap_or(if press < 1.0 { Spring::QUICK } else { cx.spring });
+    let spring = if fl.dragged == Some(path) {
+        Spring::NONE
+    } else {
+        v.spring.unwrap_or(if press < 1.0 { Spring::QUICK } else { cx.spring })
+    };
     let opacity = cx.opacity * v.opacity;
     // Its centre in layout, and where its offset puts it (the offset moves what it holds with it).
     let c0 = [f.x + f.w * 0.5, f.y + f.h * 0.5];
@@ -1297,6 +1309,8 @@ mod tests {
         open: Option<usize>,
         drag: Option<(usize, f32, f32)>,
         taps: u32,
+        /// The dragged card asks for no spring itself (else it relies on the toolkit's rule for dragged views).
+        own_spring: bool,
     }
 
     #[derive(Clone, Debug)]
@@ -1330,7 +1344,10 @@ mod tests {
                     && j == i
                 {
                     // Under the finger: follows it, with no spring.
-                    v = v.spring(Spring::NONE).scale(1.05).offset(dx, dy);
+                    v = v.scale(1.05).offset(dx, dy);
+                    if self.own_spring {
+                        v = v.spring(Spring::NONE);
+                    }
                 }
                 v
             });
@@ -1339,7 +1356,14 @@ mod tests {
     }
 
     fn ui() -> Ui<Cards> {
-        let app = Cards { font: inter(), names: vec!["Phone", "Messages", "Camera"], open: None, drag: None, taps: 0 };
+        let app = Cards {
+            font: inter(),
+            names: vec!["Phone", "Messages", "Camera"],
+            open: None,
+            drag: None,
+            taps: 0,
+            own_spring: true,
+        };
         Ui::new(app, [360.0, 640.0], 1.0, Mode::Beautiful)
     }
 
@@ -1403,6 +1427,27 @@ mod tests {
         let ls: Vec<_> = u.scene.layers().map(|(_, l)| l.clone()).collect();
         assert_eq!(ls[4].size, [340.0, 120.0]);
         assert!((ls[7].at[1] - 190.0).abs() < 0.05, "{:?}", ls[7].at);
+    }
+
+    #[test]
+    fn a_dragged_view_follows_the_finger_exactly_without_asking_and_springs_once_let_go() {
+        let mut u = ui();
+        u.app.own_spring = false;
+        u.frame(0);
+        u.touch(0, &finger(100.0, 30.0));
+        for i in 1..=10u64 {
+            u.touch(i * 8 * MS, &finger(100.0 + i as f32 * 8.0, 30.0));
+        }
+        // The frame right after the moves: under the finger already, not on its way there.
+        u.frame(90 * MS);
+        let card = u.scene.layers().nth(7).unwrap().1;
+        assert_eq!((card.at, card.scale), ([90.0, 10.0], 1.05));
+        // Let go: back to its place on the tree's spring, not in one jump.
+        u.touch(96 * MS, &[]);
+        u.frame(96 * MS);
+        u.frame(112 * MS);
+        let x = u.scene.layers().map(|(_, l)| l).find(|l| matches!(l.paint(), Paint::Card { .. }) && l.at[1] == 10.0);
+        assert!(x.is_some_and(|l| l.at[0] > 10.5), "springs back: {:?}", x.map(|l| l.at));
     }
 
     #[test]

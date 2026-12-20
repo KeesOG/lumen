@@ -37,7 +37,7 @@ dev only: best of several runs on the phone), `perf` on the PC. Nothing here is 
 | Ed25519 verify | 0.50 ms | |
 | ML-DSA-87 verify | 0.83 ms | |
 | Argon2id, 64 MiB, 1 pass (portable) | 220 ms | 291 MiB/s |
-| draw 95 glyphs at 26 px / 58 px | 1.25 / 2.81 ms | 13 / 30 µs a glyph, 45 / 25 ns a pixel |
+| draw 95 glyphs at 26 px / 58 px | 1.12 / 2.00 ms (coverage sum in NEON, D129) | 12 / 21 µs a glyph |
 | lay out a 190-character paragraph | 0.19 ms | 1.05 µs a character |
 | open a font | 0.50 ms | |
 | start-up light, the whole picture | 126 ms | |

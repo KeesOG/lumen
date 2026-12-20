@@ -322,6 +322,31 @@ impl Layer {
         let r = self.clip.map_or(r, |c| r.intersect(&c)).inner();
         (!r.is_empty()).then_some(r)
     }
+    /// Where a glass pane is opaque when drawn over its backdrop (Beautiful): inside its rounded corners and one
+    /// soft ring, like an opaque card (its pixels are the backdrop under a tint, alpha its coverage times opacity).
+    pub fn glass_cover(&self) -> Option<Rect> {
+        let Paint::Glass { radius, .. } = &self.paint else { return None };
+        if self.opacity < 1.0 {
+            return None;
+        }
+        let r = self.bounds().outset(-(0.3 * radius * self.scale + 1.0));
+        let r = self.clip.map_or(r, |c| r.intersect(&c)).inner();
+        (!r.is_empty()).then_some(r)
+    }
+    /// The other opaque part of a glass pane: its full width between the rounded corners, one soft pixel in from
+    /// the sides ([`Layer::glass_cover`] is the box inside the corners). A layer as wide as the pane behind it is
+    /// hidden by this band, not by that box.
+    pub fn glass_band(&self) -> Option<Rect> {
+        let Paint::Glass { radius, .. } = &self.paint else { return None };
+        if self.opacity < 1.0 {
+            return None;
+        }
+        let b = self.bounds();
+        let r = radius * self.scale + 1.0;
+        let band = Rect { x: b.x + 1.0, y: b.y + r, w: b.w - 2.0, h: b.h - 2.0 * r };
+        let band = self.clip.map_or(band, |c| band.intersect(&c)).inner();
+        (band.w > 0.0 && band.h > 0.0).then_some(band)
+    }
     /// What the layer covers on screen in `mode`, its shadow included.
     pub fn extent(&self, mode: Mode) -> Rect {
         self.bounds().outset(self.paint.margin(mode) * self.scale)
@@ -689,6 +714,9 @@ pub struct FrameStats {
     pub waiting: u32,
     /// Glass backdrops made again this frame (what lies under a pane changed, or the pane moved).
     pub backdrops: u32,
+    /// Processor time of the frame's phases (µs; the driver's own time for the GL calls included): sorting out
+    /// what to draw, painting into caches (and laying out what to compose), making backdrops, composing.
+    pub cpu_us: [u32; 4],
 }
 
 /// A renderer backend (D30: GLES 3.0 now; another only where it measures faster).

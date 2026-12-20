@@ -26,8 +26,9 @@ pub struct Raster {
 impl Raster {
     pub fn new(w: usize, h: usize) -> Raster {
         // Two spare cells: an edge on the right border of the last row writes up to two past its end (cells past a
-        // row's end are the next row's start, where a closed shape's row sum is back at 0).
-        Raster { w, h, acc: vec![0.0; w * h + 2] }
+        // row's end are the next row's start, where a closed shape's row sum is back at 0). Rounded up to whole
+        // groups of 4 for the NEON running sum, which reads and writes whole groups.
+        Raster { w, h, acc: vec![0.0; (w * h + 2).next_multiple_of(4)] }
     }
 
     /// Adds an edge, pixel coordinates (y down). Parts outside the bitmap are clamped onto its sides.
@@ -101,15 +102,92 @@ impl Raster {
 
     /// The coverage, 0..=255 per pixel.
     pub fn finish(self) -> Vec<u8> {
-        let mut sum = 0.0f32;
-        self.acc
-            .iter()
-            .take(self.w * self.h)
-            .map(|a| {
-                sum += a;
-                (sum.abs().min(1.0) * 255.0 + 0.5) as u8
-            })
-            .collect()
+        let n = self.w * self.h;
+        let mut out = vec![0u8; self.acc.len()];
+        coverage(&self.acc, &mut out);
+        out.truncate(n);
+        out
+    }
+}
+
+/// The running sum of `acc` as 8-bit coverage into `out` (as long as `acc`): NEON on arm64 (D129), else
+/// [`coverage_ref`].
+fn coverage(acc: &[f32], out: &mut [u8]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let n = acc.len().min(out.len()) & !3;
+        if n > 0 {
+            // SAFETY: `n` is a whole number of groups of 4 and both slices hold at least `n` elements; the
+            // assembly reads `n` floats from `acc` and writes `n` bytes to `out`, nothing else (D129, NEON is part
+            // of every arm64 processor).
+            unsafe { coverage_neon(acc.as_ptr(), out.as_mut_ptr(), n) };
+        }
+        if let (Some(a), Some(o)) = (acc.get(n..), out.get_mut(n..)) {
+            // The tail after the last whole group (none from `Raster`, whose length is a multiple of 4), its
+            // running sum restarted: only reached by other callers.
+            coverage_ref(a, o);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    coverage_ref(acc, out);
+}
+
+/// The running sum both ways, for the speed audit (dev): `fast` picks [`coverage`], else [`coverage_ref`].
+#[doc(hidden)]
+pub fn coverage_for_bench(acc: &[f32], out: &mut [u8], fast: bool) {
+    if fast { coverage(acc, out) } else { coverage_ref(acc, out) }
+}
+
+/// The reference for [`coverage`]: one cell at a time.
+fn coverage_ref(acc: &[f32], out: &mut [u8]) {
+    let mut sum = 0.0f32;
+    for (a, o) in acc.iter().zip(out) {
+        sum += a;
+        *o = (sum.abs().min(1.0) * 255.0 + 0.5) as u8;
+    }
+}
+
+/// Four cells a step: the running sum inside the group in two shifted adds, the sum before it added from a
+/// register holding it in every lane, then |sum| clamped to 1, scaled to 0..255, rounded and narrowed to bytes.
+///
+/// # Safety
+/// `n` is a positive multiple of 4; `acc` is readable for `n` floats and `out` writable for `n` bytes.
+#[cfg(target_arch = "aarch64")]
+unsafe fn coverage_neon(acc: *const f32, out: *mut u8, n: usize) {
+    // SAFETY: the caller's contract; the loop touches exactly `n` floats of `acc` and `n` bytes of `out`.
+    unsafe {
+        core::arch::asm!(
+            "movi v3.4s, #0",            // zero, shifted in
+            "movi v4.4s, #0",            // the running sum, in every lane
+            "fmov v5.4s, #1.0",
+            "mov {t:w}, #0x437f0000",    // 255.0
+            "dup v6.4s, {t:w}",
+            "fmov v7.4s, #0.5",
+            "2:",
+            "ld1 {{v0.4s}}, [{acc}], #16",
+            "ext v1.16b, v3.16b, v0.16b, #12", // [0, a0, a1, a2]
+            "fadd v0.4s, v0.4s, v1.4s",
+            "ext v1.16b, v3.16b, v0.16b, #8",  // [0, 0, b0, b1]
+            "fadd v0.4s, v0.4s, v1.4s",        // the sums inside the group
+            "fadd v0.4s, v0.4s, v4.4s",        // and the sum before it
+            "dup v4.4s, v0.s[3]",
+            "fabs v1.4s, v0.4s",
+            "fminnm v1.4s, v1.4s, v5.4s",    // as Rust's `min`: a NaN gives the other side
+            "fmul v1.4s, v1.4s, v6.4s",
+            "fadd v1.4s, v1.4s, v7.4s",
+            "fcvtzu v1.4s, v1.4s",
+            "xtn v1.4h, v1.4s",
+            "xtn v1.8b, v1.8h",
+            "st1 {{v1.s}}[0], [{out}], #4",
+            "subs {n}, {n}, #4",
+            "b.ne 2b",
+            acc = inout(reg) acc => _,
+            out = inout(reg) out => _,
+            n = inout(reg) n => _,
+            t = out(reg) _,
+            out("v0") _, out("v1") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+            options(nostack),
+        );
     }
 }
 
@@ -186,6 +264,44 @@ pub fn rasterize(font: &Font, glyph: u16, size: f32, x_frac: f32) -> Bitmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D129: the NEON running sum gives the reference's coverage on random cells, broken cells (NaN, infinities,
+    /// huge values) and every length. The sum inside a group of 4 is added in another order, so a level may differ
+    /// by one where a sum lands on a rounding edge; nothing more.
+    #[test]
+    fn coverage_matches_the_reference_on_random_and_broken_cells() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for len in [4usize, 8, 12, 64, 1000, 4096] {
+            for round in 0..20 {
+                let acc: Vec<f32> = (0..len)
+                    .map(|_| match (round, rnd() % 50) {
+                        (0, 0) => f32::NAN,
+                        (0, 1) => f32::INFINITY,
+                        (0, 2) => -1e30,
+                        _ => (rnd() % 2001) as f32 / 1000.0 - 1.0,
+                    })
+                    .collect();
+                let (mut fast, mut slow) = (vec![0u8; len], vec![0u8; len]);
+                coverage(&acc, &mut fast);
+                coverage_ref(&acc, &mut slow);
+                for (i, (f, s)) in fast.iter().zip(&slow).enumerate() {
+                    assert!(f.abs_diff(*s) <= 1, "len {len} round {round} cell {i}: {f} vs {s}");
+                }
+            }
+        }
+        // Lengths that are not whole groups take the reference for the tail.
+        let acc = [0.25f32; 7];
+        let (mut fast, mut slow) = ([0u8; 7], [0u8; 7]);
+        coverage(&acc, &mut fast);
+        coverage_ref(&acc, &mut slow);
+        assert_eq!(fast[..4], slow[..4]);
+    }
 
     fn rect(r: &mut Raster, x0: f32, y0: f32, x1: f32, y1: f32) {
         r.line((x0, y0), (x1, y0));

@@ -166,34 +166,48 @@ void main() {
 /// Living glass (D121), drawn where a pane's pieces are composed: its blurred backdrop, bent outward near the
 /// rounded edge as a lens does (the three colours a little apart there), its tint over it, a rim lit from the
 /// scene's light and a sheen toward it. Inside, away from the edge, a pixel is one fetch, a mix and the sheen.
+/// Glass's vertex stage: what the panes' pixels need that is linear over the quad comes in as varyings, so the
+/// backdrop is read at a coordinate the GPU knows before the fragment runs (PowerVR fetches such a texel ahead;
+/// one computed in the fragment stage stalls every pixel), and the sheen's ramp costs nothing per pixel.
+const VS_GLASS: &str = "#version 300 es
+uniform highp vec2 u_size; uniform highp vec4 u_back; uniform highp vec2 u_centre; uniform highp vec3 u_box;
+uniform highp vec4 u_light;
+in vec2 a_pos; in vec2 a_uv;
+out highp vec2 v_back; out highp vec2 v_p; out mediump float v_sheen;
+void main() {
+  v_back = (a_pos - u_back.xy) * u_back.zw;
+  v_p = a_pos - u_centre;
+  v_sheen = dot(v_p / u_box.xy, u_light.xy) * 0.5 + 0.5;
+  gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
+}";
+
 const FS_GLASS: &str = "#version 300 es
 precision mediump float;
-uniform sampler2D u_tex; uniform vec4 u_back; uniform vec2 u_centre; uniform vec3 u_box; uniform vec4 u_tint;
-uniform vec4 u_light; uniform float u_opacity; uniform float u_bgr;
-in vec2 v_uv;
+uniform sampler2D u_tex; uniform highp vec4 u_back; uniform highp vec2 u_centre; uniform highp vec3 u_box;
+uniform vec4 u_tint; uniform highp vec4 u_light; uniform float u_opacity; uniform float u_bgr;
+in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen;
 out vec4 o;
 float sd(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 void main() {
   vec2 half_ = u_box.xy; float r = u_box.z; float bend = u_light.z, band = u_light.w;
-  vec2 p = gl_FragCoord.xy - u_centre;
+  vec2 p = v_p;
   float d = sd(p, half_, r);
   float cov = clamp(0.5 - d, 0.0, 1.0);
   // How deep in the edge's band: 1 at the edge, 0 from `band` inward.
   float e = 1.0 - smoothstep(0.0, band, -d);
-  vec2 here = gl_FragCoord.xy - u_back.xy;
   vec3 c;
   vec2 n = vec2(0.0);
   if (e < 0.004) {
-    c = texture(u_tex, here * u_back.zw).rgb;
+    c = texture(u_tex, v_back).rgb;
   } else {
     // The edge's outward normal (the rounded box's gradient).
     vec2 q = abs(p) - half_ + r;
     n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
     n *= sign(p);
-    vec2 off = n * bend * e * e;
-    c.r = texture(u_tex, (here + off * 1.06) * u_back.zw).r;
-    c.g = texture(u_tex, (here + off) * u_back.zw).g;
-    c.b = texture(u_tex, (here + off * 0.94) * u_back.zw).b;
+    vec2 off = n * bend * e * e * u_back.zw;
+    c.r = texture(u_tex, v_back + off * 1.06).r;
+    c.g = texture(u_tex, v_back + off).g;
+    c.b = texture(u_tex, v_back + off * 0.94).b;
   }
   c = mix(c, u_tint.rgb, u_tint.a);
   // The rim: bright where the edge faces the light, a fainter glint on the far side (light through the glass).
@@ -204,7 +218,7 @@ void main() {
   float wall = (1.0 - smoothstep(1.5, 5.0, -d)) * smoothstep(1.0, 2.5, -d) * max(-facing, 0.0);
   c *= 1.0 - 0.22 * wall;
   // The sheen: the face a little brighter toward the light, so a turn of the light slides over the whole pane.
-  float f = clamp(dot(p / half_, u_light.xy) * 0.5 + 0.5, 0.0, 1.0);
+  float f = clamp(v_sheen, 0.0, 1.0);
   lit += 0.1 * f * f * f;
   c += lit * (1.0 - c);
   vec4 t = vec4(c, 1.0) * cov * u_opacity;
@@ -215,18 +229,59 @@ void main() {
 /// and wall that are zero there (G2: the GE8320 is ALU-bound on big panes; the edge band is a thin ring).
 const FS_GLASS_INNER: &str = "#version 300 es
 precision mediump float;
-uniform sampler2D u_tex; uniform vec4 u_back; uniform vec2 u_centre; uniform vec3 u_box; uniform vec4 u_tint;
-uniform vec4 u_light; uniform float u_opacity; uniform float u_bgr;
-in vec2 v_uv;
+uniform sampler2D u_tex; uniform highp vec4 u_back; uniform highp vec2 u_centre; uniform highp vec3 u_box;
+uniform vec4 u_tint; uniform highp vec4 u_light; uniform float u_opacity; uniform float u_bgr;
+in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen;
 out vec4 o;
 void main() {
-  vec3 c = texture(u_tex, (gl_FragCoord.xy - u_back.xy) * u_back.zw).rgb;
+  vec3 c = texture(u_tex, v_back).rgb;
   c = mix(c, u_tint.rgb, u_tint.a);
-  float f = clamp(dot((gl_FragCoord.xy - u_centre) / u_box.xy, u_light.xy) * 0.5 + 0.5, 0.0, 1.0);
+  float f = clamp(v_sheen, 0.0, 1.0);
   c += 0.1 * f * f * f * (1.0 - c);
   vec4 t = vec4(c, 1.0) * u_opacity;
   o = u_bgr > 0.5 ? t.bgra : t;
 }";
+
+/// Pixels a cover must hide of a piece before the piece is cut around it: below this the extra quads cost more
+/// than the pixels (G2.4).
+const CUT_MIN_PX: f32 = 32_768.0;
+
+/// The part of piece `p` of layer `i` to leave out, cut around the opaque layer above that hides most of it, or
+/// None. Only where the GPU would shade those pixels anyway: on a tile-based GPU (PowerVR) an opaque layer over an
+/// opaque one is removed for free (hidden-surface removal; cutting it costs more, G2.4), but a blended layer is
+/// always shaded, and one blended layer between ends the removal for all under it.
+fn cut_hole(
+    p: Rect,
+    i: usize,
+    covers: &[Option<Rect>],
+    blended: &[bool],
+    shown: impl Fn(usize) -> Option<Rect>,
+) -> Option<Rect> {
+    let (j, h) = covers
+        .iter()
+        .enumerate()
+        .skip(i + 1)
+        .filter_map(|(j, c)| c.map(|c| (j, c.intersect(&p))))
+        .filter(|(_, h)| !h.is_empty() && h.area() >= CUT_MIN_PX)
+        .max_by(|a, b| a.1.area().total_cmp(&b.1.area()))?;
+    let shaded = blended.get(i).copied().unwrap_or(true)
+        || (i + 1..j).any(|k| blended.get(k).copied().unwrap_or(true) && shown(k).is_some_and(|s| s.intersects(&h)));
+    shaded.then_some(h)
+}
+
+/// Piece `p` without hole `h` (inside it): the bands above and below, and left and right of it between them.
+fn around(p: Rect, h: Rect) -> Vec<Rect> {
+    let (px1, py1, hx1, hy1) = (p.x + p.w, p.y + p.h, h.x + h.w, h.y + h.h);
+    [
+        Rect { x: p.x, y: p.y, w: p.w, h: h.y - p.y },
+        Rect { x: p.x, y: hy1, w: p.w, h: py1 - hy1 },
+        Rect { x: p.x, y: h.y, w: h.x - p.x, h: h.h },
+        Rect { x: hx1, y: h.y, w: px1 - hx1, h: h.h },
+    ]
+    .into_iter()
+    .filter(|r| r.w > 0.0 && r.h > 0.0)
+    .collect()
+}
 
 /// A glass pane at `b` split for drawing: the middle where [`FS_GLASS`] has no lens, rim or wall (deeper than the
 /// band, the wall (5 px) and the rim, past the rounded corners), as a scissor box `[x, y, w, h]`, and the four
@@ -644,7 +699,7 @@ impl Gles {
         let b = ctx.program(VS_FULL, FS_BLUR, &[])?;
         let blur = BlurProg { prog: b, step: uni(b, "u_step"), inv: uni(b, "u_inv") };
         let glass_prog = |fs: &str| -> Result<GlassProg, String> {
-            let g = ctx.program(VS_COMPOSE, fs, &["a_pos", "a_uv"])?;
+            let g = ctx.program(VS_GLASS, fs, &["a_pos", "a_uv"])?;
             Ok(GlassProg {
                 prog: g,
                 size: uni(g, "u_size"),
@@ -1228,7 +1283,14 @@ impl Gles {
                         x0, y0, u0, v0,  x1, y0, u1, v0,  x0, y1, u0, v1,
                         x1, y0, u1, v0,  x1, y1, u1, v1,  x0, y1, u0, v1,
                     ]);
-                    parts.push((cc.tex, u.opacity, first, 6));
+                    // A layer on the same page and opacity right after the one before joins its draw (each GL call
+                    // costs the driver processor time).
+                    match parts.last_mut() {
+                        Some((tex, opacity, f, n)) if *tex == cc.tex && *opacity == u.opacity && *f + *n == first => {
+                            *n += 6;
+                        }
+                        _ => parts.push((cc.tex, u.opacity, first, 6)),
+                    }
                 }
                 let gl = self.gl;
                 self.made = self.made.saturating_add(1);
@@ -1590,6 +1652,7 @@ impl Renderer for Gles {
         }
         self.upload_atlas();
         let mut hungry = !ahead.is_empty() && got == 0;
+        let painting = std::time::Instant::now();
         // Stale layers get their place first, then are painted grouped by texture: one render pass per page.
         for &(id, l, _) in &stale {
             self.place(id, l, scene.mode)?;
@@ -1658,9 +1721,25 @@ impl Renderer for Gles {
         // above hides all of it. Never cut around a cover: on a tile-based GPU (PowerVR GE8320) the cut pieces cost
         // more than the hidden pixels they save (docs/tasks/G2.md, G2.4).
         // A group standing in for its members shows their pixels, so it hides what they hide.
+        // Glass is opaque inside when it has its backdrop (Beautiful).
+        let beautiful = scene.mode == Mode::Beautiful;
         let covers: Vec<Option<Rect>> = visible
             .iter()
-            .map(|(id, l, _)| if stands_in.contains(id) { scene.members_cover(*id, l) } else { scene.cover_of(*id, l) })
+            .map(|(id, l, _)| match l.paint() {
+                Paint::Glass { .. } if beautiful => l.glass_cover(),
+                _ if stands_in.contains(id) => scene.members_cover(*id, l),
+                _ => scene.cover_of(*id, l),
+            })
+            .collect();
+        let bands: Vec<Option<Rect>> =
+            visible.iter().map(|(_, l, _)| if beautiful { l.glass_band() } else { None }).collect();
+        // Drawn with blending: glass always (its rim), any other layer not opaque over all it draws.
+        let blended: Vec<bool> = visible
+            .iter()
+            .zip(&covers)
+            .map(|((_, l, _), c)| {
+                matches!(l.paint(), Paint::Glass { .. }) || !c.is_some_and(|c| c.contains(&l.shown(scene.mode)))
+            })
             .collect();
         let k = &mut self.compose;
         k.verts.clear();
@@ -1669,25 +1748,27 @@ impl Renderer for Gles {
             let first = k.verts.len() / 4;
             let Some(cc) = self.cache.get(id) else { continue }; // Placed above, or a group that is ready.
             let above = covers.get(i + 1..).unwrap_or_default();
+            let above_bands = bands.get(i + 1..).unwrap_or_default();
             // Texels per screen pixel, and the slot's corner, in texture units.
             let (su, sv) = (cc.used[0] / e.w / cc.tw as f32, cc.used[1] / e.h / cc.th as f32);
             let (ou, ov) = (cc.x as f32 / cc.tw as f32, cc.y as f32 / cc.th as f32);
             let shown = l.shown(scene.mode);
             for r in clips.iter().filter(|r| shown.intersects(r)) {
                 let p = shown.intersect(r);
-                if above.iter().flatten().any(|c| c.contains(&p)) {
+                if above.iter().chain(above_bands).flatten().any(|c| c.contains(&p)) {
                     stats.hidden += 1;
                     continue;
                 }
-                stats.pieces += 1;
-                {
-                    let (u0, v0) = (ou + (p.x - e.x) * su, ov + (p.y - e.y) * sv);
-                    let (u1, v1) = (u0 + p.w * su, v0 + p.h * sv);
-                    let (x1, y1) = (p.x + p.w, p.y + p.h);
+                let hole = cut_hole(p, i, &covers, &blended, |j| visible.get(j).map(|v| v.1.shown(scene.mode)));
+                for q in hole.map_or_else(|| vec![p], |h| around(p, h)) {
+                    stats.pieces += 1;
+                    let (u0, v0) = (ou + (q.x - e.x) * su, ov + (q.y - e.y) * sv);
+                    let (u1, v1) = (u0 + q.w * su, v0 + q.h * sv);
+                    let (x1, y1) = (q.x + q.w, q.y + q.h);
                     #[rustfmt::skip]
                     k.verts.extend_from_slice(&[
-                        p.x, p.y, u0, v0,  x1, p.y, u1, v0,  p.x, y1, u0, v1,
-                        x1, p.y, u1, v0,  x1, y1, u1, v1,  p.x, y1, u0, v1,
+                        q.x, q.y, u0, v0,  x1, q.y, u1, v0,  q.x, y1, u0, v1,
+                        x1, q.y, u1, v0,  x1, y1, u1, v1,  q.x, y1, u0, v1,
                     ]);
                 }
             }
@@ -1698,8 +1779,12 @@ impl Renderer for Gles {
             }
         }
         let made = self.made;
+        let backing = std::time::Instant::now();
         let glass = self.backdrops(scene, &visible, &draws, screen)?;
         stats.backdrops = self.made.saturating_sub(made) as u32;
+        let composing = std::time::Instant::now();
+        let us = |a: std::time::Instant, b: std::time::Instant| b.saturating_duration_since(a).as_micros() as u32;
+        stats.cpu_us = [us(began, painting), us(painting, backing), us(backing, composing), 0];
         let k = &self.compose;
         // SAFETY: GL calls on the current context; textures, buffers and programs are this backend's, and the
         // vertex data outlives the upload.
@@ -1723,19 +1808,35 @@ impl Renderer for Gles {
             (gl.glUniform2f)(k.size, screen.w, screen.h);
             (gl.glUniform1f)(k.bgr, if bgr { 1.0 } else { 0.0 });
             (gl.glBlendFunc)(c::ONE, c::ONE_MINUS_SRC_ALPHA);
+            // Neighbouring layers with the same texture page, opacity and blending, whose vertices follow each
+            // other, go out as one draw: each GL call costs the driver processor time (G2.6 put many layers on one
+            // page). `run`: (texture, opacity, opaque, first vertex, vertices); `blend`: the state set last.
+            let mut run: Option<(GLuint, f32, bool, i32, i32)> = None;
+            let mut blend: Option<bool> = None;
+            let flush = |run: &mut Option<(GLuint, f32, bool, i32, i32)>, blend: &mut Option<bool>| {
+                let Some((tex, opacity, opaque, first, n)) = run.take() else { return };
+                if *blend != Some(!opaque) {
+                    if opaque {
+                        (gl.glDisable)(c::BLEND)
+                    } else {
+                        (gl.glEnable)(c::BLEND)
+                    }
+                    *blend = Some(!opaque);
+                }
+                (gl.glBindTexture)(c::TEXTURE_2D, tex);
+                (gl.glUniform1f)(k.opacity, opacity);
+                (gl.glDrawArrays)(c::TRIANGLES, first, n);
+            };
             for (i, first, n) in draws {
                 let (Some((id, l, _)), Some(cover)) = (visible.get(i), covers.get(i)) else { continue };
                 let Some(cc) = self.cache.get(id) else { continue };
                 // Opaque over all it draws: no blending.
                 let opaque = cover.is_some_and(|c| c.contains(&l.shown(scene.mode)));
-                if opaque {
-                    (gl.glDisable)(c::BLEND);
-                } else {
-                    (gl.glEnable)(c::BLEND);
-                }
                 if let (Some((pane, fold)), Paint::Glass { radius, tint, bend, .. }) =
                     (glass.get(&i).and_then(|(id, f)| self.panes.get(id).map(|p| (p, *f))), l.paint())
                 {
+                    flush(&mut run, &mut blend);
+                    blend = Some(true);
                     let tint = fold.over(*tint).tint();
                     let b = l.bounds();
                     let (hw, hh) = (b.w * 0.5, b.h * 0.5);
@@ -1780,12 +1881,65 @@ impl Renderer for Gles {
                     (gl.glUseProgram)(k.prog);
                     continue;
                 }
-                (gl.glBindTexture)(c::TEXTURE_2D, cc.tex);
-                (gl.glUniform1f)(k.opacity, l.opacity);
-                (gl.glDrawArrays)(c::TRIANGLES, first, n);
+                match &mut run {
+                    Some((tex, opacity, o, f, m))
+                        if *tex == cc.tex && *opacity == l.opacity && *o == opaque && *f + *m == first =>
+                    {
+                        *m += n;
+                    }
+                    _ => {
+                        flush(&mut run, &mut blend);
+                        run = Some((cc.tex, l.opacity, opaque, first, n));
+                    }
+                }
             }
+            flush(&mut run, &mut blend);
             (gl.glBindVertexArray)(0);
         }
+        stats.cpu_us[3] = composing.elapsed().as_micros() as u32;
         Ok(stats)
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::{around, cut_hole};
+    use crate::Rect;
+
+    fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn a_piece_cut_around_a_hole_keeps_every_other_pixel_once() {
+        let p = r(0.0, 0.0, 720.0, 1560.0);
+        let h = r(17.0, 80.0, 686.0, 608.0);
+        let bands = around(p, h);
+        let sum: f32 = bands.iter().map(Rect::area).sum();
+        assert_eq!(sum, p.area() - h.area());
+        for (a, b) in bands.iter().zip(bands.iter().skip(1)) {
+            assert!(!a.intersects(b) && !a.intersects(&h));
+        }
+        // A hole at an edge leaves no empty band.
+        assert_eq!(around(p, r(0.0, 0.0, 720.0, 600.0)).len(), 1);
+    }
+
+    #[test]
+    fn only_pixels_the_gpu_would_shade_anyway_are_cut_out() {
+        let screen = r(0.0, 0.0, 720.0, 1560.0);
+        let pane = r(20.0, 80.0, 680.0, 600.0);
+        let shown = |_| Some(screen);
+        // Opaque wallpaper under an opaque pane: hidden-surface removal does it, no cut.
+        assert_eq!(cut_hole(screen, 0, &[Some(screen), Some(pane)], &[false, false], shown), None);
+        // A blended layer between them: the wallpaper is shaded under it, so the pane's part is cut out.
+        let covers = [Some(screen), None, Some(pane)];
+        assert_eq!(cut_hole(screen, 0, &covers, &[false, true, true], shown), Some(pane));
+        // The blended layer itself (a dim over the screen) is cut too.
+        assert_eq!(cut_hole(screen, 1, &covers, &[false, true, true], shown), Some(pane));
+        // A small cover is not worth the quads.
+        let small = [None, Some(r(0.0, 0.0, 100.0, 100.0))];
+        assert_eq!(cut_hole(screen, 0, &small, &[true, true], shown), None);
+        // Nothing above: nothing to cut.
+        assert_eq!(cut_hole(screen, 2, &covers, &[false, true, true], shown), None);
     }
 }

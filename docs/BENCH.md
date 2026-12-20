@@ -272,3 +272,28 @@ backdrop, and a pane's middle takes a cheap shader (only its edge ring the full 
 | before | every moving frame (33.5 ms; panel 66 ms) | 117 ms |
 | after | 3 | 28.5 ms |
 GPU time per frame (`xtask run shell -- --finish`, lock screen, fbdev path): 7.8–8.4 ms, 60 fps.
+
+## D129 audit, second step: GPU time of moving frames, and the first NEON pass (2026-12-20, reference phone)
+Measured per phase on the installed shell (`FrameStats.cpu_us`, slow log) and per frame with a temporary end-of-frame
+`glFinish` (a finish mid-frame is no measure on a tiled GPU: it stores and reloads the whole target, ~2 ms each).
+The processor part of a moving frame is 4–6 ms; the GPU part was the problem: panel moves needed **19.3 ms** of GPU
+a frame (p90 23.1) at the GPU's 188 MHz (HARDWARE.md, K4), over the 16.7 ms a frame has.
+Cause: the wallpaper and the full-screen dim under the quick panel are drawn blended, so the GPU shades every pixel
+of them, and the panel shades its own again. PowerVR removes hidden pixels only between opaque layers (why G2.4's
+cutting did not pay); a blended layer in between ends that.
+
+| change, same 3 pulls + 3 pushes (frames with ≥ 25 layers) | GPU per frame, mean | p90 |
+|---|---|---|
+| before | 19.3 ms | 23.1 ms |
+| glass reads its backdrop at a coordinate from the vertex stage (no dependent read) | -0.6 ms (median 12.6 → 12.0, lock screen) | |
+| an opaque glass pane cuts the blended layers under it (≥ 32 768 px hidden) | 14.8 ms (two runs: 14.8, 14.8) | 17.3 ms |
+| + its full-width band hides what lies wholly behind it (no backdrops kept for hidden cards) | 14.4 ms | 16.4 ms |
+| tried, dropped: backdrop region = whole screen (a slid pane keeps it) | median 13.7 but rebuilds of 4 at 30 ms | 30.3 ms |
+After: 3 late frames (24–27 ms, the first of a pull) in ~300 moving frames. A dragged view (the panel under the
+finger) now follows the finger with no spring (toolkit rule), so it no longer trails behind.
+
+| NEON (D129) | Rust | NEON | gain |
+|---|---|---|---|
+| glyph coverage sum, 64×64 (`speedbench`) | 0.056 ms | 0.024 ms | 2.3x |
+Drawing 95 glyphs at 58 px: 2.81 → 2.00 ms. Next: the home cards' backdrops follow the living sky (3 panes × 2
+passes per step); build every pane due in a frame together, in fewer passes.
