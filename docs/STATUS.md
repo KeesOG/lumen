@@ -20,8 +20,8 @@
 2. W2 (D120): asleep, the radio passes on only this phone's packets (built; reference phone: Wi-Fi wakes
    down from about 40 to 3 per 100 s, on the charger). Lease counts sleep. Left: count off the charger
    (needs the cable pulled by hand), second phone.
-3. H1 Phone health: checked start now read from the bootloader (12-20, weak on the unlocked reference phone).
-   Next there: the vendor patch level, a home tile, `lum health`.
+3. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
+   (12-20, reference phone). Next there: a home tile, `lum health`.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart. pstore shows one old init panic ("failed to generate random
   data") at every boot, byte for byte the same over 3 boots and after its file was deleted: stale, not new.

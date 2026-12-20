@@ -26,6 +26,35 @@ pub struct Seen {
     pub kernel: String,
     /// What the bootloader says it checked before starting this system ([`props::Boot::start_check`]).
     pub start: Option<props::StartCheck>,
+    /// The maker's security patch level as its build properties state it (`YYYY-MM-DD`, foreign text).
+    pub patch: Option<String>,
+}
+
+/// "December 2020" from a patch level `2020-12-05`; anything else is no date.
+fn patch_month(v: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let mut parts = v.trim().split('-');
+    let (year, month) = (parts.next()?, parts.next()?);
+    let day = parts.next()?;
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    if parts.next().is_some() || !digits(year, 4) || !digits(month, 2) || !digits(day, 2) {
+        return None;
+    }
+    let name = MONTHS.get(month.parse::<usize>().ok()?.checked_sub(1)?)?;
+    Some(format!("{name} {year}"))
 }
 
 pub fn report(s: &Seen) -> Vec<Item> {
@@ -111,7 +140,8 @@ pub fn report(s: &Seen) -> Vec<Item> {
         v.push(item(Fact::KernelSwitches, level, format!("{set} set, {absent} not in this kernel, {refused} refused")));
     }
     if !s.kernel.is_empty() {
-        v.push(item(Fact::Kernel, Level::Weak, format!("Linux {}", s.kernel)));
+        let patch = s.patch.as_deref().and_then(patch_month).map(|m| format!(" The maker's last security fixes: {m}."));
+        v.push(item(Fact::Kernel, Level::Weak, format!("Linux {}.{}", s.kernel, patch.unwrap_or_default())));
     }
     let bridge = match (s.dev_build, s.developer) {
         (true, _) => (Level::Missing, "development system: the bridge answers any computer"),
@@ -173,6 +203,11 @@ fn see() -> Seen {
         developer: std::path::Path::new(lumproto::auth::DEV_DIR).exists(),
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim().to_string(),
         start: props::Boot::read().start_check,
+        // Vendor edge (D78): the maker's own patch level, the vendor partition's first (Android 9 on), else
+        // the one of the maker's system (older vendors state none of their own).
+        patch: ["ro.vendor.build.security_patch", "ro.build.version.security_patch"]
+            .into_iter()
+            .find_map(vendorrc::props::prop),
     }
 }
 
@@ -221,6 +256,16 @@ mod tests {
             [StartCheck::MakerKey, StartCheck::OwnKey, StartCheck::Open, StartCheck::Failed].map(start),
             [Level::Has, Level::Has, Level::Weak, Level::Missing]
         );
+        // The maker's patch level, said as a month; a broken one is left out, never shown as it came.
+        let patched = |p: &str| {
+            let r =
+                Report { items: report(&Seen { patch: Some(p.into()), ..good.clone() }), numbers: Numbers::default() };
+            r.item(Fact::Kernel).unwrap().detail.clone()
+        };
+        assert_eq!(patched("2020-12-05"), "Linux 6.12.1. The maker's last security fixes: December 2020.");
+        for broken in ["2020-13-05", "2020-00-01", "20-12-05", "2020-12", "2020-12-05-1", "\u{1b}[2J", ""] {
+            assert_eq!(patched(broken), "Linux 6.12.1.", "{broken:?}");
+        }
         let open = Report {
             items: report(&Seen { start: Some(StartCheck::Open), ..good.clone() }),
             numbers: Numbers::default(),
