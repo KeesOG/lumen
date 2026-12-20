@@ -356,6 +356,9 @@ const WIFI: u64 = 3;
 const SHOTS: u64 = 4;
 const APP: u64 = 5;
 const APPD: u64 = 6;
+/// The sensor service's light (D130), and its directory (the socket appearing: the service started again).
+const LIGHT: u64 = 7;
+const LIGHT_DIR: u64 = 8;
 /// Questions to init and the Wi-Fi service: this and up.
 const ASKS: u64 = 16;
 
@@ -403,6 +406,11 @@ struct Sources {
     /// The Wi-Fi service replaced its status file (W1).
     wifi: Option<std::fs::File>,
     shots: Option<std::os::unix::net::UnixListener>,
+    /// The light on glass from the sensor service (D130): connected while the screen is on (the sensor is on only
+    /// then), with what of a record has come so far.
+    light: Option<std::os::unix::net::UnixStream>,
+    light_part: Vec<u8>,
+    light_dir: Option<std::fs::File>,
     /// Questions to init and the Wi-Fi service, answered as their replies come.
     asks: Vec<Asking>,
     next_ask: u64,
@@ -423,6 +431,9 @@ impl Sources {
             power: None,
             wifi: None,
             shots: None,
+            light: None,
+            light_part: vec![],
+            light_dir: None,
             asks: vec![],
             next_ask: ASKS,
             made: vec![],
@@ -433,6 +444,54 @@ impl Sources {
     /// Watches `fd` under `token`; false (and a line) when the kernel refuses.
     fn watch(&self, fd: &impl std::os::fd::AsRawFd, token: u64, what: &str) -> bool {
         self.poller.add(fd, token).map_err(|e| println!("shell    {what}: not watched: {e}")).is_ok()
+    }
+
+    /// Connects to the sensor service's light (screen on), or lets go of it (off: the service turns the sensor off).
+    /// Not there (the service not started yet, or this phone has no motion sensor): its directory says when it is.
+    fn light_on(&mut self, on: bool) {
+        if !on {
+            if let Some(l) = self.light.take() {
+                self.unwatch(&l);
+            }
+            return;
+        }
+        if self.light.is_some() {
+            return;
+        }
+        let Ok(l) = std::os::unix::net::UnixStream::connect(LIGHT_SOCKET) else { return };
+        if l.set_nonblocking(true).is_ok() && self.watch(&l, LIGHT, "light") {
+            self.light_part.clear();
+            self.light = Some(l);
+        }
+    }
+
+    /// The light's socket is readable: the newest whole light, if one came; its end closing lets it go.
+    fn light(&mut self, out: &mut VecDeque<Wake>) {
+        use std::io::Read;
+        let Some(l) = &mut self.light else { return };
+        let mut newest = None;
+        let mut b = [0u8; 64];
+        let gone = loop {
+            match l.read(&mut b) {
+                Ok(0) => break true,
+                Ok(n) => {
+                    self.light_part.extend(b.get(..n).unwrap_or_default());
+                    let (records, rest) = self.light_part.as_chunks::<8>();
+                    newest = records.iter().rev().find_map(|r| sensors::light::decode(*r)).or(newest);
+                    let whole = self.light_part.len() - rest.len();
+                    self.light_part.drain(..whole);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break false,
+                Err(_) => break true,
+            }
+        };
+        if let Some(l) = newest {
+            out.push_back(Wake::Light(l));
+        }
+        if gone {
+            println!("light    the sensor service went away");
+            self.light_on(false);
+        }
     }
 
     /// Stops watching `fd` (one that stays open).
@@ -512,6 +571,14 @@ impl Sources {
                     }
                 }
                 APP => out.push_back(Wake::AppSocket),
+                LIGHT => self.light(out),
+                LIGHT_DIR => {
+                    use std::io::Read;
+                    if let Some(f) = &mut self.light_dir {
+                        while f.read(&mut self.buf).is_ok_and(|n| n > 0) {}
+                        out.push_back(Wake::LightSocket);
+                    }
+                }
                 APPD => out.push_back(Wake::Appd),
                 t => self.asked(t, out),
             }
@@ -571,6 +638,10 @@ enum Wake {
     Shot(std::os::unix::net::UnixStream),
     /// appd's socket is readable (FL2 (c)).
     Appd,
+    /// The light on glass turned (D130).
+    Light([f32; 2]),
+    /// The sensor service made its socket (it started).
+    LightSocket,
     /// The running app's socket is readable.
     AppSocket,
 }
@@ -969,6 +1040,12 @@ fn run(a: Args) -> Result<(), String> {
     }
     if !a.host {
         sources.shots = listen_for_shots().filter(|l| sources.watch(l, SHOTS, "screenshot socket"));
+        match lsys::inotify_watch(LIGHT_DIR_PATH, IN_CREATE) {
+            Ok(fd) => {
+                sources.light_dir = Some(std::fs::File::from(fd)).filter(|f| sources.watch(f, LIGHT_DIR, "light"))
+            }
+            Err(e) => println!("light    {LIGHT_DIR_PATH}: {e}: the light stays the design's"),
+        }
     }
     let mut sleep = Power::new(&a);
     if let Some(p) = &mut sleep
@@ -1041,6 +1118,7 @@ fn run(a: Args) -> Result<(), String> {
     let mut sky = shell::sky::Background::find(&ui.scene);
     // Shown for the first time: it moves as if just woken.
     let mut was_off = true;
+    let mut light_to: Option<[f32; 2]> = None;
     // A PC run's developer mode (its fake PIN answers).
     let mut fake_dev = false;
     // What init says about the PIN and the lock, before the first frame (D84): init holds the lock, so a shell
@@ -1133,6 +1211,17 @@ fn run(a: Args) -> Result<(), String> {
                     changed = b.step(&mut ui.scene, now, ui.app.sky_seen());
                 }
             }
+        }
+        // The light on glass (D121, D130): the sensor is on while the screen is; a turn redraws the lit panes.
+        if off != was_off && !a.host {
+            sources.light_on(!off);
+        }
+        if let Some(l) = light_to.take()
+            && !off
+            && ui.scene.light != l
+        {
+            ui.scene.light = l;
+            changed = true;
         }
         was_off = off;
         furthest = ui.scrolled(home::LIST).map_or(furthest, |y| furthest.max(y / ui.unit));
@@ -1306,6 +1395,14 @@ fn run(a: Args) -> Result<(), String> {
             let e = match e {
                 Wake::Shot(s) => {
                     asks.push(s);
+                    continue;
+                }
+                Wake::Light(l) => {
+                    light_to = Some(l);
+                    continue;
+                }
+                Wake::LightSocket => {
+                    sources.light_on(!was_off);
                     continue;
                 }
                 Wake::Appd => {
@@ -1568,6 +1665,11 @@ fn wifi_answer(h: &mut Home, ask: &home::WifiAsk, r: Result<String, String>) {
 
 /// inotify: a file was renamed into the watched directory (the service replaces its status that way).
 const IN_MOVED_TO: u32 = 0x80;
+/// inotify: a file was made in the watched directory (the sensor service's socket).
+const IN_CREATE: u32 = 0x100;
+/// The sensor service's light socket (D130, `sensors serve`) and its directory.
+const LIGHT_DIR_PATH: &str = "/dev/lumen/sensors";
+const LIGHT_SOCKET: &str = "/dev/lumen/sensors/light";
 
 fn feed(ui: &mut Ui<Home>, e: Wake, script_seen: &Sender<()>, app: &mut Option<Running>, gpu: &mut Surfacer) {
     match e {
@@ -1576,7 +1678,13 @@ fn feed(ui: &mut Ui<Home>, e: Wake, script_seen: &Sender<()>, app: &mut Option<R
             let _ = script_seen.send(());
         }
         // Shots are taken by the main loop, which holds the screen.
-        Wake::Input(_) | Wake::Slept(..) | Wake::Shot(_) | Wake::Appd | Wake::AppSocket => {}
+        Wake::Input(_)
+        | Wake::Slept(..)
+        | Wake::Shot(_)
+        | Wake::Appd
+        | Wake::AppSocket
+        | Wake::Light(_)
+        | Wake::LightSocket => {}
         Wake::Power => {
             let b = battery::read(std::path::Path::new(battery::CLASS));
             if ui.app.battery != b {

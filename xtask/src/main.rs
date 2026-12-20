@@ -273,7 +273,7 @@ fn build_paths() -> Vec<(String, &'static str)> {
 }
 
 /// The programs a release carries, built without dev features.
-const RELEASE_PROGRAMS: [&str; 7] = ["lumen-init", "lumd", "hwsm", "sm", "appd", "wifid", "shell"];
+const RELEASE_PROGRAMS: [&str; 8] = ["lumen-init", "lumd", "hwsm", "sm", "appd", "wifid", "sensors", "shell"];
 
 /// S18: the tracked source is copied to another path and built there with nothing shared but the downloaded
 /// crates; every program must come out byte for byte as the one built here.
@@ -768,6 +768,8 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
     files.push(("lumen/bin/sm".into(), read(build(device, "sm")?)?));
     files.push(("lumen/bin/appd".into(), read(build(device, "appd")?)?));
     files.push(("lumen/bin/wifid".into(), read(build(device, "wifid")?)?));
+    // The sensor service (D130) loads the vendor's sensor module: in /lumen/bin, the vendor linker namespace.
+    files.push(("lumen/bin/sensors".into(), read(build(device, "sensors")?)?));
     // The shell (D83) links the vendor's GPU and composer libraries: /lumen/bin is the vendor linker namespace for
     // Lumen's programs. A test image without it (to run a pushed one): `--conf shell=`.
     // Its build follows the image's (S29): the release shell takes no options.

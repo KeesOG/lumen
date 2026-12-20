@@ -1,0 +1,14 @@
+[package]
+name = "sensors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's motion sensors (D130): gravity from the kernel's IIO files or the vendor's sensor module. Written for Lumen."
+
+[dependencies]
+lsys = { path = "../lsys" }
+props = { path = "../props" }
+
+[lints]
+workspace = true

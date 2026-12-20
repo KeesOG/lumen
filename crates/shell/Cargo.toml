@@ -24,6 +24,7 @@ power = { path = "../power" }
 render = { path = "../render" }
 screen = { path = "../screen" }
 shotproto = { path = "../shotproto" }
+sensors = { path = "../sensors" }
 text = { path = "../text" }
 wifiproto = { path = "../wifiproto" }
 health = { path = "../health" }

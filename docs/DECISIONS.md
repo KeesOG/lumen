@@ -518,7 +518,7 @@ keymaster) at boot. Every other vendor service stays on demand (D3); programs on
 Lumen's own code never uses Android names, properties or protocols. Everything Android-shaped sits in the vendor
 edge, which translates for the vendor's drivers and HALs and for what the bootloader hands over: the crates
 binder, composer, vintf, apex, sm, hwsm, vendorrc, props, gles (the vendor's GPU driver), and in init the modules
-vendor, hal, vendorboot, propsvc, logsink. Each says so in its first doc line ("Vendor edge (D78)"). The rest of
+vendor, hal, vendorboot, propsvc, logsink, and the sensors crate's hal module (D130). Each says so in its first doc line ("Vendor edge (D78)"). The rest of
 Lumen asks the edge in Lumen's terms (e.g. `props::Boot` for the serial, slot and charger boot; `system_up` for
 what Android calls `sys.boot_completed`). Formats the hardware itself uses (boot image, LP metadata, AVB, evdev)
 are not Android-shaped protocols and keep their own crates.
@@ -910,3 +910,14 @@ encode/decode) and rewritten in hand-written ARM NEON (SVE where present) wherev
 Each keeps its Rust version as the reference: a test checks both give the same output on random and broken
 input, and the timing goes in docs/BENCH.md. Extras are picked at runtime by HWCAP: one image for every phone
 (D15). Never the crypto primitives: those stay verified libcrux/HACL* (D16). GPU-bound work is not a target.
+
+**D130 · 2026-12-20 · Motion sensors: one service, two backends (chose the recommended option).** The light on
+glass (D121) follows the phone's tilt. A small Lumen service, `sensors` (its own uid, no capabilities, a measured
+syscall list), reads the accelerometer through one interface with two backends picked from what the phone has:
+the kernel's IIO files (mainline and phones whose driver is IIO), and the maker's sensor HAL. The HAL backend
+loads the vendor's legacy sensor module in its own process (`sensors.<board>.so`, picked as `hw_get_module`
+does; fewest vendor programs, D116); the vendor's HIDL 2.x / AIDL sensor service is a later backend for phones
+that ship no such module. The service gets the groups the vendor's sensor service runs with (read from its rc,
+D15). It gives out one thing: the light direction on the screen, to the shell's uid alone, and only while the
+screen is on (the sensor is off otherwise). No app sees raw motion (D90: motion data reveals typing and place).
+

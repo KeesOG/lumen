@@ -85,6 +85,9 @@ pub enum Access {
     Sleep,
     /// The CPU frequency floor files (cpufreq's, or the vendor's performance manager's), given to the service's uid.
     CpuFloor,
+    /// The motion sensors: the groups the vendor's sensor service runs with (its legacy module, loaded in-process,
+    /// opens the same nodes, D130), and the groups owning the kernel's IIO nodes.
+    Sensors,
 }
 
 /// Lumen's own uids and gids: a block no Android id or range uses (AOSP fixed ids 0–3012 and 9997–9999, vendor
@@ -216,6 +219,48 @@ const WIFID_CALLS: &[u32] = {
 /// sleep is never lost to the suspend (D70, AUDIT FL3). The shell decides when the phone sleeps as it is, so the
 /// capability lets it do nothing it could not do already.
 const SHELL_CAPS: u64 = 1 << 36;
+
+/// The sensor service (D130): the vendor's module loaded in its process and its light socket. Measured with
+/// `systrace` on the reference phone (the module's loading, its log socket, its pipe and threads), plus the
+/// socket's own calls and the IIO backend's sleep.
+const SENSORS_CALLS: &[u32] = {
+    use lsys::sandbox::nr::*;
+    &[
+        FCNTL,
+        MKDIRAT,
+        FSTATFS,
+        FACCESSAT,
+        OPENAT,
+        CLOSE,
+        PIPE2,
+        GETDENTS64,
+        WRITEV,
+        PREAD64,
+        PPOLL,
+        READLINKAT,
+        NEWFSTATAT,
+        FSTAT,
+        SCHED_GETSCHEDULER,
+        SCHED_GETAFFINITY,
+        PRCTL,
+        GETUID,
+        SOCKET,
+        CONNECT,
+        IOCTL,
+        // Its socket: replaced at start, opened to the shell's uid alone (checked by peer credentials).
+        UNLINKAT,
+        BIND,
+        LISTEN,
+        ACCEPT4,
+        GETSOCKOPT,
+        FCHMODAT,
+        RECVFROM,
+        SENDTO,
+        // The IIO backend reads once a period.
+        NANOSLEEP,
+        CLOCK_NANOSLEEP,
+    ]
+};
 
 const SHELL_CALLS: &[u32] = {
     use lsys::sandbox::nr::*;
@@ -381,6 +426,23 @@ pub const TABLE: &[Spec] = &[
             dirs: &[("/dev/lumen/wifid", 0o755), ("/data/lumen/wifid", 0o700)],
         }),
     },
+    // D130: the light on glass from the motion sensor, given to the shell alone.
+    Spec {
+        name: "sensors",
+        conf: "sensors",
+        argv: &["/lumen/bin/sensors", "serve"],
+        stage: Stage::Settled,
+        talk: Talk::Nothing,
+        limits: Some(Limits {
+            uid: 8006,
+            caps: 0,
+            syscalls: SENSORS_CALLS,
+            starts_programs: false,
+            access: &[Access::Sensors],
+            // Its light socket: the directory open to all, the socket checks who connects.
+            dirs: &[("/dev/lumen/sensors", 0o755)],
+        }),
+    },
     // After the vendor's managers (the composer and allocator it draws with are started when it asks) and /data
     // (the apps it lists).
     Spec {
@@ -400,6 +462,18 @@ pub const TABLE: &[Spec] = &[
         }),
     },
 ];
+
+/// The groups owning the kernel's IIO device nodes (`/dev/iio:deviceN`) beside the rest of `/dev`.
+fn iio_groups() -> Vec<u32> {
+    let iio: Vec<String> = std::fs::read_dir("/dev")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().filter(|n| n.starts_with("iio:device")).map(|n| format!("/dev/{n}")))
+        .collect();
+    let files: Vec<&str> = iio.iter().map(String::as_str).collect();
+    node_groups(&[], &files)
+}
 
 /// The groups that own the device nodes in `dirs` and the nodes `files` (root's group and nodes that are not
 /// group-writable give nothing).
@@ -433,7 +507,7 @@ fn granted_files(l: &Limits) -> Vec<std::path::PathBuf> {
                     .flatten(),
             ),
             Access::CpuFloor => out.extend(power::floor_files()),
-            Access::WifiControl | Access::Graphics | Access::Input => {}
+            Access::WifiControl | Access::Graphics | Access::Input | Access::Sensors => {}
         }
     }
     out
@@ -1081,6 +1155,15 @@ impl Supervisor {
                 }
                 Access::Graphics => out.extend(node_groups(&["/dev/dri", "/dev/dma_heap"], &["/dev/ion"])),
                 Access::Input => out.extend(node_groups(&["/dev/input"], &[])),
+                Access::Sensors => {
+                    let (scripts, names) = self.vendor.as_ref().ok_or("vendor scripts not read yet")?;
+                    let hal = vendorrc::sensors::groups(scripts, names);
+                    if hal.is_empty() {
+                        log("this phone ships no sensor service: the motion sensor only through IIO");
+                    }
+                    out.extend(hal);
+                    out.extend(iio_groups());
+                }
                 Access::Light | Access::Sleep | Access::CpuFloor => {}
             }
         }
@@ -1424,6 +1507,7 @@ mod tests {
             ("vndservicemanager", ""),
             ("appd", ""),
             ("wifid", ""),
+            ("sensors", ""),
             ("shell", ""),
         ]
         .into_iter()
@@ -1714,7 +1798,7 @@ mod tests {
             .collect();
         let s = Supervisor::new(&conf, 16);
         let names: Vec<&str> = s.svcs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["lumd", "hwservicemanager", "vndservicemanager", "appd", "wifid", "shell"]);
+        assert_eq!(names, ["lumd", "hwservicemanager", "vndservicemanager", "appd", "wifid", "sensors", "shell"]);
         let Some(Origin::Own { argv, .. }) = s.svcs.first().map(|s| &s.origin) else { panic!() };
         assert_eq!(argv, &["/lumen/lumd", "--usb", "--allow-reboot"]);
     }

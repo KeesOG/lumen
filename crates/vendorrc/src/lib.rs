@@ -17,6 +17,7 @@ pub mod ids;
 pub mod pathre;
 pub mod props;
 pub mod script;
+pub mod sensors;
 pub mod sepolicy;
 pub mod ueventd;
 pub mod wifi;

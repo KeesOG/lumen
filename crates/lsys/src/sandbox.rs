@@ -106,6 +106,9 @@ pub mod nr {
     pub const GETUID: u32 = 174;
     pub const SHUTDOWN: u32 = 210;
     pub const MEMFD_CREATE: u32 = 279;
+    pub const PIPE2: u32 = 59;
+    pub const NANOSLEEP: u32 = 101;
+    pub const CLOCK_NANOSLEEP: u32 = 115;
 }
 
 /// What Lumen's daemons need to start, allocate, run threads and end, measured on the phone with `systrace`
