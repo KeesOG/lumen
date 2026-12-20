@@ -14,6 +14,9 @@
 //!
 //! Not done: client callbacks (accepted, never fired: a lazy HAL stays up),
 //! `getConnectionInfo` (always null: no accessor or RPC services).
+// Every program on the phone may call this manager: no index, no unwrap.
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 mod registry;
 
 use binder::aidl::{self, Level, Method, Wire};

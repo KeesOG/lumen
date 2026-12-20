@@ -4,6 +4,9 @@
 //! `appd start <id> [--seconds N]`: a minimal viewer (no drawing): welcomes the app, prints what it says for N
 //! seconds (default 3), then stops it.
 
+// Apps are not trusted and talk to this daemon: no index, no unwrap.
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 use appd::{APP_DATA, DATA, GRANTS, MAX_FILES, MOUNTS, SOCKET, USER_FILES, image, launch, store};
 use appproto::appd::{self as p, Msg};
 use appproto::{Conn, Got, Listener};

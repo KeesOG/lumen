@@ -12,6 +12,9 @@
 //!
 //! Not served: `ITokenManager` (no Lumen user). Client callbacks (lazy HALs) are accepted but never fire, so a
 //! lazy HAL stays up once started.
+// The maker's programs call this manager: no index, no unwrap.
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 mod book;
 
 use binder::hidl::{self, manager as code};
