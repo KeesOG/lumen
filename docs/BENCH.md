@@ -258,3 +258,17 @@ any composed layer does. Proof: `docs/screenshots/v1-glass-phone.png`, the frost
 shell on the phone (cropped below the status bar). Open: more panes at once and the cheaper tier chosen by measured
 GPU time (V1 step 1).
 
+
+## D129 audit, first step: the UI was stuck at 30 fps (2026-12-20, reference phone, installed shell, composer path)
+Moving frames (quick panel pulled and pushed, home) took 33.5 ms each, panel moves 66 ms; CPU 1–4 ms a frame at
+2001 MHz (the top: the processor was not capped). Cause: after one pause, `Presenter::present` waited for each new
+frame to reach the glass (two periods here) and then took that frame's own signal as the next pause, for ever.
+Now a pause counts only when the caller was away longer than the display's period (from the composer).
+Also: a glass backdrop is made in 2 render passes instead of 5 (one 5×5 blur), nested glass reads its parent's
+backdrop, and a pane's middle takes a cheap shader (only its edge ring the full lens).
+
+| same moves (pull panel down, push up) | frames over 20 ms | worst |
+|---|---|---|
+| before | every moving frame (33.5 ms; panel 66 ms) | 117 ms |
+| after | 3 | 28.5 ms |
+GPU time per frame (`xtask run shell -- --finish`, lock screen, fbdev path): 7.8–8.4 ms, 60 fps.

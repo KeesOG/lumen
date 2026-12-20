@@ -18,6 +18,9 @@ pub const PULL: f32 = 80.0;
 const FLING: f32 = 600.0;
 /// About the panel's height (units): where it starts above the screen while pulled.
 const HEIGHT: f32 = 360.0;
+/// The panel's blur (units): frosted, unlike the home's clear panes; controls over an app's content must read
+/// alone, without the text behind them showing through as smudges.
+const FROST: f32 = 32.0;
 /// The dimmest the slider sets (a screen never goes black from here).
 pub const BRIGHT_MIN: f32 = 0.02;
 
@@ -142,7 +145,7 @@ impl Home {
 
     /// The slider's track length (units): the panel's width inside its margins.
     fn quick_track(&self) -> f32 {
-        (self.width - 2.0 * 12.0 - 2.0 * 18.0).max(100.0)
+        (self.width - 2.0 * 10.0 - 2.0 * 18.0).max(100.0)
     }
 
     /// The panel and the shade under it, while it shows.
@@ -152,7 +155,7 @@ impl Home {
         let size = |t: TextRole| n.text(t).size;
         let glass = |v: View<Msg>, r: Radius, strong: bool| {
             let tint = if strong { n.color(Role::GlassStrong) } else { n.color(Role::Glass) };
-            v.glass(tint, n.radius(r), style::GLASS[0], style::GLASS[1])
+            v.glass(tint, n.radius(r), FROST, style::GLASS[1])
         };
         let battery = self.battery.as_ref().and_then(|b| b.percent).map_or(String::new(), |p| format!("{p}%"));
         let head = row(vec![
@@ -247,7 +250,7 @@ impl Home {
         };
         column(vec![panel.offset(0.0, y), spacer().grow(1.0)])
             .cross(Cross::Stretch)
-            .padding_each(12.0, 40.0, 12.0, 0.0)
+            .padding_each(10.0, 8.0, 10.0, 0.0)
             .grow(1.0)
             .fill(n.color_at(Role::Scrim, shown.clamp(0.0, 1.0)), 0.0, 0.0)
             .on_tap(Msg::QuickClose)

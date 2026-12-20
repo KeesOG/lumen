@@ -687,6 +687,8 @@ pub struct FrameStats {
     pub hidden: u32,
     /// Groups not ready yet: their layers are still being painted ahead (D36).
     pub waiting: u32,
+    /// Glass backdrops made again this frame (what lies under a pane changed, or the pane moved).
+    pub backdrops: u32,
 }
 
 /// A renderer backend (D30: GLES 3.0 now; another only where it measures faster).

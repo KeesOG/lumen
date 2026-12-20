@@ -811,6 +811,35 @@ fn glass_fading_in_a_group_stays_see_through() {
 }
 
 #[test]
+fn glass_on_glass_reads_the_outer_backdrop_and_makes_none_of_its_own() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, _, _) = glassy(Mode::Beautiful);
+    // A tile on the pane, over the red card: one backdrop for both (each costs render passes on a tiled GPU).
+    let tile = s.add(
+        [60.0, 180.0],
+        [80.0, 60.0],
+        Paint::Glass { radius: 12.0, tint: [0.0, 0.0, 1.0, 0.3], blur: 12.0, bend: 4.0 },
+    );
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(r.backdrops_made(), 1, "the tile reads the pane's backdrop");
+    // Inside the tile: the red card through both tints, bluer than the pane beside it.
+    let (inside, beside) = (px(&shot, 100, 210), px(&shot, 100, 270));
+    assert!(inside[0] > 90, "red still shows through: {inside:?}");
+    assert!(inside[2] > beside[2] + 30, "the tile's blue on top: tile {inside:?} pane {beside:?}");
+    // Something between them over the tile: it makes its own.
+    let between =
+        s.add([70.0, 190.0], [20.0, 20.0], Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    s.order(&[between, tile]);
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(r.backdrops_made(), 2, "the pane's is kept (nothing under it changed), the tile makes its own");
+}
+
+#[test]
 fn glass_in_minimal_mode_is_a_card_of_its_tint() {
     let ctx = match Context::headless() {
         Ok(c) => c,
@@ -823,4 +852,23 @@ fn glass_in_minimal_mode_is_a_card_of_its_tint() {
     let p = px(&shot, 100, 200);
     assert!(p[1] > 180 && p[2] > 180, "a light card over the red: {p:?}");
     assert_eq!(r.backdrops_made(), 0);
+}
+
+#[test]
+fn a_glass_panes_cheap_middle_meets_its_edge_without_a_seam() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (s, _, _) = glassy(Mode::Beautiful);
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    // The pane at [20, 160] 320 x 140, band 25, radius 28: its middle starts 33.4 px in (x 54, y 194), drawn by
+    // the cheap shader; the pixel before it by the full one. Both must be the same picture.
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+    for ((ax, ay), (bx, by)) in [((53, 230), (54, 230)), ((180, 193), (180, 194)), ((306, 230), (307, 230))] {
+        let (a, b) = (px(&shot, ax, ay), px(&shot, bx, by));
+        assert!(near(a, b), "seam at ({bx}, {by}): ring {a:?}, middle {b:?}");
+    }
 }

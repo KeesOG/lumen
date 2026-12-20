@@ -144,7 +144,8 @@ impl Screen {
         let m = comp.mode()?;
         comp.set_power(true)?;
         comp.set_vsync(true)?;
-        let presenter = composer::Presenter::new(comp.clone(), m.width, m.height)?;
+        let presenter =
+            composer::Presenter::new(comp.clone(), m.width, m.height, u64::try_from(m.vsync_ns).unwrap_or(0))?;
         let (mut bufs, mut targets) = (vec![], vec![]);
         for _ in 0..3 {
             let b = buffers.alloc(m.width, m.height, composer::RGBA_8888, composer::USAGE_SCANOUT_RENDER)?;

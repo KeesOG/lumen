@@ -1301,12 +1301,13 @@ fn run(a: Args) -> Result<(), String> {
                     });
                     println!(
                         "slow     {secs:.2} s: {gap:.1} ms since the last frame (toolkit {:.1}, draw {:.1}, present {:.1} ms; \
-                         {} painted, {} composed{cpu})",
+                         {} painted, {} composed, {} backdrops{cpu})",
                         (t0 - now) as f64 / 1e6,
                         (t1 - t0) as f64 / 1e6,
                         (t - t1) as f64 / 1e6,
                         st.painted,
-                        st.composed
+                        st.composed,
+                        st.backdrops
                     );
                 }
             }

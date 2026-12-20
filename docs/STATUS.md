@@ -11,7 +11,7 @@
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
 - Built: living glass in the renderer (2.5 ms GPU per sky step, BENCH.md); light from the tilt (D130); new home:
   Today card, search, app library, all glass (V1 step 4 first half); quick settings pulled from the top (D131):
-  Wi-Fi, look, lock, Settings, brightness (tests + host shot; Wi-Fi on/off needs wifid requests, next).
+  Wi-Fi on/off + list, look, lock, Settings, brightness (all on the phone 12-20).
 ## Next, in order
 1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
    (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
@@ -22,7 +22,7 @@
    ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. D129 audit after V1 step 1: optimise all UI and system code (CPU, wakeups, memory, GPU; NEON at ≥2x).
+5. D129 audit: moves back at 60 fps (stuck present wait fixed, glass 2 passes; BENCH.md). Next: asm hot paths.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

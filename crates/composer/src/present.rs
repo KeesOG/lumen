@@ -36,6 +36,10 @@ pub struct Presenter {
     target_slots: Slots,
     /// The last frame's present fence: signals when it is on the glass.
     on_glass: i32,
+    /// When [`Presenter::present`] last saw `on_glass` signal by waiting for it itself (monotonic ns).
+    waited_at: Option<u64>,
+    /// The display's refresh period (ns), as the composer reports it.
+    period_ns: u64,
     pub presents: u64,
     /// Frames presented without a validate round trip.
     pub skipped_validate: u64,
@@ -44,7 +48,8 @@ pub struct Presenter {
 }
 
 impl Presenter {
-    pub fn new(comp: Arc<Composer>, w: u32, h: u32) -> Result<Presenter, String> {
+    /// `period_ns`: the display's refresh period, as the composer reports it.
+    pub fn new(comp: Arc<Composer>, w: u32, h: u32, period_ns: u64) -> Result<Presenter, String> {
         comp.set_client_target_slots(SLOTS as u32)?;
         let layer = comp.create_layer(SLOTS as u32)?;
         let full = [0, 0, w as i32, h as i32];
@@ -67,6 +72,8 @@ impl Presenter {
             layer_slots: Slots::default(),
             target_slots: Slots::default(),
             on_glass: -1,
+            waited_at: None,
+            period_ns,
             presents: 0,
             skipped_validate: 0,
             client_frames: 0,
@@ -80,15 +87,21 @@ impl Presenter {
     /// The first frame after a pause (the frame before long on the glass) is waited for itself: otherwise the next
     /// frame would start at once, mid-period, and its GPU work would queue straight behind this one's, two frames
     /// of work in less than two periods. Waiting puts the next frame's start on a vsync, as in a steady stream.
+    /// A frame before that this waited for itself is on the glass by then: that is a pause only when the caller
+    /// has been away longer than a period since (else every frame after one pause would wait for itself, and the
+    /// stream would run at half the display's rate where the glass shows a frame two periods after it is sent).
     pub fn present(&mut self, buf: &Buffer, acquire: i32) -> Result<i32, String> {
-        let paused = lsys::fence_wait(self.on_glass, 0);
+        let shown = lsys::fence_wait(self.on_glass, 0);
+        let paused = shown && is_pause(self.waited_at, lsys::monotonic_ns(), self.period_ns);
         lsys::fence_wait(self.on_glass, 50);
         lsys::close_fd(std::mem::replace(&mut self.on_glass, -1));
         let r = self.submit(buf, acquire);
         lsys::close_fd(acquire);
         let (present, release) = r?;
+        self.waited_at = None;
         if paused {
             lsys::fence_wait(present, 50);
+            self.waited_at = Some(lsys::monotonic_ns());
         }
         self.on_glass = present;
         self.presents += 1;
@@ -144,5 +157,24 @@ impl Presenter {
 impl Drop for Presenter {
     fn drop(&mut self) {
         lsys::close_fd(self.on_glass);
+    }
+}
+
+/// Whether a frame before that is already on the glass marks a pause: always, unless [`Presenter::present`] waited
+/// for it itself at `waited_at` and the caller came back within a period (`now`, `period_ns`; all ns).
+fn is_pause(waited_at: Option<u64>, now: u64, period_ns: u64) -> bool {
+    waited_at.is_none_or(|t| now.saturating_sub(t) > period_ns)
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::is_pause;
+
+    #[test]
+    fn a_frame_the_presenter_waited_for_is_no_pause_when_the_next_comes_within_a_period() {
+        let p = 16_666_667;
+        assert!(is_pause(None, 1_000, p), "on the glass without our wait: the caller was away");
+        assert!(!is_pause(Some(1_000), 1_000 + 3_000_000, p), "the next frame of a stream: no wait for itself");
+        assert!(is_pause(Some(1_000), 1_000 + 2 * p, p), "away longer than a period: a pause again");
     }
 }
