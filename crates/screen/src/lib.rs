@@ -43,6 +43,57 @@ struct Hal {
     /// Per buffer: the fence that signals when the display let go of it (-1: free).
     release: Vec<i32>,
     shown: Option<usize>,
+    gpu: GpuClock,
+}
+
+/// The GPU's time per frame, from when each frame's done-fence signalled (the kernel's timestamp, D121: the
+/// glass tier is picked by measurement, and drivers without timer queries are the cheap GPUs that need it).
+/// A frame's GPU time runs from when it was sent, or the frame before it ended if that was later, to its end.
+#[derive(Default)]
+pub struct GpuClock {
+    /// Sent frames not yet seen done: (our copy of the done-fence, when sent).
+    waiting: std::collections::VecDeque<(i32, u64)>,
+    end: u64,
+    last: Option<u64>,
+}
+
+impl GpuClock {
+    /// A frame was sent at `at` (monotonic ns) with this done-fence (a copy that is now ours; -1: none).
+    pub fn sent(&mut self, fence: i32, at: u64) {
+        if fence < 0 {
+            return;
+        }
+        if self.waiting.len() >= 3
+            && let Some((old, _)) = self.waiting.pop_front()
+        {
+            lsys::close_fd(old);
+        }
+        self.waiting.push_back((fence, at));
+    }
+
+    /// Reads the done times of the frames that ended (`signalled`: a fence's signal time, None while it has not).
+    pub fn poll(&mut self, signalled: impl Fn(i32) -> Option<u64>) {
+        while let Some(&(fd, at)) = self.waiting.front() {
+            let Some(done) = signalled(fd) else { break };
+            self.waiting.pop_front();
+            lsys::close_fd(fd);
+            self.last = Some(done.saturating_sub(at.max(self.end)));
+            self.end = self.end.max(done);
+        }
+    }
+
+    /// The GPU time of the last frame seen done since the last call (ns).
+    pub fn take(&mut self) -> Option<u64> {
+        self.last.take()
+    }
+}
+
+impl Drop for GpuClock {
+    fn drop(&mut self) {
+        for (fd, _) in self.waiting.drain(..) {
+            lsys::close_fd(fd);
+        }
+    }
 }
 
 impl Hal {
@@ -168,7 +219,16 @@ impl Screen {
             comp.interface(),
             buffers.describe()
         );
-        let hal = Hal { comp, buffers, presenter, bufs, targets, release: vec![-1; 3], shown: None };
+        let hal = Hal {
+            comp,
+            buffers,
+            presenter,
+            bufs,
+            targets,
+            release: vec![-1; 3],
+            shown: None,
+            gpu: GpuClock::default(),
+        };
         let dpi = display::plausible_dpi(m.dpi_x);
         Ok(Screen { path: Path::Composer(Box::new(hal)), mode, what, dpi, frames: 0, carried: vec![] })
     }
@@ -251,6 +311,8 @@ impl Screen {
                     // SAFETY: plain GL call.
                     unsafe { (gl.glFinish)() };
                 }
+                h.gpu.poll(lsys::fence_signalled_ns);
+                h.gpu.sent(lsys::dup_fd(fence), lsys::monotonic_ns());
                 let i = h.next();
                 let release = h.presenter.present(&h.bufs[i], fence)?;
                 match h.shown {
@@ -338,6 +400,22 @@ impl Screen {
         h.presenter.to_next_vsync()
     }
 
+    /// The display's refresh period (ns), where the screen can tell.
+    pub fn period_ns(&self) -> Option<u64> {
+        match &self.path {
+            Path::Composer(h) => Some(h.presenter.period_ns()).filter(|p| *p > 0),
+            _ => None,
+        }
+    }
+
+    /// The GPU time of the last frame seen done (ns), once per frame; None where the kernel cannot say.
+    pub fn gpu_ns(&mut self) -> Option<u64> {
+        match &mut self.path {
+            Path::Composer(h) => h.gpu.take(),
+            _ => None,
+        }
+    }
+
     /// Composer counters: (presents, without validate, composed by the composer, vsyncs); None on other paths.
     pub fn composer_counts(&self) -> Option<(u64, u64, u64, u64)> {
         match &self.path {
@@ -418,4 +496,30 @@ fn dma_targets(ctx: &Context, mode: &Mode, count: usize) -> Result<(Vec<DmaTarge
         return Err("kernel offers no dma-buf allocator (no /dev/dma_heap, no usable /dev/ion heap)".into());
     }
     Err(why.join("; "))
+}
+
+#[cfg(test)]
+mod gpu_clock_tests {
+    use super::GpuClock;
+
+    #[test]
+    fn a_frame_counts_from_when_it_was_sent_or_the_one_before_ended() {
+        let mut c = GpuClock::default();
+        // Fake fences: fd numbers far out of use, their "signal times" from a table.
+        let done = |fd: i32| match fd {
+            9001 => Some(1_000 + 9_000),
+            9002 => Some(1_000 + 9_000 + 12_000),
+            _ => None,
+        };
+        c.sent(9001, 1_000);
+        c.sent(9002, 4_000); // sent while the first still ran: counts from its end
+        c.sent(9003, 30_000);
+        c.poll(done);
+        assert_eq!(c.take(), Some(12_000));
+        assert_eq!(c.take(), None, "once per frame");
+        c.poll(done);
+        assert_eq!(c.take(), None, "the third has not ended");
+        assert_eq!(c.waiting.len(), 1);
+        c.waiting.clear(); // not real descriptors: not closed
+    }
 }

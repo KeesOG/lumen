@@ -40,6 +40,8 @@ struct Args {
     host: bool,
     /// Wait for the GPU after each frame, so "draw" is GPU time (measurements only).
     finish: bool,
+    /// Start on the simpler glass (D121), to see and measure it.
+    glass_lite: bool,
     apps: Vec<(String, String)>,
     /// `--icon NAME=FILE`: an icon file for an `--app` tile (dev, D86).
     icons: Vec<(String, std::rc::Rc<lumicon::Icon>)>,
@@ -798,6 +800,7 @@ fn args() -> Result<Args, String> {
         script: false,
         host: false,
         finish: false,
+        glass_lite: false,
         apps: vec![],
         icons: vec![],
         play: None,
@@ -841,6 +844,7 @@ fn args() -> Result<Args, String> {
                 i += 1;
             }
             "--finish" => a.finish = true,
+            "--glass-lite" => a.glass_lite = true,
             "--host" => {
                 a.host = true;
                 a.want = Want::Memory(720, 1560);
@@ -944,6 +948,8 @@ fn run(a: Args) -> Result<(), String> {
         screen.what, mode.width, mode.height, unit, screen.dpi
     );
     let mut r = Gles::new(&ctx)?;
+    let mut glass_tier = render::GlassTier::default();
+    r.set_glass_lite(a.glass_lite);
     let look = if a.minimal { Mode::Minimal } else { Mode::Beautiful };
     let mut ui = shell::new_ui(w, h, unit, look)?;
     let (queue, rx) = channel::<Wake>();
@@ -1299,6 +1305,19 @@ fn run(a: Args) -> Result<(), String> {
                     draws.push(((t1 - t0) as f64 / 1e6, st.painted, st.composed, ui.app.open.is_some()));
                 }
                 screen.present(&ctx)?;
+                // D121: the glass the GPU has room for, from the GPU time of frames that drew glass.
+                if let (Some(gpu), Some(period)) = (screen.gpu_ns(), screen.period_ns())
+                    && st.glass > 0
+                    && let Some(lite) = glass_tier.frame(gpu, period)
+                {
+                    r.set_glass_lite(lite);
+                    redraw = true;
+                    println!(
+                        "shell: glass {} (GPU {:.1} ms a frame)",
+                        if lite { "simpler" } else { "full" },
+                        gpu as f64 / 1e6
+                    );
+                }
                 if let Some(p) = sleep.as_mut().filter(|p| p.light_after_frame) {
                     p.light_after_frame = false;
                     p.apply(shell::sleep::Change::Bright, &mut screen);

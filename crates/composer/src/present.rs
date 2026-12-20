@@ -80,6 +80,11 @@ impl Presenter {
         })
     }
 
+    /// The display's refresh period (ns), as the composer reports it (0: unknown).
+    pub fn period_ns(&self) -> u64 {
+        self.period_ns
+    }
+
     /// Nanoseconds to the next vsync; None before the composer reported one.
     pub fn to_next_vsync(&self) -> Option<u64> {
         to_next_vsync(crate::vsync(), lsys::monotonic_ns(), self.period_ns)

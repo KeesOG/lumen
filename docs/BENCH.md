@@ -352,3 +352,18 @@ earlier. Late frames (over 20 ms) in panel pulls, open + close, same script:
 
 A first build slept with `clock_nanosleep`: the shell's system call filter ended it (signal 31); the wait is a
 `poll` without descriptors, rounded up to the millisecond.
+
+### GPU time from fence timestamps; the simpler glass (D121, 2026-12-20)
+Each frame's GPU time now comes from the kernel: the signal time of its done-fence, minus the later of when it was
+sent and when the frame before it ended. Home + panel pulls (open, close) ×3, mean GPU ms by backdrops made in the
+frame (about 1170 frames each):
+
+| backdrops made in the frame | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| full glass | 8.3 | 9.3 | 10.6 | 8.2 |
+| simpler glass (no lens, 1.5x backdrop texels) | 8.1 | 9.5 | 10.1 | 7.7 |
+
+Frames that make no backdrop cost as much as those that do: composing the screen at full size is the GPU's work
+here, not the glass. The full glass fits on the GE8320 (worst frame 13.7 ms) and the switch keeps it. The
+end-of-frame finish probe read 1–2 ms more (it also counts the driver's own flush).
+

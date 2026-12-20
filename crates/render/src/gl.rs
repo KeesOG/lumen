@@ -383,8 +383,9 @@ struct Ring {
 
 fn glass_split(b: &Rect, band: f32, radius: f32) -> Option<([i32; 4], Ring)> {
     // A point `m` inside both straight edges lies at least `m sqrt 2 - (sqrt 2 - 1) r` inside a corner of radius
-    // `r`: `m = depth + 0.3 r` puts it `depth` deep everywhere.
-    let m = band.max(6.0) + 0.3 * radius;
+    // `r`: `m = depth + 0.3 r` puts it `depth` deep everywhere. The straight edges' boxes (the cheaper edge
+    // shader) must hold no curve, so the corners' boxes are at least `r` wide (an unbent pane's band is thin).
+    let m = (band.max(6.0) + 0.3 * radius).max(radius);
     let (ox0, oy0) = (b.x.floor() as i32 - 1, b.y.floor() as i32 - 1);
     let (ox1, oy1) = ((b.x + b.w).ceil() as i32 + 1, (b.y + b.h).ceil() as i32 + 1);
     let (ix0, iy0) = ((b.x + m).ceil() as i32, (b.y + m).ceil() as i32);
@@ -658,9 +659,11 @@ impl Fold {
 }
 
 /// Screen pixels per backdrop texel for a blur of `blur` pixels: a softer blur needs fewer texels. The blur pass
-/// spreads 2 texels (sigma), so a texel of blur/2.83 pixels blurs blur·0.71 pixels, as far as before.
-fn glass_down(blur: f32) -> f32 {
-    (blur / 2.83).floor().clamp(2.0, 12.0)
+/// spreads 2 texels (sigma), so a texel of blur/2.83 pixels blurs blur·0.71 pixels, as far as before. The
+/// simpler glass (`lite`) takes texels 1.5x as big: a coarser frost, 2.25x fewer texels to make.
+fn glass_down(blur: f32, lite: bool) -> f32 {
+    let d = (blur / 2.83).floor().clamp(2.0, 12.0);
+    if lite { (d * 1.5).floor().min(18.0) } else { d }
 }
 
 struct Compose {
@@ -700,6 +703,8 @@ pub struct Gles {
     /// Glass backdrops made so far (a kept one is not counted).
     made: u64,
     pane_textures: u64,
+    /// The simpler glass (D121, chosen by `GlassTier` from measured GPU time): no lens, a coarser backdrop.
+    glass_lite: bool,
     cache: HashMap<LayerId, Cached>,
     pages: Vec<Page>,
     /// Groups the last frame could not make ready yet (D36).
@@ -890,6 +895,7 @@ impl Gles {
             spare: vec![],
             made: 0,
             pane_textures: 0,
+            glass_lite: false,
             cache: HashMap::new(),
             pages: vec![],
             waiting: vec![],
@@ -905,6 +911,11 @@ impl Gles {
 
     /// Texture pairs made for glass backdrops so far: a pane that grows a little, or comes after one that went,
     /// reuses textures.
+    /// Chooses the simpler glass (true) or the full one; every pane's backdrop is made again at the next frame.
+    pub fn set_glass_lite(&mut self, lite: bool) {
+        self.glass_lite = lite;
+    }
+
     pub fn backdrop_textures_made(&self) -> u64 {
         self.pane_textures
     }
@@ -1357,8 +1368,11 @@ impl Gles {
         if mode == Mode::Beautiful {
             for &(i, _, _) in draws {
                 let Some(&(id, l, _)) = visible.get(i) else { continue };
-                let Paint::Glass { blur, bend, .. } = l.paint() else { continue };
-                let region = l.bounds().outset(crate::glass_reach(l.paint())).intersect(&screen).snapped();
+                let Paint::Glass { blur, bend, .. } = *l.paint() else { continue };
+                // The simpler glass bends nothing: its backdrop reaches only as far as the blur.
+                let bend = if self.glass_lite { 0.0 } else { bend };
+                let reach = crate::glass_reach(&Paint::Glass { blur, bend, radius: 0.0, tint: [0.0; 4] });
+                let region = l.bounds().outset(reach).intersect(&screen).snapped();
                 if region.is_empty() {
                     continue;
                 }
@@ -1387,7 +1401,7 @@ impl Gles {
                         continue;
                     }
                 }
-                let down = glass_down(*blur);
+                let down = glass_down(blur, self.glass_lite);
                 let (w, h) = ((region.w / down).ceil().max(1.0) as i32, (region.h / down).ceil().max(1.0) as i32);
                 // Texels past the region the blur also writes (copies of its edge): the lens may read up to its
                 // bend outside, where the screen's edge cut the region short; the glass shader needs no clamp.
@@ -2040,8 +2054,10 @@ impl Renderer for Gles {
                     let (hw, hh) = (b.w * 0.5, b.h * 0.5);
                     let (cw, ch) = (pane.cap[0] as f32, pane.cap[1] as f32);
                     let (tw, th) = (cw * pane.down, ch * pane.down);
-                    let bend = bend.max(0.0) * l.scale;
+                    // The simpler glass bends nothing: no lens, its rim and sheen stay.
+                    let bend = if self.glass_lite { 0.0 } else { bend.max(0.0) * l.scale };
                     let radius = (radius * l.scale).clamp(0.0, hw.min(hh));
+                    stats.glass += 1;
                     // The lens band: as deep as the bend reaches, at most half the pane's shorter side.
                     let band = (bend * 2.5).min(hw.min(hh) * 0.5).max(1.0);
                     let lens = Lens::new(bend, band, pane.down);
@@ -2185,5 +2201,26 @@ mod cut_tests {
         assert_eq!(cut_hole(screen, 0, &small, &[true, true], shown), None);
         // Nothing above: nothing to cut.
         assert_eq!(cut_hole(screen, 2, &covers, &[false, true, true], shown), None);
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::glass_split;
+    use crate::Rect;
+
+    #[test]
+    fn the_straight_edge_boxes_hold_no_corner_curve_even_without_a_bend() {
+        let b = Rect { x: 20.0, y: 80.0, w: 320.0, h: 200.0 };
+        for (band, radius) in [(1.0, 16.0), (0.0, 40.0), (35.0, 16.0), (1.0, 0.0)] {
+            let (_, ring) = glass_split(&b, band, radius).unwrap();
+            for (e, _) in ring.edges {
+                let [x, y, w, h] = e.map(|v| v as f32);
+                // Across the edge its box starts at least `radius` past each corner.
+                let (along0, along1) =
+                    if w > h { (x - b.x, b.x + b.w - (x + w)) } else { (y - b.y, b.y + b.h - (y + h)) };
+                assert!(along0 >= radius && along1 >= radius, "band {band} radius {radius}: {e:?}");
+            }
+        }
     }
 }

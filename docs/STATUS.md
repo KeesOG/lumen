@@ -15,8 +15,8 @@
 ## Next, in order
 1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
    (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
-2. V1 step 1 rest: tilt shot of rim and shadows (both built), glass in apps (Settings done, D132), cheaper tier by
-   measured GPU time. Then cards (step 4 rest), steps 2, 3, 5-8 (step 8: README + hero shot on GitHub).
+2. V1 step 1 rest: tilt shot of rim and shadows (both built), glass in apps (Settings done, D132; glass tier by
+   fence-measured GPU time built). Then cards (step 4 rest), steps 2, 3, 5-8 (step 8: README + hero on GitHub).
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key; `wifid events` now records the link and filter for the next time.

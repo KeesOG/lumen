@@ -728,9 +728,68 @@ pub struct FrameStats {
     pub waiting: u32,
     /// Glass backdrops made again this frame (what lies under a pane changed, or the pane moved).
     pub backdrops: u32,
+    /// Glass panes drawn this frame (Beautiful mode).
+    pub glass: u32,
     /// Processor time of the frame's phases (µs; the driver's own time for the GL calls included): sorting out
     /// what to draw, painting into caches (and laying out what to compose), making backdrops, composing.
     pub cpu_us: [u32; 4],
+}
+
+/// Which glass the GPU has room for (D121: the full effect where it has, a simpler glass where it has not,
+/// picked by measured GPU time, never by a chip's name). Fed every frame that drew glass with that frame's GPU
+/// time; says when the choice changes.
+#[derive(Debug, Default)]
+pub struct GlassTier {
+    /// The last `WINDOW` glass frames: whether each went over the budget.
+    over: std::collections::VecDeque<bool>,
+    lite: bool,
+    /// Glass frames in a row on the simpler glass with room for the full one.
+    calm: u32,
+}
+
+impl GlassTier {
+    /// Frames looked at, and how many of them over the budget move to the simpler glass.
+    const WINDOW: usize = 60;
+    const OVER: usize = 6;
+    /// Over the budget: 90 % of the period (the GPU's frame must end within the period it was sent in).
+    const BUDGET: f32 = 0.9;
+    /// Room for the full glass: the simpler glass under 55 % of the period (the full one costs up to 1.6x),
+    /// for this many glass frames in a row (10 s of moving glass at 60 fps).
+    const ROOM: f32 = 0.55;
+    const CALM: u32 = 600;
+
+    /// Whether the simpler glass is chosen.
+    pub fn lite(&self) -> bool {
+        self.lite
+    }
+
+    /// A frame that drew glass took `gpu_ns` of GPU time, the display's period being `period_ns`. Some(lite)
+    /// when the choice changes.
+    pub fn frame(&mut self, gpu_ns: u64, period_ns: u64) -> Option<bool> {
+        if period_ns == 0 {
+            return None;
+        }
+        let share = gpu_ns as f32 / period_ns as f32;
+        if self.lite {
+            self.calm = if share < Self::ROOM { self.calm + 1 } else { 0 };
+            if self.calm >= Self::CALM {
+                (self.lite, self.calm) = (false, 0);
+                self.over.clear();
+                return Some(false);
+            }
+            return None;
+        }
+        if self.over.len() >= Self::WINDOW {
+            self.over.pop_front();
+        }
+        self.over.push_back(share > Self::BUDGET);
+        if self.over.iter().filter(|o| **o).count() >= Self::OVER {
+            (self.lite, self.calm) = (true, 0);
+            self.over.clear();
+            return Some(true);
+        }
+        None
+    }
 }
 
 /// A renderer backend (D30: GLES 3.0 now; another only where it measures faster).
@@ -1036,5 +1095,37 @@ mod tests {
         s.layers.swap(0, 1);
         assert_eq!(damage(&f1, &s.record(), SCREEN).len(), 2);
         let _ = (y, z);
+    }
+}
+
+#[cfg(test)]
+mod glass_tier_tests {
+    use super::GlassTier;
+
+    const P: u64 = 16_666_667;
+
+    #[test]
+    fn steady_overruns_pick_the_simpler_glass_and_long_room_gives_the_full_one_back() {
+        let mut t = GlassTier::default();
+        // A frame over now and then (a wake, a new page) keeps the full glass.
+        for i in 0..600 {
+            let ns = if i % 20 == 0 { P } else { P / 2 };
+            assert_eq!(t.frame(ns, P), None, "frame {i}");
+        }
+        // Over the budget on every fifth frame: the simpler glass, said once.
+        let changes: Vec<_> = (0..60).filter_map(|i| t.frame(if i % 5 == 0 { P } else { P * 6 / 10 }, P)).collect();
+        assert_eq!(changes, [true]);
+        assert!(t.lite());
+        // Room for 9.9 s is not enough; a frame without room starts the count again.
+        for _ in 0..599 {
+            assert_eq!(t.frame(P / 3, P), None);
+        }
+        assert_eq!(t.frame(P * 6 / 10, P), None);
+        for _ in 0..599 {
+            assert_eq!(t.frame(P / 3, P), None);
+        }
+        assert_eq!(t.frame(P / 3, P), Some(false));
+        assert!(!t.lite());
+        assert_eq!(t.frame(P, 0), None, "no period known: no choice");
     }
 }

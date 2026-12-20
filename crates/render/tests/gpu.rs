@@ -1047,3 +1047,34 @@ fn a_thin_bright_line_behind_frosted_glass_blurs_to_one_soft_hump_not_copies() {
         assert!(w[1] <= w[0] + 1, "a second hump beside the first (copies): {row:?}");
     }
 }
+
+#[test]
+fn the_simpler_glass_bends_nothing_and_switching_makes_the_backdrops_again() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let scene = |bend: f32| {
+        let (mut s, _, _) = home(Mode::Beautiful);
+        s.add(
+            [20.0, 80.0],
+            [320.0, 200.0],
+            Paint::Glass { radius: 16.0, tint: [1.0, 1.0, 1.0, 0.05], blur: 12.0, bend },
+        );
+        s
+    };
+    let (st, full) = draw(&ctx, &mut screen, &mut r, &scene(14.0), None);
+    assert_eq!(st.glass, 1);
+    let full: Vec<u8> = full.to_vec();
+    r.set_glass_lite(true);
+    let before = r.backdrops_made();
+    let (_, lite) = draw(&ctx, &mut screen, &mut r, &scene(14.0), None);
+    assert!(r.backdrops_made() > before, "the simpler glass makes its own backdrop");
+    let lite: Vec<u8> = lite.to_vec();
+    let (_, flat) = draw(&ctx, &mut screen, &mut r, &scene(0.0), None);
+    let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 2).count();
+    assert_eq!(differ(&lite, &flat), 0, "the simpler glass draws a bent pane as an unbent one");
+    assert!(differ(&lite, &full) > 1000, "and differs from the full glass");
+}

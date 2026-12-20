@@ -953,6 +953,96 @@ pub fn fence_wait(fd: i32, timeout_ms: i32) -> bool {
     matches!(poll(&mut p, timeout_ms), Ok(n) if n > 0)
 }
 
+/// When a fence signalled (monotonic ns), read from the kernel's sync interface; None while it has not, or where
+/// the kernel cannot say. Sync files (Linux 4.7 on) first, then the Android sync driver older kernels carry. The
+/// answer is the kernel's, filled by the fence's driver: read as foreign bytes, every length checked.
+pub fn fence_signalled_ns(fd: i32) -> Option<u64> {
+    if fd < 0 {
+        return None;
+    }
+    sync_file_signalled(fd).or_else(|| android_sync_signalled(fd))
+}
+
+/// `struct sync_file_info` and `struct sync_fence_info` (linux/sync_file.h).
+#[repr(C)]
+struct SyncFileInfo {
+    name: [u8; 32],
+    status: i32,
+    flags: u32,
+    num_fences: u32,
+    pad: u32,
+    sync_fence_info: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SyncFenceInfo {
+    obj_name: [u8; 32],
+    driver_name: [u8; 32],
+    status: i32,
+    flags: u32,
+    timestamp_ns: u64,
+}
+
+/// The latest signal time of a sync file's fences: the time the whole file signalled.
+fn sync_file_signalled(fd: i32) -> Option<u64> {
+    const SYNC_IOC_FILE_INFO: u64 = 0xC038_3E04; // _IOWR('>', 4, struct sync_file_info), 56 bytes
+    const MAX: usize = 8;
+    let mut info = SyncFileInfo { name: [0; 32], status: 0, flags: 0, num_fences: 0, pad: 0, sync_fence_info: 0 };
+    // SAFETY: a valid struct of the size the request names; with no fences asked, the kernel only writes into it.
+    unsafe { ioctl_ptr(fd, SYNC_IOC_FILE_INFO, &mut info) }.ok()?;
+    let n = info.num_fences as usize;
+    if info.status != 1 || n == 0 || n > MAX {
+        return None;
+    }
+    let blank = SyncFenceInfo { obj_name: [0; 32], driver_name: [0; 32], status: 0, flags: 0, timestamp_ns: 0 };
+    let mut fences = [blank; MAX];
+    info.num_fences = n as u32;
+    info.sync_fence_info = fences.as_mut_ptr() as u64;
+    // SAFETY: `fences` holds `n` entries (n <= MAX), the count the kernel is told; it writes no more.
+    unsafe { ioctl_ptr(fd, SYNC_IOC_FILE_INFO, &mut info) }.ok()?;
+    let fences = fences.get(..n.min(info.num_fences as usize))?;
+    fences.iter().all(|f| f.status == 1).then(|| fences.iter().map(|f| f.timestamp_ns).max()).flatten()
+}
+
+/// The same from the Android sync driver (`SYNC_IOC_FENCE_INFO`): a header, then one record per point, each
+/// starting with its own length.
+fn android_sync_signalled(fd: i32) -> Option<u64> {
+    const SYNC_IOC_FENCE_INFO: u64 = 0xC028_3E02; // _IOWR('>', 2, struct sync_fence_info_data), 40 bytes
+    let mut buf = [0u64; 512]; // 4 KiB, 8-aligned
+    let len = std::mem::size_of_val(&buf);
+    // The first field is the buffer's length, in and out.
+    buf[0] = len as u64; // the u32 `len` is the low half on a little-endian phone
+    // SAFETY: the kernel writes at most `len` bytes, the buffer's size, as told in its first field.
+    unsafe { ioctl_ptr(fd, SYNC_IOC_FENCE_INFO, buf.as_mut_ptr()) }.ok()?;
+    // SAFETY: plain bytes of the buffer just filled.
+    let b: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), len) };
+    parse_android_sync(b)
+}
+
+/// `sync_fence_info_data` { u32 len; char name[32]; s32 status; sync_pt_info pts[] }, each `sync_pt_info`
+/// { u32 len; char obj_name[32]; char driver_name[32]; s32 status; u64 timestamp_ns; ... }.
+fn parse_android_sync(b: &[u8]) -> Option<u64> {
+    let u32_at = |o: usize| b.get(o..o.checked_add(4)?).and_then(|s| s.try_into().ok()).map(u32::from_le_bytes);
+    let total = (u32_at(0)? as usize).min(b.len());
+    if u32_at(36)? as i32 != 1 {
+        return None;
+    }
+    let (mut at, mut latest) = (40usize, None);
+    while at < total {
+        let len = u32_at(at)? as usize;
+        if len < 80 || at.checked_add(len)? > total {
+            return None;
+        }
+        if u32_at(at.checked_add(68)?)? as i32 != 1 {
+            return None;
+        }
+        let t = b.get(at.checked_add(72)?..at.checked_add(80)?)?.try_into().ok().map(u64::from_le_bytes)?;
+        latest = latest.max(Some(t));
+        at = at.checked_add(len)?;
+    }
+    latest
+}
+
 unsafe extern "C" {
     fn ftruncate(fd: i32, len: i64) -> i32;
 }
@@ -1251,5 +1341,41 @@ mod cred_tests {
         let c = cred.expect("credentials");
         assert_eq!(c.pid, std::process::id() as i32);
         assert!(super::recv_with_cred(b.as_raw_fd(), &mut buf).is_err(), "nothing waiting: EAGAIN, no block");
+    }
+}
+
+#[cfg(test)]
+mod sync_info_tests {
+    use super::parse_android_sync;
+
+    fn info(status: i32, pts: &[(u32, i32, u64)]) -> Vec<u8> {
+        let mut b = vec![0u8; 40];
+        b[36..40].copy_from_slice(&status.to_le_bytes());
+        for &(len, st, t) in pts {
+            let mut p = vec![0u8; len.max(80) as usize];
+            p[0..4].copy_from_slice(&len.to_le_bytes());
+            p[68..72].copy_from_slice(&st.to_le_bytes());
+            p[72..80].copy_from_slice(&t.to_le_bytes());
+            b.extend(p);
+        }
+        let total = b.len() as u32;
+        b[0..4].copy_from_slice(&total.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn a_signalled_fence_gives_its_latest_point_and_broken_answers_give_nothing() {
+        assert_eq!(parse_android_sync(&info(1, &[(80, 1, 500), (88, 1, 900)])), Some(900));
+        assert_eq!(parse_android_sync(&info(0, &[(80, 1, 500)])), None, "not signalled yet");
+        assert_eq!(parse_android_sync(&info(1, &[(80, 0, 500)])), None, "a point still waiting");
+        assert_eq!(parse_android_sync(&info(1, &[(12, 1, 500)])), None, "a record shorter than its fields");
+        let mut long = info(1, &[(80, 1, 500)]);
+        long[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(parse_android_sync(&long), None, "a record past the end");
+        let mut cut = info(1, &[(80, 1, 500)]);
+        cut.truncate(100);
+        assert_eq!(parse_android_sync(&cut), None, "cut short");
+        assert_eq!(parse_android_sync(&[1, 2, 3]), None);
+        assert_eq!(parse_android_sync(&info(1, &[])), None, "no points");
     }
 }
