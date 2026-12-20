@@ -104,6 +104,9 @@ struct Asleep {
     /// Whether the screen is off (the phone may suspend), and a number that changes whenever that is set.
     state: Mutex<(bool, u64)>,
     changed: Condvar,
+    /// Whether the Wi-Fi service has been told that the phone sleeps (W2): the first sleep waits for it.
+    told: Mutex<bool>,
+    told_changed: Condvar,
 }
 
 impl Asleep {
@@ -115,32 +118,46 @@ impl Asleep {
     }
 }
 
+/// Tells the Wi-Fi service each time the screen goes off or comes on (W2, D120): in between its radio passes on
+/// only packets for this phone. Its own thread: the suspend thread can sit in the kernel's count read for as long
+/// as anything holds the phone awake, and "awake" must not wait for that.
+fn radio_teller(a: Arc<Asleep>) {
+    let mut last = false;
+    loop {
+        let Ok(g) = a.state.lock() else { return };
+        let Ok(g) = a.changed.wait_while(g, |g| g.0 == last) else { return };
+        let want = g.0;
+        drop(g);
+        let set = |v: bool| {
+            if let Ok(mut t) = a.told.lock() {
+                *t = v;
+            }
+            a.told_changed.notify_all();
+        };
+        set(false);
+        match wifiproto::ask(if want { "asleep" } else { "awake" }) {
+            Ok(how) => slog!("wifi: {}: {}", if want { "asleep" } else { "awake" }, how.trim()),
+            Err(e) => slog!("wifi: not told ({e})"),
+        }
+        last = want;
+        // Told or not (no Wi-Fi service on this phone): the phone may sleep.
+        set(want);
+    }
+}
+
 /// The suspend thread: while the screen is off, suspends whenever nothing is pending; reports each try.
 fn suspender(s: power::suspend::Suspend, a: Arc<Asleep>, wake_after: Option<u64>, tx: Tx) {
-    // The Wi-Fi service hears it before the first sleep and after the last (W2, D120): in between its radio passes
-    // on only packets for this phone. Asked from this thread, so the answer is in before the phone sleeps.
-    let tell = |asleep: bool| match wifiproto::ask(if asleep { "asleep" } else { "awake" }) {
-        Ok(how) => slog!("wifi: {}: {}", if asleep { "asleep" } else { "awake" }, how.trim()),
-        Err(e) => slog!("wifi: not told ({e})"),
-    };
-    let mut told = false;
     loop {
         let Ok(mut g) = a.state.lock() else { return };
-        if !g.0 && told {
-            drop(g);
-            tell(false);
-            told = false;
-            continue;
-        }
         while !g.0 {
             let Ok(next) = a.changed.wait(g) else { return };
             g = next;
         }
         let seen = g.1;
         drop(g);
-        if !told {
-            tell(true);
-            told = true;
+        // Not before the radio knows (or the screen is on again: the sleep below then sees that itself).
+        if let Ok(t) = a.told.lock() {
+            drop(a.told_changed.wait_while(t, |t| !*t && a.state.lock().is_ok_and(|g| g.0)));
         }
         if let Some(secs) = wake_after
             && let Err(e) = power::suspend::wake_in(std::path::Path::new("/sys/class/rtc/rtc0"), secs)
@@ -958,6 +975,8 @@ fn run(a: Args) -> Result<(), String> {
         && let Some(s) = p.suspend.take()
     {
         let (asleep, tx, wake_after) = (p.asleep.clone(), tx.clone(), p.wake_after);
+        let for_radio = asleep.clone();
+        std::thread::spawn(move || radio_teller(for_radio));
         std::thread::spawn(move || suspender(s, asleep, wake_after, tx));
     }
     match input.fd() {
