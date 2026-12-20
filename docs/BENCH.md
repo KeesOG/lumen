@@ -231,3 +231,13 @@ Late frames (> 20 ms) per switch in the system shell, from its log:
 | each changed layer painted twice in the frame of the change | 2 (50 ms, 33 ms: 49 painted) |
 | new colours painted ahead, budget by painted area (0.6 screen) | 2–3 (33–34 ms) |
 | budget by what the frame can do | 0 (5 switches) |
+
+## The sky rests under Settings (2026-12-20, reference phone, installed shell)
+The live sky stepped under the opaque Settings page (1 painted, 25 composed, 6-7 ms GPU a step: K1 step 2,
+"seen"). `Home::sky_seen` now counts Settings (unless the lock screen has taken its place) as covering it.
+Shell CPU over 20 s with Settings open and the screen on (`/proc/<pid>/stat` utime+stime, 100 per second):
+
+| build | ticks in 20 s | PC host, frames in 10 s at rest |
+|---|---|---|
+| before (I8) | 118 | 179 and 386 |
+| after | 14 | 1 |

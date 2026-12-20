@@ -17,18 +17,18 @@
 1. Code audit (docs/AUDIT.md, "Audit 2026-12-20"): S1 to S14 read (S14: the installer), A1 to A36 fixed
    (A34–A36: `glow`, `render`, `ui`, `text` under the no-panic lints). Open: O5, O8.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
-   wakes 40 → 3 per 100 s). Left: count off the charger (cable pulled by hand), second phone.
+   wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: asleep, no answer (not even
+   ARP) for 8+ minutes, until the power key: find why.
 3. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next there: a home tile, `lum health`.
 4. I8 try notice: built (init's `try` line, home countdown, Settings without PIN), PC shots, tests. Device shot
    and frame log need a USB cable: a try never opens `/data`, so it has no Wi-Fi to reach it by.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
-- Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
+- Thermal: kernel-computed `M cpu` 1309 with Lumen's loader, 1207 with the maker's, same input line.
 - Init does not accept service paths under `/system/vendor/`.
-- `xtask run shell` beside the installed shell: no composer (`createClient: error 6`), init's lock unanswered:
-  it draws on the fbdev CPU path, so its frame numbers and shots measure nothing real.
+- `xtask run shell` beside the installed shell gets no composer (error 6): fbdev CPU path, its numbers mean nothing.
 ## How to test
 - `cargo xtask check` must print `check: ok` (read its exit status, never through a pipe).
 - Promote: `cargo xtask install` (writes `boot`, keeps a backup, restarts the phone). Then `lum pin`,

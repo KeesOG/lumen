@@ -1130,7 +1130,7 @@ fn run(a: Args) -> Result<(), String> {
                     b.live.touch(now);
                 }
                 if now.saturating_sub(ui_moved) > QUIET && r.waiting().is_empty() {
-                    changed = b.step(&mut ui.scene, now, ui.app.open.is_none());
+                    changed = b.step(&mut ui.scene, now, ui.app.sky_seen());
                 }
             }
         }

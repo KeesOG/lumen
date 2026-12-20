@@ -373,6 +373,12 @@ impl Home {
         self.battery = b;
     }
 
+    /// Whether the sky shows: no app window over it and no Settings page (opaque, the style's background) unless
+    /// the lock screen has taken its place. Unseen, the sky rests: its steps would cost GPU time for nothing.
+    pub fn sky_seen(&self) -> bool {
+        self.open.is_none() && (self.settings.is_none() || self.lock.is_some())
+    }
+
     /// The bar over everything: the time, Wi-Fi and the battery.
     fn status_bar(&self) -> View<Msg> {
         // Over the wallpaper: the dark style's glass roles; over a page of the user's style (Settings, with no
@@ -1195,6 +1201,16 @@ pub(crate) mod tests {
     fn at(p: u8, plugged: bool) -> Option<battery::Battery> {
         let s = if plugged { "Charging" } else { "Discharging" };
         Some(battery::parse(&format!("POWER_SUPPLY_STATUS={s}\nPOWER_SUPPLY_CAPACITY={p}\n"), plugged))
+    }
+
+    #[test]
+    fn the_sky_rests_under_settings_and_windows_but_not_under_the_lock_screen() {
+        let mut h = home();
+        assert!(h.sky_seen());
+        h.settings = Some(crate::system::Settings::default());
+        assert!(!h.sky_seen(), "Settings is opaque: the sky under it is not seen");
+        h.lock_now();
+        assert!(h.sky_seen(), "the lock screen takes Settings' place and shows the sky");
     }
 
     #[test]
