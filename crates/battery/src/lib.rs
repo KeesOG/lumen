@@ -8,6 +8,9 @@
 //!
 //! sysfs text comes from the kernel, but is parsed as if it were foreign: every value is optional and checked.
 
+// init links this crate: a panic here is a kernel panic (tests exempt).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

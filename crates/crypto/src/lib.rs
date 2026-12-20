@@ -2,6 +2,9 @@
 //! pinned to exact versions; nothing is written here but the call. Each function names its algorithm, so formats
 //! that store a digest also store which one (crypto agility, D19).
 
+// init links this crate: a panic here is a kernel panic (tests exempt).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 /// Algorithm IDs for formats that carry a digest (D19 agility).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hash {

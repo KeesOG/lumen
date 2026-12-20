@@ -21,16 +21,21 @@ fn set(f: &File, req: u64, v: u16) -> io::Result<()> {
 /// `struct uinput_user_dev`: name[80], input_id, ff_effects_max, absmax/absmin/absfuzz/absflat[64].
 fn user_dev(name: &str, product: u16, abs: &[(u16, i32, i32)]) -> Vec<u8> {
     let mut d = vec![0u8; 80 + 8 + 4 + 4 * 64 * 4];
-    let n = name.len().min(79);
-    d[..n].copy_from_slice(&name.as_bytes()[..n]);
+    let mut put = |at: usize, bytes: &[u8]| {
+        if let Some(to) = d.get_mut(at..at + bytes.len()) {
+            to.copy_from_slice(bytes);
+        }
+    };
+    put(0, name.as_bytes().get(..name.len().min(79)).unwrap_or_default());
     for (i, v) in [BUS_VIRTUAL, 0x4c4d /* "LM" */, product, 1].iter().enumerate() {
-        d[80 + 2 * i..82 + 2 * i].copy_from_slice(&v.to_ne_bytes());
+        put(80 + 2 * i, &v.to_ne_bytes());
     }
     let (max_at, min_at) = (92, 92 + 256);
-    for &(code, min, max) in abs {
+    // The record has 64 axes: a code past them has no place in it.
+    for &(code, min, max) in abs.iter().filter(|(code, ..)| *code < 64) {
         let c = code as usize * 4;
-        d[max_at + c..max_at + c + 4].copy_from_slice(&max.to_ne_bytes());
-        d[min_at + c..min_at + c + 4].copy_from_slice(&min.to_ne_bytes());
+        put(max_at + c, &max.to_ne_bytes());
+        put(min_at + c, &min.to_ne_bytes());
     }
     d
 }

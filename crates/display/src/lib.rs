@@ -1,6 +1,9 @@
 //! The `Display` trait and its CPU-buffer backends (D17): fbdev on older kernels, KMS on newer ones. Every value that differs between devices
 //! (size, stride, pixel layout, buffer count) is read from the kernel, never assumed (D18).
 
+// init links this crate: a panic here is a kernel panic (tests exempt).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 use std::io;
 
 pub mod fbdev;

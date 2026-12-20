@@ -80,15 +80,22 @@ pub struct FixInfo {
 
 /// Buffer layout from what the driver reports: how many whole frames fit in the virtual area, and how many rows
 /// apart they start (drivers pad each buffer, e.g. to an alignment, so this is the virtual height divided by the
-/// count, not the visible height).
+/// count, not the visible height). Every buffer counted lies whole inside the memory the driver maps, whatever
+/// the driver claims of its virtual area: 0 buffers when not even the visible frame fits.
 pub fn layout(var: &VarInfo, fix: &FixInfo) -> (u32, u32) {
     let by_rows = (var.yres_virtual / var.yres.max(1)).max(1);
-    let by_mem = (fix.smem_len as u64 / (fix.line_length as u64 * var.yres as u64).max(1)).max(1) as u32;
-    let buffers = by_rows.min(by_mem);
+    let slot = if by_rows > 1 { var.yres_virtual / by_rows } else { var.yres };
+    let (line, mem) = (u64::from(fix.line_length), u64::from(fix.smem_len));
+    let frame = line * u64::from(var.yres);
+    // Buffers start `slot` rows apart: the last one counted still ends inside the memory.
+    let by_mem = match mem.checked_sub(frame) {
+        None => 0,
+        Some(rest) => 1 + rest.checked_div(line * u64::from(slot)).unwrap_or(0),
+    };
+    let buffers = u64::from(by_rows).min(by_mem) as u32;
     // A driver that can't pan vertically can't flip: single buffer.
-    let buffers = if fix.ypanstep == 0 && fix.ywrapstep == 0 { 1 } else { buffers };
-    let rows = if buffers > 1 { var.yres_virtual / buffers } else { var.yres };
-    (buffers, rows)
+    let buffers = if fix.ypanstep == 0 && fix.ywrapstep == 0 { buffers.min(1) } else { buffers };
+    (buffers, if buffers > 1 { slot } else { var.yres })
 }
 
 pub fn format(var: &VarInfo) -> io::Result<PixelFormat> {
@@ -129,6 +136,9 @@ impl Fbdev {
         }
         let format = format(&var)?;
         let (buffers, rows) = layout(&var, &fix);
+        if buffers == 0 || var.yres == 0 || fix.line_length == 0 {
+            return Err(io::Error::other("the visible frame does not fit the framebuffer memory"));
+        }
         let map = Mapping::shared(fd, fix.smem_len as usize)?;
         // Screen on: harmless when it already is; a driver without blanking support refuses (EINVAL), which is fine.
         // SAFETY: FBIOBLANK takes its argument by value.
@@ -173,15 +183,21 @@ pub fn snapshot() -> io::Result<(u32, u32, Vec<u8>)> {
     let f = format(&var)?;
     let mut map = Mapping::shared(fd, fix.smem_len as usize)?;
     let mem = map.as_mut_slice();
+    let outside = || io::Error::other("visible area outside the framebuffer memory");
     let line = fix.line_length as usize;
-    let start = var.yoffset as usize * line + var.xoffset as usize * 4;
     let (w, h) = (var.xres as usize, var.yres as usize);
-    if start + (h - 1) * line + w * 4 > mem.len() {
-        return Err(io::Error::other("visible area outside the framebuffer memory"));
+    // The driver's numbers, checked as sums before any byte is touched or any room is taken for the picture.
+    let start = (var.yoffset as usize).checked_mul(line).zip((var.xoffset as usize).checked_mul(4));
+    let start = start.and_then(|(y, x)| y.checked_add(x)).ok_or_else(outside)?;
+    let wide = w.checked_mul(4).filter(|wide| *wide <= line).ok_or_else(outside)?;
+    let end = h.checked_mul(line).and_then(|all| start.checked_add(all)).ok_or_else(outside)?;
+    if h == 0 || end.saturating_sub(line.saturating_sub(wide)) > mem.len() {
+        return Err(outside());
     }
-    let mut out = Vec::with_capacity(w * h * 4);
+    let mut out = Vec::with_capacity(wide.saturating_mul(h));
     for y in 0..h {
-        let row = &mem[start + y * line..start + y * line + w * 4];
+        let at = start.saturating_add(y.saturating_mul(line));
+        let row = mem.get(at..at.saturating_add(wide)).ok_or_else(outside)?;
         for px in row.as_chunks::<4>().0 {
             let v = u32::from_le_bytes(*px);
             out.extend_from_slice(&[(v >> f.r) as u8, (v >> f.g) as u8, (v >> f.b) as u8, 255]);
@@ -210,9 +226,10 @@ impl Display for Fbdev {
     }
     fn back(&mut self) -> &mut [u8] {
         let idx = if self.mode.buffers > 1 { (self.shown + 1) % self.mode.buffers } else { 0 };
-        let start = idx as usize * self.rows as usize * self.mode.stride;
-        let len = self.mode.height as usize * self.mode.stride;
-        &mut self.map.as_mut_slice()[start..start + len]
+        let start = (idx as usize).saturating_mul(self.rows as usize).saturating_mul(self.mode.stride);
+        let len = (self.mode.height as usize).saturating_mul(self.mode.stride);
+        // Inside the mapping by `layout`; were it not, nothing is drawn, never a panic (init draws here).
+        self.map.as_mut_slice().get_mut(start..start.saturating_add(len)).unwrap_or_default()
     }
     fn present(&mut self) -> io::Result<()> {
         if self.mode.buffers < 2 {
@@ -258,6 +275,20 @@ mod tests {
         assert_eq!(layout(&v, &f), (1, 1560));
         // Memory smaller than the virtual area claims: memory wins.
         let (v, f) = fixture(1080, 2160, 4352, 4352 * 1080, 1);
-        assert_eq!(layout(&v, &f).0, 1);
+        assert_eq!(layout(&v, &f), (1, 1080));
+        // Padded slots, memory one row short of the third buffer's end: two buffers, still a slot apart (the
+        // second must not start half-way the virtual area, where it would run past the memory).
+        let (v, f) = fixture(1560, 4704, 2944, 2944 * (2 * 1568 + 1559), 1);
+        assert_eq!(layout(&v, &f), (2, 1568));
+        let (b, rows) = layout(&v, &f);
+        assert!(u64::from((b - 1) * rows + 1560) * 2944 <= u64::from(f.smem_len));
+        // A driver's broken report: less memory than one frame, no rows, no line length: no buffer, no panic.
+        let (v, f) = fixture(1560, 4704, 2944, 2944 * 1559, 1);
+        assert_eq!(layout(&v, &f).0, 0);
+        for (yres, virt, line, smem) in [(0, 0, 0, 0), (0, 4704, 2944, 100), (1560, 0, 0, 0), (1560, 4704, 0, 9)] {
+            let (v, f) = fixture(yres, virt, line, smem, 1);
+            let (b, rows) = layout(&v, &f);
+            assert!(b <= 1 || u64::from((b - 1) * rows + yres) * u64::from(line) <= u64::from(smem));
+        }
     }
 }

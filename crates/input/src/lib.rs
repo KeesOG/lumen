@@ -3,6 +3,9 @@
 //! and `host` (the simulator window, tests). `uinput` makes virtual devices for injection (`lum tap`), and
 //! `resample` gives frame-time touch positions.
 
+// init links this crate: a panic here is a kernel panic (tests exempt).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 pub mod codes;
 pub mod decode;
 pub mod evdev;

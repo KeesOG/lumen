@@ -121,14 +121,15 @@ impl RawEvent {
     pub fn new(ty: u16, code: u16, value: i32) -> Self {
         Self { ty, code, value, ..Self::default() }
     }
-    pub fn parse(b: &[u8]) -> Self {
-        let i64_at = |o: usize| i64::from_ne_bytes(b[o..o + 8].try_into().unwrap());
+    /// One event as the kernel writes it: exactly [`EVENT_SIZE`] bytes, so no place in it can be missing.
+    pub fn parse(b: &[u8; EVENT_SIZE]) -> Self {
+        let [s0, s1, s2, s3, s4, s5, s6, s7, u0, u1, u2, u3, u4, u5, u6, u7, t0, t1, c0, c1, v0, v1, v2, v3] = *b;
         Self {
-            sec: i64_at(0),
-            usec: i64_at(8),
-            ty: u16::from_ne_bytes([b[16], b[17]]),
-            code: u16::from_ne_bytes([b[18], b[19]]),
-            value: i32::from_ne_bytes(b[20..24].try_into().unwrap()),
+            sec: i64::from_ne_bytes([s0, s1, s2, s3, s4, s5, s6, s7]),
+            usec: i64::from_ne_bytes([u0, u1, u2, u3, u4, u5, u6, u7]),
+            ty: u16::from_ne_bytes([t0, t1]),
+            code: u16::from_ne_bytes([c0, c1]),
+            value: i32::from_ne_bytes([v0, v1, v2, v3]),
         }
     }
     pub fn bytes(&self) -> [u8; EVENT_SIZE] {

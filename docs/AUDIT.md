@@ -1,3 +1,96 @@
+# Audit 2026-12-20 (the code itself: what it does, and whether it can be better)
+
+Asked by the maintainer after the maker-program work (D116): read the core systems' code, the firmware-related
+code most closely, fix what is worth fixing, prove it. This section is that audit; the older audits follow below.
+Each finding says what the code did, what it does now, and what proves it. "Phone" = the reference phone.
+
+## Read so far, system by system
+| System | Read | Result |
+|---|---|---|
+| init: start-up, loop, hand-over between threads (`main.rs`) | whole | 4 fixed (A1–A4) |
+| init: stand-ins for maker programs (`standin.rs`, `connsys.rs`) | whole | 1 reshaped (A5), 3 fixed earlier |
+| init: firmware requests, device events (`vendor.rs`, `devnodes.rs`) | whole | 3 fixed (A1, A6, A7) |
+| init: the maker's start-up scripts (`vendorboot.rs`) | whole | 3 fixed (A8–A10) |
+| init: property socket, log socket (`propsvc.rs`, `logsink.rs`) | whole | 1 fixed (A11); log socket sound |
+| init: supervisor (`services.rs`) | start, holds, driver halves | 2 fixed (A9, A12); rest open (O1) |
+| property area (`props`) | whole | 2 fixed (A13, A14) |
+| `lsys` (kernel calls) | panic sites, path calls, plain-file opens | 2 fixed (A15, A16); 96 unsafe blocks open (O2) |
+| device-mapper (`dm`), battery, crypto wrapper | whole | no fault found; now under the no-panic lints |
+| display: framebuffer backend (`display/fbdev.rs`) | whole | 1 fixed (A17) |
+| input (`input`) | event reading | no fault found; made panic-free by type (A18) |
+| thermal table (`power/thermal_table.rs`) | whole | 1 fixed (A19); reader sound |
+| vendor policy reader, script reader (`vendorrc`) | policy capabilities, mount table | 1 fixed (A10) |
+
+## Fixed
+- **A1 Init could not answer the kernel while it was busy (D117).** One loop both answered the kernel's requests
+  for firmware files and ran the maker's start-up steps. A driver loaded in such a step that asks for a file
+  waited for the loop that was loading it: up to 60 s a file (seen once as 61 s). Now the kernel's device events
+  and firmware requests have a thread of their own. Proof: phone boots, requests answered during the Wi-Fi
+  driver's load; decision D117.
+- **A2 A panic in init is a kernel panic, and nothing held the rule.** Init, and the crates it links (`lsys`,
+  `props`, `dm`, `display`, `input`, `battery`, `crypto`), are now under the lints that forbid indexing, slicing
+  and unwrap outside tests. 60 spots rewritten with checked access. Still outside: `text`, `glow` (O3).
+- **A3 The battery was read on the loop** at every power event: the read goes into the maker's gauge driver,
+  which may take its time. Now on a thread; an event during a read makes it read once more.
+- **A4 Three copies of "send work to the loop and wake it"** became one (`post`).
+- **A5 Three near-copies of the stand-in flow** in the supervisor became one table and one path
+  (`standin.rs`): 113 lines fewer, decisions are plain functions with tests, and the hold no longer depends on
+  the order a script names its programs in.
+- **A6 Firmware files were read whole into init's memory**, with no bound. Now handed to the kernel piece by
+  piece. A hand-over that fails half-way ends the request instead of marking half a file whole. Proof: test
+  (300 KB image, broken request). No request on the phone has a file to hand over (the kernel loads them itself).
+- **A7 A firmware name could lead to a pipe or device.** Makers link calibration files into their data
+  partitions, where their programs can write; a pipe there would have held the serving thread for good. Now only
+  a plain file is taken, opened without waiting. Names with a `..` part, absolute or empty: refused. Test.
+- **A8 A pipe in the place of a `write` or `copy` target held init for good** (the open of a pipe nobody reads
+  never returns). Now the open does not wait and a pipe or socket is refused; `copy` takes plain files up to
+  16 MiB. Test with a real pipe.
+- **A9 A maker's program was started by its path alone.** A script entry, or a link on the maker's partition
+  that leads to an Android program, would have been run (against D63). Now the path is resolved and must be a
+  file on the maker's own partitions that the kernel runs itself. Test. Phone: same programs run, none refused.
+- **A10 A mount place from the maker's table went unchecked into a mount's option text** (the writable copy's
+  layers): a `,` in it would have added options. Places and names with `,` `:` `=` `\` are not taken. Test.
+- **A11 A process connecting without pause to the property socket held the loop** (accept until empty). Now at
+  most 32 a turn.
+- **A12 A boot could wait forever on a device the kernel lacks** (a stand-in's hold); a hold is now taken only
+  when the kernel has announced the device. (Fixed 12-20 before this section was written.)
+- **A13 Init trusted the shared property file.** To change a property it read offsets back from the file every
+  process maps, with unchecked indexing and a walk without an end. The file is read-only for all but root, but
+  a maker's program running as root with the right to override file permissions could damage it: init would
+  panic (a kernel panic) or spin. Now init's truth is a private copy; the shared file is only written, in the
+  order its readers need. No offset init follows and no value it acts on comes from shared bytes. Tests: file
+  overwritten three ways while open; rings and wild links at open.
+- **A14 A failed property add left half-made entries linked** while the count of used bytes was not moved: the
+  next add was written over them. A failed add now takes back what it made. Test.
+- **A15 A NUL byte in a path panicked `lsys`** (mount, unmount, make node, restart target): such text comes from
+  the maker's mount table and scripts, and from the power socket. Now an error.
+- **A16 Files a maker's program could have replaced are opened only as plain files** (`open_plain`,
+  `read_plain`): no link, pipe or device, with a size bound. (12-20, before this section.)
+- **A17 The framebuffer backend could place a buffer past the mapped memory.** With padded buffers and less
+  memory than the driver's virtual size claims, the second buffer started half-way and ran past the end: a
+  panic in init's splash. Buffers are now counted a slot apart and each must end inside the memory; a report
+  where not even one frame fits is refused (the next backend is tried). Test with broken reports. Phone: 3
+  buffers as before.
+- **A18 Input events are parsed from a fixed-size array**, so no place in an event can be missing by type.
+- **A19 The thermal table's writes ran on init's loop** (they go into the maker's driver). Now on a thread.
+  (12-20, before this section.)
+- **A20 The virtual phone's splash sometimes found the screen's card before its panel** and gave up (seen once
+  in the check). A card without a panel is now waited for by the kernel's hotplug event, within the same limit.
+
+## Open (found, not fixed yet)
+- O1 `services.rs` (1,590 lines): restart rules, output handling and the HAL-on-demand path not read line by
+  line in this audit.
+- O2 `lsys`: 96 unsafe blocks, each with its SAFETY line; the lines were not each checked against the kernel's
+  contract in this audit.
+- O3 `text` and `glow` (init draws its PIN screen and splash with them) are not under the no-panic lints: 51
+  spots, all on Lumen's own font and pixel data.
+- O4 The calibration file's folders are not walked link-free (only the last part is checked).
+- O5 A wiped calibration folder: the maker's helper waits forever (known gap, D116 notes).
+- O6 `probe hal` (a dev tool) writes the property area from a second process; with A13 init no longer sees
+  such writes. The tool should ask init's property socket.
+- Not read yet: binder/hwsm/sm, composer/render/gles, shell/ui, appd/appproto/lumenc, wifid, lumd,
+  bootimg/lp/avb/installer, userdata/pinscreen/diskcrypt (the PIN and disk keys).
+
 # Audit 2026-12-18 (whole project: is this the right way to an open, secure OS for every phone?)
 
 Read: every doc, all 89 decisions, the workspace and build, and the code that decides safety and reach (init,

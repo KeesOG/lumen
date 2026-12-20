@@ -145,7 +145,9 @@ impl Device {
         let fd = self.file.as_raw_fd();
         let read = |code: u16| -> io::Result<Vec<i32>> {
             let mut buf = vec![0i32; 1 + self.slots];
-            buf[0] = code as i32;
+            if let Some(first) = buf.first_mut() {
+                *first = i32::from(code);
+            }
             // SAFETY: struct input_mt_request_layout { u32 code; s32 values[slots] }, size encoded in the request.
             unsafe { lsys::ioctl_ptr(fd, eviocgmtslots(buf.len() * 4), buf.as_mut_ptr()) }?;
             Ok(buf.split_off(1))
@@ -166,7 +168,7 @@ impl Device {
             if n == 0 {
                 return Ok(());
             }
-            for chunk in buf[..n].as_chunks::<EVENT_SIZE>().0 {
+            for chunk in buf.get(..n).unwrap_or_default().as_chunks::<EVENT_SIZE>().0 {
                 let e = RawEvent::parse(chunk);
                 let time_ns = e.time_ns();
                 let r = match self.decoder.feed(e) {
@@ -274,7 +276,8 @@ impl Input for Evdev {
                 continue;
             }
             let Some(i) = self.devices.iter().position(|d| u64::from(d.id) == r.token) else { continue };
-            match self.devices[i].drain(&mut out) {
+            let Some(device) = self.devices.get_mut(i) else { continue };
+            match device.drain(&mut out) {
                 Ok(()) if !r.hangup => {}
                 // ENODEV, or any other failure: the device is gone.
                 _ => gone.push(i),

@@ -83,7 +83,9 @@ pub fn encrypt(alg: &str, key: &[u8], iv: &[u8], data: &[u8]) -> io::Result<Vec<
     let tfm = unsafe { OwnedFd::from_raw_fd(tfm as i32) };
     let mut addr = SockaddrAlg { family: AF_ALG as u16, kind: [0; 14], feat: 0, mask: 0, name: [0; 64] };
     addr.kind[..8].copy_from_slice(b"skcipher");
-    addr.name[..alg.len()].copy_from_slice(alg.as_bytes());
+    // Room for the name and its NUL, or it is no algorithm's name.
+    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "algorithm name too long");
+    addr.name.get_mut(..alg.len()).filter(|_| alg.len() < 64).ok_or_else(bad)?.copy_from_slice(alg.as_bytes());
     let size = size_of::<SockaddrAlg>();
     // SAFETY: `addr` is a valid sockaddr_alg of `size` bytes.
     ret(unsafe { syscall(SYS_BIND, tfm.as_raw_fd() as i64, &addr as *const SockaddrAlg, size) })?;

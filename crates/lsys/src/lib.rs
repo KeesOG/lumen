@@ -1,6 +1,9 @@
 //! Lumen's thin layer over the kernel and the C runtime (bionic on phones, glibc/musl on hosts): the few calls
 //! std does not offer, declared by hand (D14: no crates). Safe wrappers where the contract is simple.
 
+// init links this crate: a panic here is a kernel panic (tests exempt).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 pub mod event;
 
 /// Lumen's own ids that more than one program needs to know (init's service table gives each service its uid; a
@@ -193,8 +196,10 @@ unsafe extern "C" {
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
 }
 
-fn cstr(s: &str) -> CString {
-    CString::new(s).expect("no NUL in path")
+/// A path or option text for a system call. Such text may come from a maker's file: one with a NUL byte in
+/// it names nothing and is an error, never a panic (init links this).
+fn cstr(s: &str) -> io::Result<CString> {
+    CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a NUL byte in a path"))
 }
 
 /// getrandom(2) with no flags: waits until the kernel's pool is seeded, then fills `buf`. Keys come from here.
@@ -227,7 +232,7 @@ pub fn wipe(secret: &mut [u8]) {
 
 /// The size of the filesystem mounted at `path` and what of it is free for use, in KiB (statfs(2)).
 pub fn fs_space_kib(path: &str) -> io::Result<(u64, u64)> {
-    let p = cstr(path);
+    let p = cstr(path)?;
     // The kernel's `struct statfs` on 64-bit Linux is 15 words (120 bytes): type, block size, blocks, free,
     // available, files, free files, id (one word), name length, fragment size, flags, 4 spare.
     let mut buf = [0u64; 16];
@@ -245,7 +250,7 @@ pub fn fs_space_kib(path: &str) -> io::Result<(u64, u64)> {
 
 /// mount(2). `data` is the filesystem's option string ("" for none).
 pub fn mount_fs(src: &str, target: &str, fstype: &str, flags: u64, data: &str) -> io::Result<()> {
-    let (s, t, f, d) = (cstr(src), cstr(target), cstr(fstype), cstr(data));
+    let (s, t, f, d) = (cstr(src)?, cstr(target)?, cstr(fstype)?, cstr(data)?);
     // SAFETY: valid C strings for the call.
     let r = unsafe { mount(s.as_ptr(), t.as_ptr(), f.as_ptr(), flags, d.as_ptr().cast()) };
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
@@ -307,14 +312,14 @@ pub fn block_is_read_only(path: &str) -> io::Result<bool> {
 
 /// umount2(2) without flags: the filesystem is written out and released now, or an error (EBUSY while in use).
 pub fn unmount_now(target: &str) -> io::Result<()> {
-    let t = cstr(target);
+    let t = cstr(target)?;
     // SAFETY: valid C string.
     if unsafe { umount2(t.as_ptr(), 0) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// umount2(2) with MNT_DETACH: the mount goes now, its filesystem when its last user does.
 pub fn unmount(target: &str) -> io::Result<()> {
-    let t = cstr(target);
+    let t = cstr(target)?;
     // SAFETY: valid C string.
     if unsafe { umount2(t.as_ptr(), 2) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
@@ -450,7 +455,7 @@ pub fn file_capabilities(path: &str) -> u64 {
     const SYS_GETXATTR: i64 = if cfg!(target_arch = "aarch64") { 8 } else { 191 };
     // The path is a vendor script's word: one with a NUL in it names no file.
     let Ok(p) = std::ffi::CString::new(path) else { return 0 };
-    let name = cstr("security.capability");
+    let name = c"security.capability";
     let mut buf = [0u8; 64];
     // SAFETY: valid C strings and a live buffer of the length given.
     let n = unsafe { syscall(SYS_GETXATTR, p.as_ptr(), name.as_ptr(), buf.as_mut_ptr(), buf.len()) };
@@ -535,7 +540,10 @@ fn reboot_with(cmd: u32, target: &str) -> io::Error {
     const SYS_REBOOT: i64 = if cfg!(target_arch = "aarch64") { 142 } else { 169 };
     const FIFREEZE: u64 = 0xC004_5877;
     const FITHAW: u64 = 0xC004_5878;
-    let arg = cstr(target);
+    let arg = match cstr(target) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
     // Every writable filesystem on a block device is frozen first: the filesystem writes out its journal and marks
     // itself clean, whatever files are still open, so the next mount needs no recovery.
     let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
@@ -577,14 +585,15 @@ fn unescape_mount(p: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        let oct = b.get(i + 1..i + 4).filter(|o| b[i] == b'\\' && o.iter().all(|c| (b'0'..=b'7').contains(c)));
+        let Some(&here) = b.get(i) else { break };
+        let oct = b.get(i + 1..i + 4).filter(|o| here == b'\\' && o.iter().all(|c| (b'0'..=b'7').contains(c)));
         match oct {
             Some(o) => {
                 out.push(o.iter().fold(0u8, |a, c| a.wrapping_mul(8).wrapping_add(c - b'0')));
                 i += 4;
             }
             None => {
-                out.push(b[i]);
+                out.push(here);
                 i += 1;
             }
         }
@@ -640,7 +649,7 @@ pub fn set_owner_mode(
 pub fn make_node(path: &str, kind: u32, perm: u32, major: u32, minor: u32) -> io::Result<()> {
     let (ma, mi) = (major as u64, minor as u64);
     let dev = (ma & 0xfff) << 8 | (ma & !0xfff) << 32 | (mi & 0xff) | (mi & !0xff) << 12;
-    let p = cstr(path);
+    let p = cstr(path)?;
     // SAFETY: valid C string.
     if unsafe { mknod(p.as_ptr(), kind | perm, dev) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
@@ -702,7 +711,7 @@ pub fn inotify_watch(path: &str, mask: u32) -> io::Result<std::os::fd::OwnedFd> 
     use std::os::fd::AsRawFd;
     // SAFETY: plain flags.
     let fd = owned(unsafe { inotify_init1(O_NONBLOCK | O_CLOEXEC) })?;
-    let p = cstr(path);
+    let p = cstr(path)?;
     // SAFETY: valid descriptor and C string.
     if unsafe { inotify_add_watch(fd.as_raw_fd(), p.as_ptr(), mask) } < 0 {
         return Err(io::Error::last_os_error());

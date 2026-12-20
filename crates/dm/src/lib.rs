@@ -7,6 +7,9 @@
 //! payload is a list of `struct dm_target_spec` (40 bytes) each followed by its NUL-terminated parameter string,
 //! padded to 8 bytes (`next` = offset to the following spec).
 
+// init links this crate: a panic here is a kernel panic (tests exempt).
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
+
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -56,6 +59,17 @@ impl From<Linear> for Target {
     }
 }
 
+fn too_big() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "dm request: does not fit its buffer")
+}
+
+/// `bytes` into `b` at `at`; an error when they do not fit (init links this: never a panic).
+fn put(b: &mut [u8], at: usize, bytes: &[u8]) -> io::Result<()> {
+    let to = at.checked_add(bytes.len()).and_then(|end| b.get_mut(at..end)).ok_or_else(too_big)?;
+    to.copy_from_slice(bytes);
+    Ok(())
+}
+
 /// The ioctl buffer: header for `name` (+ flags) and an optional payload.
 fn buffer(name: &str, flags: u32, payload: &[u8]) -> io::Result<Vec<u8>> {
     if name.len() >= NAME_LEN || name.contains('/') || name == "." || name == ".." {
@@ -64,38 +78,49 @@ fn buffer(name: &str, flags: u32, payload: &[u8]) -> io::Result<Vec<u8>> {
     // Room after the payload for the kernel's answer (status strings, version); 16 KiB is what libdm starts with.
     let mut b = vec![0u8; IOCTL_SIZE + payload.len().max(16 << 10)];
     for (i, v) in VERSION.iter().enumerate() {
-        b[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+        put(&mut b, i * 4, &v.to_ne_bytes())?;
     }
-    let size = b.len() as u32;
-    b[12..16].copy_from_slice(&size.to_ne_bytes());
-    b[16..20].copy_from_slice(&(IOCTL_SIZE as u32).to_ne_bytes());
-    b[28..32].copy_from_slice(&flags.to_ne_bytes());
-    b[48..48 + name.len()].copy_from_slice(name.as_bytes());
-    b[IOCTL_SIZE..IOCTL_SIZE + payload.len()].copy_from_slice(payload);
+    let size = u32::try_from(b.len()).map_err(|_| too_big())?;
+    put(&mut b, 12, &size.to_ne_bytes())?;
+    put(&mut b, 16, &(IOCTL_SIZE as u32).to_ne_bytes())?;
+    put(&mut b, 28, &flags.to_ne_bytes())?;
+    put(&mut b, 48, name.as_bytes())?;
+    put(&mut b, IOCTL_SIZE, payload)?;
     Ok(b)
 }
 
 /// TABLE_LOAD payload: the target specs, each with its parameters, 8-byte aligned.
-fn table(targets: &[Target]) -> Vec<u8> {
+fn table(targets: &[Target]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut sector = 0u64;
     for t in targets {
         let start = out.len();
         let len = (SPEC_SIZE + t.params.len() + 1).next_multiple_of(8);
         out.resize(start + len, 0);
-        let s = &mut out[start..];
-        s[0..8].copy_from_slice(&sector.to_ne_bytes());
-        s[8..16].copy_from_slice(&t.sectors.to_ne_bytes());
-        s[20..24].copy_from_slice(&(len as u32).to_ne_bytes());
-        s[24..24 + t.kind.len()].copy_from_slice(t.kind.as_bytes());
-        s[SPEC_SIZE..SPEC_SIZE + t.params.len()].copy_from_slice(t.params.as_bytes());
-        sector += t.sectors;
+        // The kind's name has 16 bytes with its NUL in the kernel's record.
+        if t.kind.len() >= 16 {
+            return Err(too_big());
+        }
+        let s = out.get_mut(start..).ok_or_else(too_big)?;
+        put(s, 0, &sector.to_ne_bytes())?;
+        put(s, 8, &t.sectors.to_ne_bytes())?;
+        put(s, 20, &u32::try_from(len).map_err(|_| too_big())?.to_ne_bytes())?;
+        put(s, 24, t.kind.as_bytes())?;
+        put(s, SPEC_SIZE, t.params.as_bytes())?;
+        sector = sector.checked_add(t.sectors).ok_or_else(too_big)?;
     }
-    out
+    Ok(out)
 }
 
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_ne_bytes(b[at..at + 4].try_into().unwrap())
+fn u32_at(b: &[u8], at: usize) -> io::Result<u32> {
+    let four = b.get(at..).and_then(|r| r.first_chunk::<4>()).ok_or_else(too_big)?;
+    Ok(u32::from_ne_bytes(*four))
+}
+
+/// The device number in the kernel's answer (bytes 40..48 of the header).
+fn dev_of(b: &[u8]) -> io::Result<(u32, u32)> {
+    let eight = b.get(40..).and_then(|r| r.first_chunk::<8>()).ok_or_else(too_big)?;
+    Ok(decode_dev(u64::from_ne_bytes(*eight)))
 }
 
 /// The kernel's 64-bit dev encoding (`huge_encode_dev`) back to (major, minor).
@@ -119,14 +144,14 @@ impl Control {
     pub fn version(&self) -> io::Result<[u32; 3]> {
         let mut b = buffer("", 0, &[])?; // VERSION takes no name
         self.call(CMD_VERSION, &mut b)?;
-        Ok([u32_at(&b, 0), u32_at(&b, 4), u32_at(&b, 8)])
+        Ok([u32_at(&b, 0)?, u32_at(&b, 4)?, u32_at(&b, 8)?])
     }
 
     /// The (major, minor) of device `name`, if it exists.
     pub fn status(&self, name: &str) -> io::Result<Option<(u32, u32)>> {
         let mut b = buffer(name, 0, &[])?;
         match self.call(CMD_DEV_STATUS, &mut b) {
-            Ok(()) => Ok(Some(decode_dev(u64::from_ne_bytes(b[40..48].try_into().unwrap())))),
+            Ok(()) => Ok(Some(dev_of(&b)?)),
             Err(e) if e.raw_os_error() == Some(6) => Ok(None), // ENXIO: no such device
             Err(e) => Err(e),
         }
@@ -140,10 +165,10 @@ impl Control {
         }
         let mut b = buffer(name, 0, &[])?;
         self.call(CMD_DEV_CREATE, &mut b)?;
-        let dev = decode_dev(u64::from_ne_bytes(b[40..48].try_into().unwrap()));
+        let dev = dev_of(&b)?;
         let r = (|| {
-            let mut b = buffer(name, if read_only { READONLY } else { 0 }, &table(targets))?;
-            b[20..24].copy_from_slice(&(targets.len() as u32).to_ne_bytes());
+            let mut b = buffer(name, if read_only { READONLY } else { 0 }, &table(targets)?)?;
+            put(&mut b, 20, &u32::try_from(targets.len()).map_err(|_| too_big())?.to_ne_bytes())?;
             self.call(CMD_TABLE_LOAD, &mut b)?;
             let mut b = buffer(name, 0, &[])?; // DEV_SUSPEND without SUSPEND = resume: the loaded table goes live
             self.call(CMD_DEV_SUSPEND, &mut b)
@@ -207,13 +232,14 @@ mod tests {
         let t = table(&[
             Linear { sectors: 100, device: (259, 3), start: 2048 }.into(),
             Linear { sectors: 50, device: (259, 3), start: 4096 }.into(),
-        ]);
+        ])
+        .unwrap();
         // "259:3 2048" = 10 bytes + NUL → 40 + 11 = 51 → 56.
         assert_eq!(t.len(), 112);
         assert_eq!(u64::from_ne_bytes(t[56..64].try_into().unwrap()), 100); // second starts at sector 100
         assert_eq!(&t[24..30], b"linear");
         assert_eq!(&t[40..51], b"259:3 2048\0");
-        assert_eq!(u32_at(&t, 20), 56);
+        assert_eq!(u32_at(&t, 20).unwrap(), 56);
     }
 
     #[test]
