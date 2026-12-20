@@ -367,3 +367,18 @@ Frames that make no backdrop cost as much as those that do: composing the screen
 here, not the glass. The full glass fits on the GE8320 (worst frame 13.7 ms) and the switch keeps it. The
 end-of-frame finish probe read 1–2 ms more (it also counts the driver's own flush).
 
+Where a home frame's GPU time goes (moving sky, 3 glass panes; parts left out in turn, 150 frames each, GE8320 at
+its one clock, 188 MHz, HARDWARE.md K4):
+
+| frame | GPU ms |
+|---|---|
+| everything | 8.0 |
+| sky not painted again (its cache kept) | 7.75 |
+| only the sky composed (no backdrops, no panes, no text) | 4.5 |
+| nothing composed (clear, write out the 720 × 1560 frame) | 2.5 |
+| panel open: everything / panes not drawn / no backdrops | 9.3 / 6.2 / 5.4 |
+
+So ~2.5 ms is the frame's own write-out, ~2 ms the sky scaled up to full size, ~3.5 ms panes and text, 0.25 ms the
+sky's painting; making backdrops costs almost nothing. With panes over the sky, leaving the sky out saved nothing
+(8.3 ms): handing the sky to a display plane (D30's later fast path) would not pay here.
+
