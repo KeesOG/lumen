@@ -153,6 +153,31 @@ struct Group {
     rest: Option<u64>,
     /// The renderer is still painting it ahead (D36): it stays hidden, its fade not started.
     waiting: bool,
+    /// Carried as one picture out of or into the thing it stands for (D122), in place of fading where it is.
+    morph: Option<Carried>,
+}
+
+/// A group's way between the small thing and its own place: a scaling about one fixed point, from `k` times
+/// its size (fade 0) to its own (fade 1).
+#[derive(Clone, Copy)]
+struct Carried {
+    fixed: [f32; 2],
+    k: f32,
+    /// The group's box at its own place, once its picture is painted (it is not worked out again on the way:
+    /// off the screen's edge the picture would be cut and painted anew).
+    rest: Option<Rect>,
+    /// How far its members and the group are moved together in this frame, and its size (1: its own).
+    shift: [f32; 2],
+    r: f32,
+}
+
+impl Carried {
+    fn new((from, to, k): ([f32; 2], [f32; 2], f32)) -> Carried {
+        // Every point p of the frame `from` is at c + (p - from) * r on the way, c on the line to `to`: that
+        // is a scaling about the one point that stays where it is.
+        let fixed = [from[0] + (to[0] - from[0]) / (1.0 - k), from[1] + (to[1] - from[1]) / (1.0 - k)];
+        Carried { fixed, k, rest: None, shift: [0.0; 2], r: 1.0 }
+    }
 }
 
 impl Group {
@@ -160,6 +185,13 @@ impl Group {
     /// spring takes a second or more to come to rest from there: glass, which shows as a stand-in while its
     /// group fades, waited that long to become glass (its lit edge came late after every change of page).
     fn faded(&self, t: f64) -> bool {
+        // A picture growing to its place is there only within half a pixel: it splits into its layers then,
+        // and a hundredth short would show as a step.
+        if self.morph.is_some() && !self.leaving {
+            // (Past its place counts as there: the picture never grows beyond its own size, so while its spring
+            // swings past and back nothing moves, and the panes would wait a quarter of a second to be glass.)
+            return self.stage == 2 && (self.fade.settled(t) || self.fade.at(t).0 > self.to - 0.0005);
+        }
         self.stage == 2 && (self.fade.settled(t) || (self.fade.at(t).0 - self.to).abs() < 0.01)
     }
 }
@@ -706,6 +738,22 @@ impl<A: App> Ui<A> {
         }
         self.swap_fresh(t);
         let fx = self.scroll_fx(t);
+        // Groups carried as one picture (D122): how far along each is, and how far its members move with it.
+        let mut carried: HashMap<LayerId, [f32; 2]> = HashMap::new();
+        for g in &mut self.groups {
+            let p = if g.faded(t) { g.to } else { g.fade.at(t).0 }.clamp(0.0, 1.0);
+            // Shown from this frame on (`place_groups` starts it): it is at its first place in this one already.
+            let shown = g.stage == 2 || (g.stage == 1 && !g.waiting);
+            let Some(m) = &mut g.morph else { continue };
+            (m.shift, m.r) = ([0.0; 2], 1.0);
+            if let Some(b) = m.rest.filter(|_| shown) {
+                // Scaled about its own centre by the renderer, so moved by what the fixed point asks on top.
+                let c = [b.x + b.w * 0.5, b.y + b.h * 0.5];
+                m.r = m.k + (1.0 - m.k) * p;
+                m.shift = [(m.fixed[0] - c[0]) * (1.0 - m.r), (m.fixed[1] - c[1]) * (1.0 - m.r)];
+                carried.insert(g.id, m.shift);
+            }
+        }
         let all = self.live.iter().map(|(&(_, r), l)| (r, l)).chain(self.dying.iter().map(|(r, l)| (*r, l)));
         for (role, l) in all {
             let [cx, cy, w, h, o, s] = l.v.map(|v| v.at(t).0);
@@ -731,6 +779,10 @@ impl<A: App> Ui<A> {
                 off = [off[0] * r, off[1] * r];
                 clip =
                     clip.map(|q| Rect::new(c[0] + (q.x - from[0]) * r, c[1] + (q.y - from[1]) * r, q.w * r, q.h * r));
+            }
+            if let Some(d) = l.group.and_then(|g| carried.get(&g)) {
+                off = [off[0] + d[0], off[1] + d[1]];
+                clip = clip.map(|q| Rect::new(q.x + d[0], q.y + d[1], q.w, q.h));
             }
             layer.at = [cx - w * 0.5 + off[0], cy - h * 0.5 + off[1]];
             layer.clip = clip;
@@ -810,14 +862,29 @@ impl<A: App> Ui<A> {
             // Members off screen are not drawn into it.
             let screen = Rect::new(0.0, 0.0, self.size[0], self.size[1]);
             let b = boxes.get(&g.id).map_or(Rect::default(), |b| b.intersect(&screen));
-            let (x0, y0) = (b.x.floor(), b.y.floor());
+            let (mut x0, mut y0) = (b.x.floor(), b.y.floor());
             let (x1, y1) = ((b.x + b.w).ceil(), (b.y + b.h).ceil());
-            layer.at = [x0, y0];
+            let mut size = [(x1 - x0).max(1.0), (y1 - y0).max(1.0)];
             layer.opacity = if g.faded(t) { g.to } else { g.fade.at(t).0 }.clamp(0.0, 1.0);
+            layer.scale = 1.0;
+            if let Some(m) = &mut g.morph {
+                match m.rest.filter(|_| g.stage == 2) {
+                    // On its way: its box as it was painted, moved with its members, at its size on the way.
+                    Some(r) => {
+                        // (Its size to the bit: a picture of another size is another picture.)
+                        (x0, y0, size) = (r.x + m.shift[0], r.y + m.shift[1], [r.w, r.h]);
+                        layer.scale = m.r;
+                        layer.opacity = solid(m.r, m.k);
+                    }
+                    // Not shown yet (its picture is being painted where its members are).
+                    None => m.rest = Some(Rect::new(x0, y0, size[0], size[1])),
+                }
+            }
+            layer.at = [x0, y0];
             // Arriving, the members show only through the group (at 0 until it fades); leaving, on their own until
             // the group's cache is painted.
             layer.live = !g.leaving || g.stage == 2;
-            self.scene.resize(g.id, [(x1 - x0).max(1.0), (y1 - y0).max(1.0)]);
+            self.scene.resize(g.id, size);
             if g.stage == 2 && !g.leaving && g.faded(t) {
                 // Glass cannot stay inside one: in a group's picture it is a card of its tint, not glass (D121).
                 let glass = self.scene.members(g.id).any(|(_, m)| matches!(m.paint(), Paint::Glass { .. }));
@@ -971,10 +1038,17 @@ impl<A: App> Ui<A> {
             // Only the larger of the two moves: the small one (the icon) stays what it is.
             (k.is_finite() && k > 0.0 && k < 1.0).then_some((*from, *to, k))
         };
+        // A thing that holds glass is carried as one picture (its group): glass that moved by itself would be made
+        // anew in every frame, its backdrop blurred again.
+        let glassy = |list: &[Item<A::Msg>]| -> std::collections::HashSet<u64> {
+            let glass = list.iter().filter(|it| it.fill.is_some_and(|f| f.glass.is_some()));
+            glass.filter_map(|it| Some(it.morph?.1)).collect()
+        };
+        let (glass_was, glass_is) = (glassy(&self.items), glassy(&items));
         // A scrolling view new with the thing it is in: its frame (the clip of its rows) grows with it.
         for it in items.iter().filter(|it| it.scroll.is_some() && !old.contains(&it.path)) {
-            let grows =
-                it.morph.filter(|m| fades(it) && !old_lines.contains_key(&m.1)).and_then(|m| carry(m, &is, &was));
+            let alone = |m: &(u64, u64)| fades(it) && !old_lines.contains_key(&m.1) && !glass_is.contains(&m.1);
+            let grows = it.morph.filter(alone).and_then(|m| carry(m, &is, &was));
             let (Some((from, to, k)), Some(s)) = (grows, self.scrolls.get_mut(&it.path)) else { continue };
             let start = [to[0] + (it.centre[0] - from[0]) * k, to[1] + (it.centre[1] - from[1]) * k, it.scale * k];
             for (i, x) in [(0, start[0]), (1, start[1]), (5, start[2])] {
@@ -1108,6 +1182,10 @@ impl<A: App> Ui<A> {
                             .morph
                             .filter(|m| new && fades(it) && !old_lines.contains_key(&m.1))
                             .and_then(|m| carry(m, &is, &was));
+                        // With glass in it: as one picture, its group carried.
+                        let carried =
+                            grows.filter(|_| it.morph.is_some_and(|m| glass_is.contains(&m.1))).map(Carried::new);
+                        let grows = grows.filter(|_| carried.is_none());
                         if let Some((from, to, k)) = grows {
                             let start =
                                 [to[0] + (target[0] - from[0]) * k, to[1] + (target[1] - from[1]) * k, target[5] * k];
@@ -1139,6 +1217,7 @@ impl<A: App> Ui<A> {
                                 leaving: false,
                                 rest: None,
                                 waiting: false,
+                                morph: carried,
                             });
                             arriving.insert(root, g);
                             Some(g)
@@ -1206,6 +1285,9 @@ impl<A: App> Ui<A> {
             }
             // The thing it came from is still there: it shrinks back into it, from where it is now.
             let shrinks = old_morph.get(&k.0).filter(|m| !now.contains(&m.1)).and_then(|m| carry(*m, &was, &is));
+            let carried =
+                shrinks.filter(|_| old_morph.get(&k.0).is_some_and(|m| glass_was.contains(&m.1))).map(Carried::new);
+            let shrinks = shrinks.filter(|_| carried.is_none());
             if let Some((from, to, s)) = shrinks {
                 l.group = None;
                 if let Some(layer) = self.scene.place(l.id) {
@@ -1238,6 +1320,7 @@ impl<A: App> Ui<A> {
                 if let Some(g) = self.groups.iter_mut().find(|g| !g.leaving && g.root == root) {
                     // (It is live already: it fades out from where it is, at once.)
                     (g.leaving, g.to, g.stage) = (true, 0.0, 2);
+                    g.morph = g.morph.or(carried);
                     g.fade.retarget(0.0, default, t);
                     return g.id;
                 }
@@ -1256,6 +1339,7 @@ impl<A: App> Ui<A> {
                     leaving: true,
                     rest: None,
                     waiting: false,
+                    morph: carried,
                 });
                 id
             });
@@ -1976,6 +2060,84 @@ mod tests {
         plain.frame(16 * MS);
         let w = plain.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Card { color, .. } if color[0] < 0.15));
         assert!(w.is_some_and(|(_, l)| l.scale == 1.0 && l.opacity == 1.0));
+    }
+
+    /// An icon and the page of glass panes it opens: one thing.
+    struct Page(bool, FontRef);
+    impl App for Page {
+        type Msg = ();
+        fn update(&mut self, _: ()) {
+            self.0 = !self.0;
+        }
+        fn view(&self) -> View<()> {
+            let icon = column(vec![]).size(60.0, 60.0).fill([0.2, 0.4, 0.9, 1.0], 14.0, 0.0).morph(7).key(2);
+            let home = column(vec![icon]).padding_each(20.0, 500.0, 0.0, 0.0).key(1);
+            let row = |k: u64| {
+                column(vec![text("Wi-Fi", &self.1, 14.0).key(k + 1)])
+                    .height(Size::Fixed(60.0))
+                    .glass([1.0, 1.0, 1.0, 0.1], 20.0, 12.0, 8.0)
+                    .key(k)
+            };
+            let page = column(vec![row(10), row(20)]).spacing(10.0).padding(20.0).cross(Cross::Stretch).morph(7).key(3);
+            stack(if self.0 { vec![home, page] } else { vec![home] }).key(9)
+        }
+    }
+
+    #[test]
+    fn a_page_with_glass_is_carried_out_of_its_icon_as_one_picture() {
+        let mut u = Ui::new(Page(false, inter()), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        u.send(());
+        let group = |u: &Ui<Page>| {
+            let g = u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Group));
+            g.map(|(id, l)| (l.at, l.size, l.scale, l.opacity, l.live, u.scene.version_of(id, l)))
+        };
+        u.frame(10 * MS);
+        // Its picture is painted where the page will be; then it shows, small and on the icon (the page is 360
+        // wide and centred on 180, 320; the icon 60 wide at 50, 530).
+        let painted = group(&u).unwrap();
+        u.frame(26 * MS);
+        u.frame(42 * MS);
+        let first = group(&u).unwrap();
+        let centre = |g: &([f32; 2], [f32; 2], f32, f32, bool, u64)| [g.0[0] + g.1[0] * 0.5, g.0[1] + g.1[1] * 0.5];
+        assert!(first.4 && (first.2 - 60.0 / 360.0).abs() < 0.05 && first.3 < 0.15, "{first:?}");
+        // Every point is on the line from the one point that stays (24, 572: the page's frame scaled onto the
+        // icon's) to its own place, as far along as the picture's size says.
+        let on_the_way = |g: &([f32; 2], [f32; 2], f32, f32, bool, u64)| {
+            let (b, c) = (centre(&painted), centre(g));
+            let want = [24.0 + (b[0] - 24.0) * g.2, 572.0 + (b[1] - 572.0) * g.2];
+            (c[0] - want[0]).abs() < 0.5 && (c[1] - want[1]).abs() < 0.5
+        };
+        assert!(on_the_way(&first), "{first:?} {painted:?}");
+        // On the way: larger, solid, and the same picture (nothing painted anew, no glass made).
+        u.frame(150 * MS);
+        let mid = group(&u).unwrap();
+        assert!(mid.2 > first.2 + 0.1 && mid.2 < 1.0 && mid.3 > 0.9 && on_the_way(&mid), "{mid:?}");
+        assert_eq!((mid.1, mid.5), (painted.1, painted.5), "one picture all the way");
+        // There (its spring swings a little past: that is there too): the picture gives way to the panes
+        // themselves at once, glass again, where they belong.
+        let mut at = 150;
+        while group(&u).is_some() && at < 1000 {
+            at += 16;
+            u.frame(at * MS);
+        }
+        assert!(at < 450, "the panes are glass when the picture has arrived, not when its spring rests: {at}");
+        u.frame(3000 * MS);
+        u.frame(3016 * MS);
+        assert!(group(&u).is_none());
+        let pane = u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Glass { .. })).unwrap().1;
+        assert!(pane.group.is_none() && pane.opacity == 1.0 && pane.at == [20.0, 20.0], "{:?}", pane.at);
+        // Closed: carried back into the icon as one picture, and gone.
+        u.send(());
+        u.frame(3100 * MS);
+        u.frame(3116 * MS);
+        u.frame(3132 * MS);
+        u.frame(3250 * MS);
+        let back = group(&u).unwrap();
+        assert!(back.2 < 1.0 && centre(&back)[1] > centre(&painted)[1], "{back:?}");
+        u.frame(6000 * MS);
+        u.frame(6016 * MS);
+        assert!(group(&u).is_none() && !u.leaving());
     }
 
     struct Pane(bool, FontRef);

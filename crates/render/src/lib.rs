@@ -520,10 +520,14 @@ impl Scene {
         }
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (l.version, l.size.map(f32::to_bits), l.at.map(f32::to_bits)).hash(&mut h);
+        // Places count from the group's own corner (in 64ths of a pixel): its picture is the same wherever the
+        // group and its members are moved together (a page carried as one picture, D122).
+        let q = |v: f32| (v * 64.0).round() as i64;
+        (l.version, l.size.map(f32::to_bits)).hash(&mut h);
         for (m, ml) in self.drawn_members(id, l) {
-            let clip = ml.clip.map(|c| [c.x, c.y, c.w, c.h].map(f32::to_bits));
-            (m, ml.version, ml.at.map(f32::to_bits), ml.size.map(f32::to_bits)).hash(&mut h);
+            let clip = ml.clip.map(|c| [q(c.x - l.at[0]), q(c.y - l.at[1]), q(c.w), q(c.h)]);
+            let at = [q(ml.at[0] - l.at[0]), q(ml.at[1] - l.at[1])];
+            (m, ml.version, at, ml.size.map(f32::to_bits)).hash(&mut h);
             (ml.scale.to_bits(), ml.opacity.to_bits(), clip).hash(&mut h);
         }
         h.finish()

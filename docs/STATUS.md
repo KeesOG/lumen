@@ -11,12 +11,12 @@
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
 - Built, on the phone: living glass (2.5 ms GPU per sky step), light from the tilt (D130), new home (Today card,
   search, app library; step 4 first half), quick settings pulled from the top (D131), living type (step 2),
-  one space begun (step 3, 12-21: a window grows out of its tile; its home bar, pushed up, takes it back).
+  one space begun (step 3, 12-21: windows and Settings grow out of their tiles; a home bar takes them back).
 ## Next, in order
 1. **X1 done** (docs/tasks/X1.md): the felt lag was latency. Touch to glass 36.5 → 28–32 ms, 0 late frames in
    37 gesture runs; the quick panel is ready before the pull (D133); glass keeps its lit edge in a fade. Next: V1.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
-   apps comes with the SDK (step 5). Next: step 3 rest (glass pages, switcher), cards, steps 5-8.
+   apps comes with the SDK (step 5). Next: step 3 rest (switcher: needs D96), cards, steps 5-8.
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key; `wifid events` records it. A phone being debugged stays awake (D135).

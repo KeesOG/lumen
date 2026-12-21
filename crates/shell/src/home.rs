@@ -1284,9 +1284,13 @@ impl App for Home {
         // Settings lies on the sky (D132) and takes the place of what was under it (the home's cards, a window):
         // not seen through its glass, not tapped.
         if let Some(s) = &self.settings {
-            // (No morph out of its tile yet: its glass rows would be made anew in every frame of the motion, 14 ms
-            // a frame on the reference phone. It fades as one picture until glass can move as one, V1 step 3.)
-            layers = vec![self.settings_screen(s)];
+            // It is one thing with its tile (D122): it grows out of it and goes back into it, carried as one
+            // picture (its rows are glass).
+            let page = self.settings_screen(s);
+            layers = vec![match self.tiles.iter().position(|t| t.kind == Kind::Settings) {
+                Some(i) => page.morph(THING + i as u64),
+                None => page,
+            }];
         }
         if let Some(f) = &self.first {
             layers.push(self.first_screen(f));

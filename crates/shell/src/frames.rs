@@ -54,6 +54,8 @@ pub struct Run {
     frames: u32,
     late: u32,
     gap: Part,
+    /// The frame the longest gap came before (a pause inside a run: nothing to show for a while).
+    gap_at: u32,
     held: Part,
     toolkit: Part,
     draw: Part,
@@ -90,6 +92,9 @@ impl Run {
             self.first = f.shown;
         } else {
             gap = f.shown.saturating_sub(self.last);
+            if gap > self.gap.max {
+                self.gap_at = self.frames;
+            }
             self.gap.add(gap);
             let limit = if period > 0 { period + period / 2 } else { 20_000_000 };
             late = gap > limit;
@@ -156,8 +161,10 @@ impl Run {
                     .collect();
                 format!("; frames up to the first late one (number {at}; gap held cpu present gpu): {}", each.join(" | "))
             });
+            // A pause inside the run (frames drawn before and after it, none meanwhile): where it was.
+            let pause = if r.gap.max > 40_000_000 { format!(" (before frame {})", r.gap_at) } else { String::new() };
             format!(
-                "frames   {} in {ms:.0} ms, {} late; ms mean/max: gap {}, held {}, toolkit {}, draw {}, present {}, gpu {}; \
+                "frames   {} in {ms:.0} ms, {} late; ms mean/max: gap {}{pause}, held {}, toolkit {}, draw {}, present {}, gpu {}; \
                  touch to frame sent: first {first}, then {}; sent to glass {}, on the glass for {}, touch to glass {}; \
                  {} painted{late}",
                 r.frames,
