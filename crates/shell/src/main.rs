@@ -1164,6 +1164,7 @@ fn run(a: Args) -> Result<(), String> {
     let mut touch_at: Option<u64> = None;
     // Touch at the frame's time (D27), and each frame started as late as its measured cost allows (X1).
     let mut resample = input::resample::Resampler::default();
+    resample.set_unit(unit);
     let mut pacer = screen::pace::Pacer::default();
     pacer.reset();
     // A frame held back by the pacer starts at this time (monotonic ns).

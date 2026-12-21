@@ -123,16 +123,46 @@ impl VirtualTouch {
         self.up(0, true)
     }
 
-    /// A straight swipe over `dur`, one sample every `step` (the panel report rate it imitates).
-    pub fn swipe(&mut self, from: (f32, f32), to: (f32, f32), dur: Duration, step: Duration) -> io::Result<()> {
+    /// A straight swipe over `dur`, one sample every `step` (the panel report rate it imitates). `fits`: reported
+    /// as a cheap panel reports a slow finger ([`in_fits`]), to test what evens that out.
+    pub fn swipe(
+        &mut self,
+        from: (f32, f32),
+        to: (f32, f32),
+        dur: Duration,
+        step: Duration,
+        fits: bool,
+    ) -> io::Result<()> {
         let n = (dur.as_nanos() / step.as_nanos().max(1)).max(1) as u32;
         self.down(0, from.0, from.1)?;
+        let len = (to.0 - from.0).hypot(to.1 - from.1);
+        let (mut shown, mut catching) = (0.0, false);
         for i in 1..=n {
             thread::sleep(step);
-            let t = i as f32 / n as f32;
+            let mut t = i as f32 / n as f32;
+            if fits && len > 0.0 && i < n {
+                shown = in_fits(shown, t * len, &mut catching);
+                t = shown / len;
+            }
             self.move_to(0, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)?;
         }
         self.up(0, true)
+    }
+}
+
+/// Where a cheap touch controller reports a slowly moving finger that is `truly` pixels along its path, after
+/// reporting it at `shown` (seen on the reference phone's panel, 2026-12-21): a pixel further per report while
+/// it is less than 14 behind, then (`catching`) 4 tenths of the way in one jump and the rest in the next.
+pub fn in_fits(shown: f32, truly: f32, catching: &mut bool) -> f32 {
+    let behind = truly - shown;
+    if *catching {
+        *catching = false;
+        truly
+    } else if behind >= 14.0 {
+        *catching = true;
+        shown + behind * 0.4
+    } else {
+        shown + behind.min(1.0)
     }
 }
 

@@ -10,6 +10,7 @@ pub mod codes;
 pub mod decode;
 pub mod evdev;
 pub mod resample;
+mod steady;
 pub mod uinput;
 
 pub use decode::{Point, Protocol, Touch};

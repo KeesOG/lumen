@@ -32,8 +32,9 @@ const USAGE: &str = "usage: lum [--net HOST | --tcp HOST:PORT] [--auth] <command
                           copy a file from the phone (only its first N bytes with --len: partition headers)
   logs                    kernel log, live (Ctrl-C stops)
   tap <x> <y> [ms]        touch the screen at display pixel x,y (held ms, default 60)
-  swipe <x1> <y1> <x2> <y2> [ms]
-                          drag a finger in a straight line (default 300 ms)
+  swipe <x1> <y1> <x2> <y2> [ms] [fits]
+                          drag a finger in a straight line (default 300 ms); `fits`: reported as a cheap
+                          panel reports a slow finger (creeping, then catching up)
   key <name> [down|up]    press a key: power volumeup volumedown back home menu enter backspace escape tab
                           space camera (or a Linux key code)
   pin [digits]            type a PIN on the boot PIN screen, then OK (default: the test PIN in .private/test-pin)

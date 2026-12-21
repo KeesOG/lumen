@@ -6,6 +6,7 @@
 //! is taken back to that sample, so nothing stays where the finger never was.
 
 use crate::decode::Point;
+use crate::steady::Steady;
 
 /// The longest step past the newest sample; further out, a guess overshoots a finger that turns or stops.
 pub const MAX_PREDICTION_NS: u64 = 8_000_000;
@@ -23,19 +24,29 @@ pub struct Resampler {
     given: u64,
     /// Those positions lay past the newest sample.
     ahead: bool,
+    /// Evens out what the panel reports unevenly, before a frame takes its position from it.
+    steady: Steady,
 }
 
 impl Resampler {
+    /// Display pixels per unit: the sizes a finger feels, on this screen.
+    pub fn set_unit(&mut self, unit: f32) {
+        self.steady.set_unit(unit);
+    }
+
     /// A move of the fingers that are down (the same fingers as before: a finger going down or lifting is given
     /// to the toolkit as it is, after [`Resampler::flush`]).
-    pub fn push(&mut self, time_ns: u64, points: Vec<Point>) {
+    pub fn push(&mut self, time_ns: u64, mut points: Vec<Point>) {
+        self.steady.feed(time_ns, &mut points);
         self.prev = self.last.take();
         self.last = Some((time_ns, points));
     }
 
     /// The fingers after a change, given to the toolkit as they are: where the next moves start from.
     pub fn start(&mut self, time_ns: u64, points: Vec<Point>) {
-        *self = Resampler { last: Some((time_ns, points)), given: time_ns, ..Resampler::default() };
+        let mut steady = std::mem::take(&mut self.steady);
+        steady.start(time_ns, &points);
+        *self = Resampler { last: Some((time_ns, points)), given: time_ns, steady, ..Resampler::default() };
     }
 
     /// The fingers at the frame that starts at `frame_ns`, and the time they are there: None when they are
@@ -73,7 +84,10 @@ impl Resampler {
     /// The fingers change (one goes down or lifts): the newest sample not yet given to a frame, as it is, and the
     /// resampler starts afresh (no line is drawn from before the change to after it).
     pub fn flush(&mut self) -> Option<(u64, Vec<Point>)> {
-        let was = std::mem::take(self);
+        let mut was = std::mem::take(self);
+        // The screen's size of a unit stays.
+        self.steady = std::mem::take(&mut was.steady);
+        self.steady.start(0, &[]);
         // Pending: the newest sample was not what the last frame got.
         was.last.filter(|(t, _)| was.given != *t)
     }

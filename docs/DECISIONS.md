@@ -974,3 +974,13 @@ phone that ships with developer mode off sleeps exactly as before. Cost: the bat
 `lumenOS`, and where the project presents itself it says LumenOS (README title, CONTRIBUTING, the picture for
 links, the phone's About and welcome screens). Running text, crate names, paths and programs keep "Lumen"
 (`lumen-init`, `/lumen`): changing those changes what runs on the phone and gains nothing.
+
+**D137 · 2026-12-21 · A finger's path is evened out where the panel reports it in fits.** Seen on the reference
+phone (maintainer: "scrolling is laggy when scrolling slowly"; 0 late frames): its touch controller reports a slow
+finger creeping a pixel per report, then catching up in jumps of 5 to 12. `input::steady` follows each finger at
+the speed of its last tenth of a second, behind the reports by as much as they stray from a straight line (8 units
+at most; nothing on a panel that reports evenly), never past the newest report, and not at all above 700 units a
+second or in a touch's first 75 ms. A recorded slow scroll comes out under half as uneven. Generic: read from the
+reports themselves, no panel is named. `lum swipe … fits` imitates such a panel. Not chosen: a low-pass or a
+speed-adaptive (one-euro) filter (30 to 90 px behind for the same evenness), a predictor (overshoots a finger
+that stops).

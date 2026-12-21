@@ -34,7 +34,7 @@ fn num(s: &str) -> Result<f32, String> {
     s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("not a number: {s}"))
 }
 
-/// Runs one injection request (`tap x y [ms]`, `swipe x1 y1 x2 y2 [ms]`, `key name [down|up]`): Ok(summary).
+/// Runs one injection request (`tap x y [ms]`, `swipe x1 y1 x2 y2 [ms] [fits]`, `key name [down|up]`): Ok(summary).
 /// Coordinates are display pixels. Requests are serialised: one gesture at a time, as with one finger.
 pub fn run(words: &[&str]) -> Result<String, String> {
     let mut guard = DEVICES.lock().unwrap_or_else(|p| p.into_inner());
@@ -54,9 +54,10 @@ pub fn run(words: &[&str]) -> Result<String, String> {
         ["swipe", x1, y1, x2, y2, rest @ ..] => {
             let t = d.touch.as_mut().map_err(|e| e.clone())?;
             let (from, to) = ((num(x1)?, num(y1)?), (num(x2)?, num(y2)?));
-            let dur = ms(rest.first(), 300)?;
+            let fits = rest.last() == Some(&"fits");
+            let dur = ms(rest.first().filter(|w| **w != "fits"), 300)?;
             // 120 Hz samples: the report rate of common phone panels.
-            t.swipe(from, to, dur, Duration::from_micros(8333)).map_err(io)?;
+            t.swipe(from, to, dur, Duration::from_micros(8333), fits).map_err(io)?;
             Ok(format!("swipe {},{} → {},{} in {} ms", from.0, from.1, to.0, to.1, dur.as_millis()))
         }
         ["key", name, rest @ ..] => {
@@ -77,6 +78,6 @@ pub fn run(words: &[&str]) -> Result<String, String> {
             }
             Ok(format!("key {name}"))
         }
-        _ => Err("usage: tap x y [ms] | swipe x1 y1 x2 y2 [ms] | key name [down|up]".into()),
+        _ => Err("usage: tap x y [ms] | swipe x1 y1 x2 y2 [ms] [fits] | key name [down|up]".into()),
     }
 }
