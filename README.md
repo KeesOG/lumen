@@ -186,6 +186,15 @@ The maker's drivers are closed code that Lumen can fence in but not fix.
   on the GPU. An app that needs its own pixels, such as a game, is handed a surface with no copying.
 - **One program per job**, each as its own user with only the kernel calls it was measured to need.
 
+**What it is written in.** GitHub's bar above folds everything small into "Other"; this is what is in it:
+
+| Language | Share of the code | What it is |
+|---|---|---|
+| Rust | about 98.9% | everything, from the first process to the apps |
+| C | about 0.4% | the header and example for apps written in C |
+| Assembly (ARM NEON) | about 0.3% | five hot loops (glyphs, icons, the light, the sky), in `crates/*/src/neon/*.S`, each with a Rust twin that tests compare it to |
+| Shell, Python | about 0.4% | scripts for building and for the test phones |
+
 The design as one story: [docs/DESIGN.md](docs/DESIGN.md). The reason behind each choice, numbered:
 [docs/DECISIONS.md](docs/DECISIONS.md).
 
