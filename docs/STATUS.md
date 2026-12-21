@@ -11,7 +11,7 @@
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
 - Built, on the phone: living glass (2.5 ms GPU per sky step), light from the tilt (D130), new home (Today card,
   search, library), quick settings (D131), living type (step 2), one space begun (step 3: windows and Settings
-  grow out of their tiles), feel (step 6: motor pulses; LED class proven), sky by the sun (step 7: needs a place).
+  grow out of their tiles), feel (step 6: motor; LED class), sky by the sun, city picked in Settings (D138, host proof).
 ## Next, in order
 1. **X1 done** (docs/tasks/X1.md): the felt lag was latency. Touch to glass 36.5 → 28–32 ms, 0 late frames in
    37 gesture runs; the quick panel is ready before the pull (D133); glass keeps its lit edge in a fade. Next: V1.

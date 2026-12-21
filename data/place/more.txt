@@ -1,0 +1,140 @@
+# Big cities that share another city's time zone: name|country code|latitude|longitude|zone
+Beijing|CN|39.90|116.40|Asia/Shanghai
+Guangzhou|CN|23.13|113.26|Asia/Shanghai
+Shenzhen|CN|22.54|114.06|Asia/Shanghai
+Chengdu|CN|30.57|104.07|Asia/Shanghai
+Wuhan|CN|30.59|114.31|Asia/Shanghai
+Delhi|IN|28.61|77.21|Asia/Kolkata
+Mumbai|IN|19.08|72.88|Asia/Kolkata
+Bengaluru|IN|12.97|77.59|Asia/Kolkata
+Chennai|IN|13.08|80.27|Asia/Kolkata
+Hyderabad|IN|17.39|78.49|Asia/Kolkata
+Islamabad|PK|33.69|73.05|Asia/Karachi
+Lahore|PK|31.55|74.34|Asia/Karachi
+Osaka|JP|34.69|135.50|Asia/Tokyo
+Sapporo|JP|43.06|141.35|Asia/Tokyo
+Busan|KR|35.18|129.08|Asia/Seoul
+Hanoi|VN|21.03|105.85|Asia/Bangkok
+Surabaya|ID|-7.26|112.75|Asia/Jakarta
+Ankara|TR|39.93|32.86|Europe/Istanbul
+Abu Dhabi|AE|24.45|54.38|Asia/Dubai
+Mecca|SA|21.39|39.86|Asia/Riyadh
+Jeddah|SA|21.49|39.19|Asia/Riyadh
+Tel Aviv|IL|32.09|34.78|Asia/Jerusalem
+Saint Petersburg|RU|59.93|30.34|Europe/Moscow
+Rotterdam|NL|51.92|4.48|Europe/Amsterdam
+The Hague|NL|52.08|4.31|Europe/Amsterdam
+Utrecht|NL|52.09|5.12|Europe/Amsterdam
+Eindhoven|NL|51.44|5.48|Europe/Amsterdam
+Groningen|NL|53.22|6.57|Europe/Amsterdam
+Antwerp|BE|51.22|4.40|Europe/Brussels
+Munich|DE|48.14|11.58|Europe/Berlin
+Hamburg|DE|53.55|9.99|Europe/Berlin
+Frankfurt|DE|50.11|8.68|Europe/Berlin
+Cologne|DE|50.94|6.96|Europe/Berlin
+Stuttgart|DE|48.78|9.18|Europe/Berlin
+Geneva|CH|46.20|6.14|Europe/Zurich
+Milan|IT|45.46|9.19|Europe/Rome
+Naples|IT|40.85|14.27|Europe/Rome
+Barcelona|ES|41.39|2.17|Europe/Madrid
+Valencia|ES|39.47|-0.38|Europe/Madrid
+Seville|ES|37.39|-5.98|Europe/Madrid
+Porto|PT|41.15|-8.61|Europe/Lisbon
+Lyon|FR|45.76|4.84|Europe/Paris
+Marseille|FR|43.30|5.37|Europe/Paris
+Toulouse|FR|43.60|1.44|Europe/Paris
+Manchester|GB|53.48|-2.24|Europe/London
+Birmingham|GB|52.49|-1.89|Europe/London
+Edinburgh|GB|55.95|-3.19|Europe/London
+Glasgow|GB|55.86|-4.25|Europe/London
+Krakow|PL|50.06|19.94|Europe/Warsaw
+Gothenburg|SE|57.71|11.97|Europe/Stockholm
+Washington|US|38.91|-77.04|America/New_York
+Boston|US|42.36|-71.06|America/New_York
+Philadelphia|US|39.95|-75.17|America/New_York
+Miami|US|25.76|-80.19|America/New_York
+Atlanta|US|33.75|-84.39|America/New_York
+Houston|US|29.76|-95.37|America/Chicago
+Dallas|US|32.78|-96.80|America/Chicago
+Minneapolis|US|44.98|-93.27|America/Chicago
+San Francisco|US|37.77|-122.42|America/Los_Angeles
+San Diego|US|32.72|-117.16|America/Los_Angeles
+Seattle|US|47.61|-122.33|America/Los_Angeles
+Las Vegas|US|36.17|-115.14|America/Los_Angeles
+Salt Lake City|US|40.76|-111.89|America/Denver
+Montreal|CA|45.50|-73.57|America/Toronto
+Ottawa|CA|45.42|-75.70|America/Toronto
+Calgary|CA|51.05|-114.07|America/Edmonton
+Guadalajara|MX|20.67|-103.35|America/Mexico_City
+Rio de Janeiro|BR|-22.91|-43.17|America/Sao_Paulo
+Brasilia|BR|-15.79|-47.88|America/Sao_Paulo
+Medellin|CO|6.25|-75.56|America/Bogota
+Cape Town|ZA|-33.92|18.42|Africa/Johannesburg
+Durban|ZA|-29.86|31.03|Africa/Johannesburg
+Abuja|NG|9.06|7.49|Africa/Lagos
+Alexandria|EG|31.20|29.92|Africa/Cairo
+Addis Ababa|ET|9.03|38.74|Africa/Nairobi
+Dar es Salaam|TZ|-6.79|39.21|Africa/Nairobi
+Kampala|UG|0.35|32.58|Africa/Nairobi
+Accra|GH|5.60|-0.19|Africa/Abidjan
+Dakar|SN|14.72|-17.47|Africa/Abidjan
+Kinshasa|CD|-4.44|15.27|Africa/Lagos
+Luanda|AO|-8.84|13.23|Africa/Lagos
+Canberra|AU|-35.28|149.13|Australia/Sydney
+Gold Coast|AU|-28.02|153.40|Australia/Brisbane
+Wellington|NZ|-41.29|174.78|Pacific/Auckland
+Christchurch|NZ|-43.53|172.64|Pacific/Auckland
+# Capitals whose zone the tz database folded into a neighbour's
+Amsterdam|NL|52.37|4.90|Europe/Amsterdam
+Copenhagen|DK|55.68|12.57|Europe/Copenhagen
+Oslo|NO|59.91|10.75|Europe/Oslo
+Stockholm|SE|59.33|18.07|Europe/Stockholm
+Luxembourg|LU|49.61|6.13|Europe/Luxembourg
+Zagreb|HR|45.81|15.98|Europe/Zagreb
+Ljubljana|SI|46.06|14.51|Europe/Ljubljana
+Bratislava|SK|48.15|17.11|Europe/Bratislava
+Reykjavik|IS|64.15|-21.94|Atlantic/Reykjavik
+Sarajevo|BA|43.86|18.41|Europe/Sarajevo
+Skopje|MK|42.00|21.43|Europe/Skopje
+Podgorica|ME|42.44|19.26|Europe/Podgorica
+Tirana|AL|41.33|19.82|Europe/Tirane
+Monaco|MC|43.73|7.42|Europe/Monaco
+Vaduz|LI|47.14|9.52|Europe/Vaduz
+San Marino|SM|43.94|12.45|Europe/San_Marino
+Kuwait City|KW|29.38|47.98|Asia/Kuwait
+Manama|BH|26.23|50.59|Asia/Bahrain
+Doha|QA|25.29|51.53|Asia/Qatar
+Muscat|OM|23.59|58.41|Asia/Muscat
+Sanaa|YE|15.37|44.19|Asia/Aden
+Phnom Penh|KH|11.56|104.92|Asia/Phnom_Penh
+Vientiane|LA|17.98|102.63|Asia/Vientiane
+Kuala Lumpur|MY|3.14|101.69|Asia/Kuala_Lumpur
+Bandar Seri Begawan|BN|4.90|114.94|Asia/Brunei
+Astana|KZ|51.17|71.43|Asia/Almaty
+Male|MV|4.18|73.51|Indian/Maldives
+Mogadishu|SO|2.05|45.32|Africa/Mogadishu
+Djibouti|DJ|11.59|43.15|Africa/Djibouti
+Kigali|RW|-1.94|30.06|Africa/Kigali
+Lusaka|ZM|-15.39|28.32|Africa/Lusaka
+Harare|ZW|-17.83|31.05|Africa/Harare
+Gaborone|BW|-24.65|25.91|Africa/Gaborone
+Maseru|LS|-29.32|27.48|Africa/Maseru
+Mbabane|SZ|-26.31|31.14|Africa/Mbabane
+Douala|CM|4.05|9.77|Africa/Douala
+Libreville|GA|0.39|9.45|Africa/Libreville
+Brazzaville|CG|-4.26|15.28|Africa/Brazzaville
+Bamako|ML|12.64|-8.00|Africa/Bamako
+Conakry|GN|9.64|-13.58|Africa/Conakry
+Freetown|SL|8.48|-13.23|Africa/Freetown
+Lome|TG|6.13|1.22|Africa/Lome
+Ouagadougou|BF|12.37|-1.52|Africa/Ouagadougou
+Niamey|NE|13.51|2.11|Africa/Niamey
+Nouakchott|MR|18.09|-15.98|Africa/Nouakchott
+Banjul|GM|13.45|-16.58|Africa/Banjul
+Antananarivo|MG|-18.88|47.51|Indian/Antananarivo
+Nassau|BS|25.05|-77.35|America/Nassau
+Port of Spain|TT|10.65|-61.52|America/Port_of_Spain
+Quito|EC|-0.18|-78.47|America/Guayaquil
+Kingston|JM|17.97|-76.79|America/Jamaica
+Oranjestad|AW|12.52|-70.03|America/Aruba
+Willemstad|CW|12.11|-68.93|America/Curacao

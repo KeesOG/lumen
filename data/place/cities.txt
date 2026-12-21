@@ -1,0 +1,446 @@
+# Cities with their place and time zone rule (D138). Made by data/place/gen.py from tz database 2026f
+# (public domain) and data/place/more.txt; do not edit by hand.
+# name|country|latitude|longitude|rule (POSIX TZ: today's rule, no history)[|seconds east|until]
+# The last two only where a change is already decided: that fixed offset holds until that second.
+Abidjan|Côte d’Ivoire|5.32|-4.03|GMT0
+Abu Dhabi|United Arab Emirates|24.45|54.38|<+04>-4
+Abuja|Nigeria|9.06|7.49|WAT-1
+Accra|Ghana|5.60|-0.19|GMT0
+Adak|United States|51.88|-176.66|HST10HDT,M3.2.0,M11.1.0
+Addis Ababa|Ethiopia|9.03|38.74|EAT-3
+Adelaide|Australia|-34.92|138.58|ACST-9:30ACDT,M10.1.0,M4.1.0/3
+Alexandria|Egypt|31.20|29.92|EET-2EEST,M4.5.5/0,M10.5.4/24
+Algiers|Algeria|36.78|3.05|CET-1
+Almaty|Kazakhstan|43.25|76.95|<+05>-5
+Amman|Jordan|31.95|35.93|<+03>-3
+Amsterdam|Netherlands|52.37|4.90|CET-1CEST,M3.5.0,M10.5.0/3
+Anadyr|Russia|64.75|177.48|<+12>-12
+Anchorage|United States|61.22|-149.90|AKST9AKDT,M3.2.0,M11.1.0
+Andorra|Andorra|42.50|1.52|CET-1CEST,M3.5.0,M10.5.0/3
+Ankara|Turkey|39.93|32.86|<+03>-3
+Antananarivo|Madagascar|-18.88|47.51|EAT-3
+Antwerp|Belgium|51.22|4.40|CET-1CEST,M3.5.0,M10.5.0/3
+Apia|Samoa (western)|-13.83|-171.73|<+13>-13
+Aqtau|Kazakhstan|44.52|50.27|<+05>-5
+Aqtobe|Kazakhstan|50.28|57.17|<+05>-5
+Araguaina|Brazil|-7.20|-48.20|<-03>3
+Ashgabat|Turkmenistan|37.95|58.38|<+05>-5
+Astana|Kazakhstan|51.17|71.43|<+05>-5
+Astrakhan|Russia|46.35|48.05|<+04>-4
+Asuncion|Paraguay|-25.27|-57.67|<-03>3
+Athens|Greece|37.97|23.72|EET-2EEST,M3.5.0/3,M10.5.0/4
+Atlanta|United States|33.75|-84.39|EST5EDT,M3.2.0,M11.1.0
+Atyrau|Kazakhstan|47.12|51.93|<+05>-5
+Auckland|New Zealand|-36.87|174.77|NZST-12NZDT,M9.5.0,M4.1.0/3
+Azores|Portugal|37.73|-25.67|<-01>1<+00>,M3.5.0/0,M10.5.0/1
+Baghdad|Iraq|33.35|44.42|<+03>-3
+Bahia|Brazil|-12.98|-38.52|<-03>3
+Bahia Banderas|Mexico|20.80|-105.25|CST6
+Baku|Azerbaijan|40.38|49.85|<+04>-4
+Bamako|Mali|12.64|-8.00|GMT0
+Bandar Seri Begawan|Brunei|4.90|114.94|<+08>-8
+Bangkok|Thailand|13.75|100.52|<+07>-7
+Banjul|Gambia|13.45|-16.58|GMT0
+Barbados|Barbados|13.10|-59.62|AST4
+Barcelona|Spain|41.39|2.17|CET-1CEST,M3.5.0,M10.5.0/3
+Barnaul|Russia|53.37|83.75|<+07>-7
+Beijing|China|39.90|116.40|CST-8
+Beirut|Lebanon|33.88|35.50|EET-2EEST,M3.5.0/0,M10.5.0/0
+Belem|Brazil|-1.45|-48.48|<-03>3
+Belgrade|Serbia|44.83|20.50|CET-1CEST,M3.5.0,M10.5.0/3
+Belize|Belize|17.50|-88.20|CST6
+Bengaluru|India|12.97|77.59|IST-5:30
+Berlin|Germany|52.50|13.37|CET-1CEST,M3.5.0,M10.5.0/3
+Bermuda|Bermuda|32.28|-64.77|AST4ADT,M3.2.0,M11.1.0
+Beulah|United States|47.26|-101.78|CST6CDT,M3.2.0,M11.1.0
+Birmingham|Britain (UK)|52.49|-1.89|GMT0BST,M3.5.0/1,M10.5.0
+Bishkek|Kyrgyzstan|42.90|74.60|<+06>-6
+Bissau|Guinea-Bissau|11.85|-15.58|GMT0
+Boa Vista|Brazil|2.82|-60.67|<-04>4
+Bogota|Colombia|4.60|-74.08|<-05>5
+Boise|United States|43.61|-116.20|MST7MDT,M3.2.0,M11.1.0
+Boston|United States|42.36|-71.06|EST5EDT,M3.2.0,M11.1.0
+Bougainville|Papua New Guinea|-6.22|155.57|<+11>-11
+Brasilia|Brazil|-15.79|-47.88|<-03>3
+Bratislava|Slovakia|48.15|17.11|CET-1CEST,M3.5.0,M10.5.0/3
+Brazzaville|Congo (Rep.)|-4.26|15.28|WAT-1
+Brisbane|Australia|-27.47|153.03|AEST-10
+Broken Hill|Australia|-31.95|141.45|ACST-9:30ACDT,M10.1.0,M4.1.0/3
+Brussels|Belgium|50.83|4.33|CET-1CEST,M3.5.0,M10.5.0/3
+Bucharest|Romania|44.43|26.10|EET-2EEST,M3.5.0/3,M10.5.0/4
+Budapest|Hungary|47.50|19.08|CET-1CEST,M3.5.0,M10.5.0/3
+Buenos Aires|Argentina|-34.60|-58.45|<-03>3
+Busan|Korea (South)|35.18|129.08|KST-9
+Cairo|Egypt|30.05|31.25|EET-2EEST,M4.5.5/0,M10.5.4/24
+Calgary|Canada|51.05|-114.07|CST6
+Cambridge Bay|Canada|69.11|-105.05|MST7MDT,M3.2.0,M11.1.0
+Campo Grande|Brazil|-20.45|-54.62|<-04>4
+Canary|Spain|28.10|-15.40|WET0WEST,M3.5.0/1,M10.5.0
+Canberra|Australia|-35.28|149.13|AEST-10AEDT,M10.1.0,M4.1.0/3
+Cancun|Mexico|21.08|-86.77|EST5
+Cape Town|South Africa|-33.92|18.42|SAST-2
+Cape Verde|Cape Verde|14.92|-23.52|<-01>1
+Caracas|Venezuela|10.50|-66.93|<-04>4
+Casablanca|Morocco|33.65|-7.58|<+00>0
+Catamarca|Argentina|-28.47|-65.78|<-03>3
+Cayenne|French Guiana|4.93|-52.33|<-03>3
+Center|United States|47.12|-101.30|CST6CDT,M3.2.0,M11.1.0
+Ceuta|Spain|35.88|-5.32|CET-1CEST,M3.5.0,M10.5.0/3
+Chagos|British Indian Ocean Territory|-7.33|72.42|<+06>-6
+Chatham|New Zealand|-43.95|-176.55|<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45
+Chengdu|China|30.57|104.07|CST-8
+Chennai|India|13.08|80.27|IST-5:30
+Chicago|United States|41.85|-87.65|CST6CDT,M3.2.0,M11.1.0
+Chihuahua|Mexico|28.63|-106.08|CST6
+Chisinau|Moldova|47.00|28.83|EET-2EEST,M3.5.0/3,M10.5.0/4
+Chita|Russia|52.05|113.47|<+09>-9
+Christchurch|New Zealand|-43.53|172.64|NZST-12NZDT,M9.5.0,M4.1.0/3
+Ciudad Juarez|Mexico|31.73|-106.48|MST7MDT,M3.2.0,M11.1.0
+Cologne|Germany|50.94|6.96|CET-1CEST,M3.5.0,M10.5.0/3
+Colombo|Sri Lanka|6.93|79.85|<+0530>-5:30
+Conakry|Guinea|9.64|-13.58|GMT0
+Copenhagen|Denmark|55.68|12.57|CET-1CEST,M3.5.0,M10.5.0/3
+Cordoba|Argentina|-31.40|-64.18|<-03>3
+Costa Rica|Costa Rica|9.93|-84.08|CST6
+Coyhaique|Chile|-45.57|-72.07|<-03>3
+Cuiaba|Brazil|-15.58|-56.08|<-04>4
+Dakar|Senegal|14.72|-17.47|GMT0
+Dallas|United States|32.78|-96.80|CST6CDT,M3.2.0,M11.1.0
+Damascus|Syria|33.50|36.30|<+03>-3
+Danmarkshavn|Greenland|76.77|-18.67|GMT0
+Dar es Salaam|Tanzania|-6.79|39.21|EAT-3
+Darwin|Australia|-12.47|130.83|ACST-9:30
+Dawson|Canada|64.07|-139.42|MST7
+Dawson Creek|Canada|55.77|-120.23|MST7
+Delhi|India|28.61|77.21|IST-5:30
+Denver|United States|39.74|-104.98|MST7MDT,M3.2.0,M11.1.0
+Detroit|United States|42.33|-83.05|EST5EDT,M3.2.0,M11.1.0
+Dhaka|Bangladesh|23.72|90.42|<+06>-6
+Dili|East Timor|-8.55|125.58|<+09>-9
+Djibouti|Djibouti|11.59|43.15|EAT-3
+Doha|Qatar|25.29|51.53|<+03>-3
+Douala|Cameroon|4.05|9.77|WAT-1
+Dubai|United Arab Emirates|25.30|55.30|<+04>-4
+Dublin|Ireland|53.33|-6.25|IST-1GMT0,M10.5.0,M3.5.0/1
+Durban|South Africa|-29.86|31.03|SAST-2
+Dushanbe|Tajikistan|38.58|68.80|<+05>-5
+Easter|Chile|-27.15|-109.43|<-06>6<-05>,M9.1.6/22,M4.1.6/22
+Edinburgh|Britain (UK)|55.95|-3.19|GMT0BST,M3.5.0/1,M10.5.0
+Edmonton|Canada|53.55|-113.47|CST6
+Efate|Vanuatu|-17.67|168.42|<+11>-11
+Eindhoven|Netherlands|51.44|5.48|CET-1CEST,M3.5.0,M10.5.0/3
+Eirunepe|Brazil|-6.67|-69.87|<-05>5
+El Aaiun|Western Sahara|27.15|-13.20|<+00>0
+El Salvador|El Salvador|13.70|-89.20|CST6
+Eucla|Australia|-31.72|128.87|<+0845>-8:45
+Fakaofo|Tokelau|-9.37|-171.23|<+13>-13
+Famagusta|Cyprus|35.12|33.95|EET-2EEST,M3.5.0/3,M10.5.0/4
+Faroe|Faroe Islands|62.02|-6.77|WET0WEST,M3.5.0/1,M10.5.0
+Fiji|Fiji|-18.13|178.42|<+12>-12
+Fort Nelson|Canada|58.80|-122.70|MST7
+Fortaleza|Brazil|-3.72|-38.50|<-03>3
+Frankfurt|Germany|50.11|8.68|CET-1CEST,M3.5.0,M10.5.0/3
+Freetown|Sierra Leone|8.48|-13.23|GMT0
+Gaborone|Botswana|-24.65|25.91|CAT-2
+Galapagos|Ecuador|-0.90|-89.60|<-06>6
+Gambier|French Polynesia|-23.13|-134.95|<-09>9
+Gaza|Palestine|31.50|34.47|EET-2EEST,M3.4.4/50,M10.4.4/50
+Geneva|Switzerland|46.20|6.14|CET-1CEST,M3.5.0,M10.5.0/3
+Gibraltar|Gibraltar|36.13|-5.35|CET-1CEST,M3.5.0,M10.5.0/3
+Glace Bay|Canada|46.20|-59.95|AST4ADT,M3.2.0,M11.1.0
+Glasgow|Britain (UK)|55.86|-4.25|GMT0BST,M3.5.0/1,M10.5.0
+Gold Coast|Australia|-28.02|153.40|AEST-10
+Goose Bay|Canada|53.33|-60.42|AST4ADT,M3.2.0,M11.1.0
+Gothenburg|Sweden|57.71|11.97|CET-1CEST,M3.5.0,M10.5.0/3
+Grand Turk|Turks & Caicos Is|21.47|-71.13|EST5EDT,M3.2.0,M11.1.0
+Groningen|Netherlands|53.22|6.57|CET-1CEST,M3.5.0,M10.5.0/3
+Guadalajara|Mexico|20.67|-103.35|CST6
+Guadalcanal|Solomon Islands|-9.53|160.20|<+11>-11
+Guam|Guam|13.47|144.75|ChST-10
+Guangzhou|China|23.13|113.26|CST-8
+Guatemala|Guatemala|14.63|-90.52|CST6
+Guayaquil|Ecuador|-2.17|-79.83|<-05>5
+Guyana|Guyana|6.80|-58.17|<-04>4
+Halifax|Canada|44.65|-63.60|AST4ADT,M3.2.0,M11.1.0
+Hamburg|Germany|53.55|9.99|CET-1CEST,M3.5.0,M10.5.0/3
+Hanoi|Vietnam|21.03|105.85|<+07>-7
+Harare|Zimbabwe|-17.83|31.05|CAT-2
+Havana|Cuba|23.13|-82.37|CST5CDT,M3.2.0/0,M11.1.0/1|-14400|1805000400
+Hebron|Palestine|31.53|35.09|EET-2EEST,M3.4.4/50,M10.4.4/50
+Helsinki|Finland|60.17|24.97|EET-2EEST,M3.5.0/3,M10.5.0/4
+Hermosillo|Mexico|29.07|-110.97|MST7
+Ho Chi Minh|Vietnam|10.75|106.67|<+07>-7
+Hobart|Australia|-42.88|147.32|AEST-10AEDT,M10.1.0,M4.1.0/3
+Hong Kong|Hong Kong|22.28|114.15|HKT-8
+Honolulu|United States|21.31|-157.86|HST10
+Houston|United States|29.76|-95.37|CST6CDT,M3.2.0,M11.1.0
+Hovd|Mongolia|48.02|91.65|<+07>-7
+Hyderabad|India|17.39|78.49|IST-5:30
+Indianapolis|United States|39.77|-86.16|EST5EDT,M3.2.0,M11.1.0
+Inuvik|Canada|68.35|-133.72|CST6
+Iqaluit|Canada|63.73|-68.47|EST5EDT,M3.2.0,M11.1.0
+Irkutsk|Russia|52.27|104.33|<+08>-8
+Islamabad|Pakistan|33.69|73.05|PKT-5
+Istanbul|Turkey|41.02|28.97|<+03>-3
+Jakarta|Indonesia|-6.17|106.80|WIB-7
+Jamaica|Jamaica|17.97|-76.79|EST5
+Jayapura|Indonesia|-2.53|140.70|WIT-9
+Jeddah|Saudi Arabia|21.49|39.19|<+03>-3
+Jerusalem|Israel|31.78|35.22|IST-2IDT,M3.4.4/26,M10.5.0
+Johannesburg|South Africa|-26.25|28.00|SAST-2
+Juba|South Sudan|4.85|31.62|CAT-2
+Jujuy|Argentina|-24.18|-65.30|<-03>3
+Juneau|United States|58.30|-134.42|AKST9AKDT,M3.2.0,M11.1.0
+Kabul|Afghanistan|34.52|69.20|<+0430>-4:30
+Kaliningrad|Russia|54.72|20.50|EET-2
+Kamchatka|Russia|53.02|158.65|<+12>-12
+Kampala|Uganda|0.35|32.58|EAT-3
+Kanton|Kiribati|-2.78|-171.72|<+13>-13
+Karachi|Pakistan|24.87|67.05|PKT-5
+Kathmandu|Nepal|27.72|85.32|<+0545>-5:45
+Khandyga|Russia|62.66|135.55|<+09>-9
+Khartoum|Sudan|15.60|32.53|CAT-2
+Kigali|Rwanda|-1.94|30.06|CAT-2
+Kingston|Jamaica|17.97|-76.79|EST5
+Kinshasa|Congo (Dem. Rep.)|-4.44|15.27|WAT-1
+Kiritimati|Kiribati|1.87|-157.33|<+14>-14
+Kirov|Russia|58.60|49.65|MSK-3
+Knox|United States|41.30|-86.62|CST6CDT,M3.2.0,M11.1.0
+Kolkata|India|22.53|88.37|IST-5:30
+Kosrae|Micronesia|5.32|162.98|<+11>-11
+Krakow|Poland|50.06|19.94|CET-1CEST,M3.5.0,M10.5.0/3
+Krasnoyarsk|Russia|56.02|92.83|<+07>-7
+Kuala Lumpur|Malaysia|3.14|101.69|<+08>-8
+Kuching|Malaysia|1.55|110.33|<+08>-8
+Kuwait City|Kuwait|29.38|47.98|<+03>-3
+Kwajalein|Marshall Islands|9.08|167.33|<+12>-12
+Kyiv|Ukraine|50.43|30.52|EET-2EEST,M3.5.0/3,M10.5.0/4
+La Paz|Bolivia|-16.50|-68.15|<-04>4
+La Rioja|Argentina|-29.43|-66.85|<-03>3
+Lagos|Nigeria|6.45|3.40|WAT-1
+Lahore|Pakistan|31.55|74.34|PKT-5
+Las Vegas|United States|36.17|-115.14|PST8PDT,M3.2.0,M11.1.0
+Libreville|Gabon|0.39|9.45|WAT-1
+Lima|Peru|-12.05|-77.05|<-05>5
+Lindeman|Australia|-20.27|149.00|AEST-10
+Lisbon|Portugal|38.72|-9.13|WET0WEST,M3.5.0/1,M10.5.0
+Ljubljana|Slovenia|46.06|14.51|CET-1CEST,M3.5.0,M10.5.0/3
+Lome|Togo|6.13|1.22|GMT0
+London|Britain (UK)|51.51|-0.13|GMT0BST,M3.5.0/1,M10.5.0
+Lord Howe|Australia|-31.55|159.08|<+1030>-10:30<+11>-11,M10.1.0,M4.1.0
+Los Angeles|United States|34.05|-118.24|PST8PDT,M3.2.0,M11.1.0
+Louisville|United States|38.25|-85.76|EST5EDT,M3.2.0,M11.1.0
+Luanda|Angola|-8.84|13.23|WAT-1
+Lusaka|Zambia|-15.39|28.32|CAT-2
+Luxembourg|Luxembourg|49.61|6.13|CET-1CEST,M3.5.0,M10.5.0/3
+Lyon|France|45.76|4.84|CET-1CEST,M3.5.0,M10.5.0/3
+Macau|Macau|22.20|113.54|CST-8
+Maceio|Brazil|-9.67|-35.72|<-03>3
+Madeira|Portugal|32.63|-16.90|WET0WEST,M3.5.0/1,M10.5.0
+Madrid|Spain|40.40|-3.68|CET-1CEST,M3.5.0,M10.5.0/3
+Magadan|Russia|59.57|150.80|<+11>-11
+Makassar|Indonesia|-5.12|119.40|WITA-8
+Maldives|Maldives|4.17|73.50|<+05>-5
+Male|Maldives|4.18|73.51|<+05>-5
+Malta|Malta|35.90|14.52|CET-1CEST,M3.5.0,M10.5.0/3
+Managua|Nicaragua|12.15|-86.28|CST6
+Manama|Bahrain|26.23|50.59|<+03>-3
+Manaus|Brazil|-3.13|-60.02|<-04>4
+Manchester|Britain (UK)|53.48|-2.24|GMT0BST,M3.5.0/1,M10.5.0
+Manila|Philippines|14.59|120.97|PST-8
+Maputo|Mozambique|-25.97|32.58|CAT-2
+Marengo|United States|38.38|-86.34|EST5EDT,M3.2.0,M11.1.0
+Marquesas|French Polynesia|-9.00|-139.50|<-0930>9:30
+Marseille|France|43.30|5.37|CET-1CEST,M3.5.0,M10.5.0/3
+Martinique|Martinique|14.60|-61.08|AST4
+Maseru|Lesotho|-29.32|27.48|SAST-2
+Matamoros|Mexico|25.83|-97.50|CST6CDT,M3.2.0,M11.1.0
+Mauritius|Mauritius|-20.17|57.50|<+04>-4
+Mazatlan|Mexico|23.22|-106.42|MST7
+Mbabane|Eswatini (Swaziland)|-26.31|31.14|SAST-2
+Mecca|Saudi Arabia|21.39|39.86|<+03>-3
+Medellin|Colombia|6.25|-75.56|<-05>5
+Melbourne|Australia|-37.82|144.97|AEST-10AEDT,M10.1.0,M4.1.0/3
+Mendoza|Argentina|-32.88|-68.82|<-03>3
+Menominee|United States|45.11|-87.61|CST6CDT,M3.2.0,M11.1.0
+Merida|Mexico|20.97|-89.62|CST6
+Metlakatla|United States|55.13|-131.58|AKST9AKDT,M3.2.0,M11.1.0
+Mexico City|Mexico|19.40|-99.15|CST6
+Miami|United States|25.76|-80.19|EST5EDT,M3.2.0,M11.1.0
+Milan|Italy|45.46|9.19|CET-1CEST,M3.5.0,M10.5.0/3
+Minneapolis|United States|44.98|-93.27|CST6CDT,M3.2.0,M11.1.0
+Minsk|Belarus|53.90|27.57|<+03>-3
+Miquelon|St Pierre & Miquelon|47.05|-56.33|<-03>3<-02>,M3.2.0,M11.1.0
+Mogadishu|Somalia|2.05|45.32|EAT-3
+Monaco|Monaco|43.73|7.42|CET-1CEST,M3.5.0,M10.5.0/3
+Moncton|Canada|46.10|-64.78|AST4ADT,M3.2.0,M11.1.0
+Monrovia|Liberia|6.30|-10.78|GMT0
+Monterrey|Mexico|25.67|-100.32|CST6
+Montevideo|Uruguay|-34.91|-56.21|<-03>3
+Monticello|United States|36.83|-84.85|EST5EDT,M3.2.0,M11.1.0
+Montreal|Canada|45.50|-73.57|EST5EDT,M3.2.0,M11.1.0
+Moscow|Russia|55.76|37.62|MSK-3
+Mumbai|India|19.08|72.88|IST-5:30
+Munich|Germany|48.14|11.58|CET-1CEST,M3.5.0,M10.5.0/3
+Muscat|Oman|23.59|58.41|<+04>-4
+Nairobi|Kenya|-1.28|36.82|EAT-3
+Naples|Italy|40.85|14.27|CET-1CEST,M3.5.0,M10.5.0/3
+Nassau|Bahamas|25.05|-77.35|EST5EDT,M3.2.0,M11.1.0
+Nauru|Nauru|-0.52|166.92|<+12>-12
+Ndjamena|Chad|12.12|15.05|WAT-1
+New Salem|United States|46.84|-101.41|CST6CDT,M3.2.0,M11.1.0
+New York|United States|40.71|-74.01|EST5EDT,M3.2.0,M11.1.0
+Niamey|Niger|13.51|2.11|WAT-1
+Nicosia|Cyprus|35.17|33.37|EET-2EEST,M3.5.0/3,M10.5.0/4
+Niue|Niue|-19.02|-169.92|<-11>11
+Nome|United States|64.50|-165.41|AKST9AKDT,M3.2.0,M11.1.0
+Norfolk|Norfolk Island|-29.05|167.97|<+11>-11<+12>,M10.1.0,M4.1.0/3
+Noronha|Brazil|-3.85|-32.42|<-02>2
+Nouakchott|Mauritania|18.09|-15.98|GMT0
+Noumea|New Caledonia|-22.27|166.45|<+11>-11
+Novokuznetsk|Russia|53.75|87.12|<+07>-7
+Novosibirsk|Russia|55.03|82.92|<+07>-7
+Nuuk|Greenland|64.18|-51.73|<-02>2<-01>,M3.5.0/-1,M10.5.0/0
+Ojinaga|Mexico|29.57|-104.42|CST6CDT,M3.2.0,M11.1.0
+Omsk|Russia|55.00|73.40|<+06>-6
+Oral|Kazakhstan|51.22|51.35|<+05>-5
+Oranjestad|Aruba|12.52|-70.03|AST4
+Osaka|Japan|34.69|135.50|JST-9
+Oslo|Norway|59.91|10.75|CET-1CEST,M3.5.0,M10.5.0/3
+Ottawa|Canada|45.42|-75.70|EST5EDT,M3.2.0,M11.1.0
+Ouagadougou|Burkina Faso|12.37|-1.52|GMT0
+Pago Pago|Samoa (American)|-14.27|-170.70|SST11
+Palau|Palau|7.33|134.48|<+09>-9
+Panama|Panama|8.97|-79.53|EST5
+Paramaribo|Suriname|5.83|-55.17|<-03>3
+Paris|France|48.87|2.33|CET-1CEST,M3.5.0,M10.5.0/3
+Perth|Australia|-31.95|115.85|AWST-8
+Petersburg|United States|38.49|-87.28|EST5EDT,M3.2.0,M11.1.0
+Philadelphia|United States|39.95|-75.17|EST5EDT,M3.2.0,M11.1.0
+Phnom Penh|Cambodia|11.56|104.92|<+07>-7
+Phoenix|United States|33.45|-112.07|MST7
+Pitcairn|Pitcairn|-25.07|-130.08|<-08>8
+Podgorica|Montenegro|42.44|19.26|CET-1CEST,M3.5.0,M10.5.0/3
+Pontianak|Indonesia|-0.03|109.33|WIB-7
+Port Moresby|Papua New Guinea|-9.50|147.17|<+10>-10
+Port of Spain|Trinidad & Tobago|10.65|-61.52|AST4
+Port-au-Prince|Haiti|18.53|-72.33|EST5EDT,M3.2.0,M11.1.0
+Porto|Portugal|41.15|-8.61|WET0WEST,M3.5.0/1,M10.5.0
+Porto Velho|Brazil|-8.77|-63.90|<-04>4
+Prague|Czech Republic|50.08|14.43|CET-1CEST,M3.5.0,M10.5.0/3
+Puerto Rico|Puerto Rico|18.47|-66.11|AST4
+Punta Arenas|Chile|-53.15|-70.92|<-03>3
+Pyongyang|Korea (North)|39.02|125.75|KST-9
+Qatar|Qatar|25.28|51.53|<+03>-3
+Qostanay|Kazakhstan|53.20|63.62|<+05>-5
+Quito|Ecuador|-0.18|-78.47|<-05>5
+Qyzylorda|Kazakhstan|44.80|65.47|<+05>-5
+Rankin Inlet|Canada|62.82|-92.08|CST6CDT,M3.2.0,M11.1.0
+Rarotonga|Cook Islands|-21.23|-159.77|<-10>10
+Recife|Brazil|-8.05|-34.90|<-03>3
+Regina|Canada|50.40|-104.65|CST6
+Resolute|Canada|74.70|-94.83|CST6CDT,M3.2.0,M11.1.0
+Reykjavik|Iceland|64.15|-21.94|GMT0
+Riga|Latvia|56.95|24.10|EET-2EEST,M3.5.0/3,M10.5.0/4
+Rio Branco|Brazil|-9.97|-67.80|<-05>5
+Rio Gallegos|Argentina|-51.63|-69.22|<-03>3
+Rio de Janeiro|Brazil|-22.91|-43.17|<-03>3
+Riyadh|Saudi Arabia|24.63|46.72|<+03>-3
+Rome|Italy|41.90|12.48|CET-1CEST,M3.5.0,M10.5.0/3
+Rotterdam|Netherlands|51.92|4.48|CET-1CEST,M3.5.0,M10.5.0/3
+Saint Petersburg|Russia|59.93|30.34|MSK-3
+Sakhalin|Russia|46.97|142.70|<+11>-11
+Salt Lake City|United States|40.76|-111.89|MST7MDT,M3.2.0,M11.1.0
+Salta|Argentina|-24.78|-65.42|<-03>3
+Samara|Russia|53.20|50.15|<+04>-4
+Samarkand|Uzbekistan|39.67|66.80|<+05>-5
+San Diego|United States|32.72|-117.16|PST8PDT,M3.2.0,M11.1.0
+San Francisco|United States|37.77|-122.42|PST8PDT,M3.2.0,M11.1.0
+San Juan|Argentina|-31.53|-68.52|<-03>3
+San Luis|Argentina|-33.32|-66.35|<-03>3
+San Marino|San Marino|43.94|12.45|CET-1CEST,M3.5.0,M10.5.0/3
+Sanaa|Yemen|15.37|44.19|<+03>-3
+Santarem|Brazil|-2.43|-54.87|<-03>3
+Santiago|Chile|-33.45|-70.67|<-04>4<-03>,M9.1.6/24,M4.1.6/24
+Santo Domingo|Dominican Republic|18.47|-69.90|AST4
+Sao Paulo|Brazil|-23.53|-46.62|<-03>3
+Sao Tome|Sao Tome & Principe|0.33|6.73|GMT0
+Sapporo|Japan|43.06|141.35|JST-9
+Sarajevo|Bosnia & Herzegovina|43.86|18.41|CET-1CEST,M3.5.0,M10.5.0/3
+Saratov|Russia|51.57|46.03|<+04>-4
+Scoresbysund|Greenland|70.48|-21.97|<-02>2<-01>,M3.5.0/-1,M10.5.0/0
+Seattle|United States|47.61|-122.33|PST8PDT,M3.2.0,M11.1.0
+Seoul|Korea (South)|37.55|126.97|KST-9
+Seville|Spain|37.39|-5.98|CET-1CEST,M3.5.0,M10.5.0/3
+Shanghai|China|31.23|121.47|CST-8
+Shenzhen|China|22.54|114.06|CST-8
+Simferopol|Russia|44.95|34.10|MSK-3
+Singapore|Singapore|1.28|103.85|<+08>-8
+Sitka|United States|57.18|-135.30|AKST9AKDT,M3.2.0,M11.1.0
+Skopje|North Macedonia|42.00|21.43|CET-1CEST,M3.5.0,M10.5.0/3
+Sofia|Bulgaria|42.68|23.32|EET-2EEST,M3.5.0/3,M10.5.0/4
+South Georgia|South Georgia & the South Sandwich Islands|-54.27|-36.53|<-02>2
+Srednekolymsk|Russia|67.47|153.72|<+11>-11
+St Johns|Canada|47.57|-52.72|NST3:30NDT,M3.2.0,M11.1.0
+Stanley|Falkland Islands|-51.70|-57.85|<-03>3
+Stockholm|Sweden|59.33|18.07|CET-1CEST,M3.5.0,M10.5.0/3
+Stuttgart|Germany|48.78|9.18|CET-1CEST,M3.5.0,M10.5.0/3
+Surabaya|Indonesia|-7.26|112.75|WIB-7
+Swift Current|Canada|50.28|-107.83|CST6
+Sydney|Australia|-33.87|151.22|AEST-10AEDT,M10.1.0,M4.1.0/3
+Tahiti|French Polynesia|-17.53|-149.57|<-10>10
+Taipei|Taiwan|25.05|121.50|CST-8
+Tallinn|Estonia|59.42|24.75|EET-2EEST,M3.5.0/3,M10.5.0/4
+Tarawa|Kiribati|1.42|173.00|<+12>-12
+Tashkent|Uzbekistan|41.33|69.30|<+05>-5
+Tbilisi|Georgia|41.72|44.82|<+04>-4
+Tegucigalpa|Honduras|14.10|-87.22|CST6
+Tehran|Iran|35.67|51.43|<+0330>-3:30
+Tel Aviv|Israel|32.09|34.78|IST-2IDT,M3.4.4/26,M10.5.0
+Tell City|United States|37.95|-86.76|CST6CDT,M3.2.0,M11.1.0
+The Hague|Netherlands|52.08|4.31|CET-1CEST,M3.5.0,M10.5.0/3
+Thimphu|Bhutan|27.47|89.65|<+06>-6
+Thule|Greenland|76.57|-68.78|AST4ADT,M3.2.0,M11.1.0
+Tijuana|Mexico|32.53|-117.02|PST8PDT,M3.2.0,M11.1.0
+Tirana|Albania|41.33|19.82|CET-1CEST,M3.5.0,M10.5.0/3
+Tirane|Albania|41.33|19.83|CET-1CEST,M3.5.0,M10.5.0/3
+Tokyo|Japan|35.65|139.74|JST-9
+Tomsk|Russia|56.50|84.97|<+07>-7
+Tongatapu|Tonga|-21.13|-175.20|<+13>-13
+Toronto|Canada|43.65|-79.38|EST5EDT,M3.2.0,M11.1.0
+Toulouse|France|43.60|1.44|CET-1CEST,M3.5.0,M10.5.0/3
+Tripoli|Libya|32.90|13.18|EET-2
+Tucuman|Argentina|-26.82|-65.22|<-03>3
+Tunis|Tunisia|36.80|10.18|CET-1
+Ulaanbaatar|Mongolia|47.92|106.88|<+08>-8
+Ulyanovsk|Russia|54.33|48.40|<+04>-4
+Urumqi|China|43.80|87.58|<+06>-6
+Ushuaia|Argentina|-54.80|-68.30|<-03>3
+Ust-Nera|Russia|64.56|143.23|<+10>-10
+Utrecht|Netherlands|52.09|5.12|CET-1CEST,M3.5.0,M10.5.0/3
+Vaduz|Liechtenstein|47.14|9.52|CET-1CEST,M3.5.0,M10.5.0/3
+Valencia|Spain|39.47|-0.38|CET-1CEST,M3.5.0,M10.5.0/3
+Vancouver|Canada|49.27|-123.12|MST7
+Vevay|United States|38.75|-85.07|EST5EDT,M3.2.0,M11.1.0
+Vienna|Austria|48.22|16.33|CET-1CEST,M3.5.0,M10.5.0/3
+Vientiane|Laos|17.98|102.63|<+07>-7
+Vilnius|Lithuania|54.68|25.32|EET-2EEST,M3.5.0/3,M10.5.0/4
+Vincennes|United States|38.68|-87.53|EST5EDT,M3.2.0,M11.1.0
+Vladivostok|Russia|43.17|131.93|<+10>-10
+Volgograd|Russia|48.73|44.42|MSK-3
+Warsaw|Poland|52.25|21.00|CET-1CEST,M3.5.0,M10.5.0/3
+Washington|United States|38.91|-77.04|EST5EDT,M3.2.0,M11.1.0
+Wellington|New Zealand|-41.29|174.78|NZST-12NZDT,M9.5.0,M4.1.0/3
+Whitehorse|Canada|60.72|-135.05|MST7
+Willemstad|Curaçao|12.11|-68.93|AST4
+Winamac|United States|41.05|-86.60|EST5EDT,M3.2.0,M11.1.0
+Windhoek|Namibia|-22.57|17.10|CAT-2
+Winnipeg|Canada|49.88|-97.15|EST5
+Wuhan|China|30.59|114.31|CST-8
+Yakutat|United States|59.55|-139.73|AKST9AKDT,M3.2.0,M11.1.0
+Yakutsk|Russia|62.00|129.67|<+09>-9
+Yangon|Myanmar (Burma)|16.78|96.17|<+0630>-6:30
+Yekaterinburg|Russia|56.85|60.60|<+05>-5
+Yerevan|Armenia|40.18|44.50|<+04>-4
+Zagreb|Croatia|45.81|15.98|CET-1CEST,M3.5.0,M10.5.0/3
+Zurich|Switzerland|47.38|8.53|CET-1CEST,M3.5.0,M10.5.0/3

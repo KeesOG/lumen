@@ -1,0 +1,10 @@
+[package]
+name = "place"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's cities (D138): where each is and its time zone's rule of today, from the public-domain tz database. Written for Lumen."
+
+[lints]
+workspace = true

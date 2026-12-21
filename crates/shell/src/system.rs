@@ -104,6 +104,11 @@ pub enum Page {
     /// Developer mode on: the computers asking and allowed.
     Developer,
     About,
+    /// The owner's city (D138): what is typed and its keyboard; the cities found are below the field.
+    Place {
+        text: String,
+        keyboard: crate::keyboard::Keyboard,
+    },
     /// Phone health (D111): the verdict, the protections and the system's numbers; one protection in depth.
     Health,
     HealthItem(health::Fact),
@@ -112,11 +117,12 @@ pub enum Page {
 impl Page {
     /// Which page it is, for tests.
     #[cfg(test)]
-    fn clone_kind(&self) -> &'static str {
+    pub(crate) fn clone_kind(&self) -> &'static str {
         match self {
             Page::Main => "main",
             Page::Health => "health",
             Page::HealthItem(_) => "health-item",
+            Page::Place { .. } => "place",
             _ => "other",
         }
     }
@@ -164,6 +170,10 @@ pub const LOCK_PAD: u64 = 5100;
 pub const SETTINGS: u64 = 5200;
 pub const SETTINGS_PAD: u64 = 5300;
 pub const SETTINGS_ROW: u64 = 5400;
+/// The Place page: its field, its keyboard's sheet, its list, then a row per city found.
+pub const PLACE: u64 = 5450;
+/// The most cities shown for what is typed.
+pub const PLACE_MOST: usize = 12;
 
 /// What a request answered as a line for the pad, and the wait it asks for.
 fn wrong_line(r: &pinproto::Reply) -> String {
@@ -342,6 +352,7 @@ impl Home {
                         s.page = Page::About;
                         s.spark = 0;
                     }
+                    6 => s.page = Page::Place { text: String::new(), keyboard: Default::default() },
                     5 => {
                         // Asked anew each time: the report is what holds now, not what held at the last look.
                         s.page = Page::Health;
@@ -349,6 +360,10 @@ impl Home {
                     }
                     _ => {}
                 }
+            }
+            Msg::PlacePick(i) => {
+                self.taps += 1;
+                self.pick_place(*i);
             }
             Msg::AboutTap => {
                 self.taps += 1;
@@ -731,6 +746,7 @@ impl Home {
             Page::ChangePin { .. } => ("Change PIN", "Cancel"),
             Page::DevPin | Page::Developer => ("Developer mode", "Back"),
             Page::About => ("About", "Back"),
+            Page::Place { .. } => ("Place", "Back"),
             Page::Health => ("Phone health", "Back"),
             Page::HealthItem(_) => ("Protection", "Back"),
         };
@@ -800,6 +816,11 @@ impl Home {
                     items.push(line(1, "Change PIN".into(), pin.into(), Some(Msg::SettingsRow(1))));
                     items.push(line(2, "Developer mode".into(), dev, Some(Msg::SettingsRow(2))));
                 }
+                let place = match &self.city {
+                    Some(c) => format!("{}, {}", c.name, c.country),
+                    None => "Not set · the clock shows UTC".into(),
+                };
+                items.push(line(6, "Place".into(), place, Some(Msg::SettingsRow(6))));
                 items.push(line(5, "Phone health".into(), "Protection and system".into(), Some(Msg::SettingsRow(5))));
                 items.push(line(3, "About".into(), "This phone and its system".into(), Some(Msg::SettingsRow(3))));
                 if let Some(n) = &s.note {
@@ -890,15 +911,92 @@ impl Home {
                     });
                 }
             }
+            Page::Place { text: typed, .. } => {
+                let field_text = if typed.is_empty() {
+                    text("City or country".to_string(), &self.regular, size(TextRole::Subheading)).color(dim)
+                } else {
+                    text(typed.clone(), &self.regular, size(TextRole::Subheading)).color(ink)
+                };
+                let field = row(vec![field_text.width(Size::Grow(1.0))])
+                    .cross(Cross::Center)
+                    .padding_each(18.0, 4.0, 18.0, 4.0)
+                    .height(Size::Fixed(56.0));
+                items.push(self.pane(field, Radius::L, false).key(PLACE));
+                let found = place::search(typed, PLACE_MOST);
+                let say = |words: String| {
+                    text(words, &self.regular, size(TextRole::Label))
+                        .color(sky_dim)
+                        .width(Size::Grow(1.0))
+                        .key(PLACE + 3)
+                };
+                if typed.trim().is_empty() {
+                    let now = match &self.city {
+                        Some(c) => format!("Now: {}, {}. ", c.name, c.country),
+                        None => String::new(),
+                    };
+                    items.push(say(format!(
+                        "{now}Your city sets the clock and the light of the sky. It stays on this phone: nothing is \
+                         looked up or sent."
+                    )));
+                    items.push(spacer().grow(1.0));
+                } else if found.is_empty() {
+                    items.push(say("No such city in the list. A bigger one nearby gives the same time.".into()));
+                    items.push(spacer().grow(1.0));
+                } else {
+                    let rows = found
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| line(10 + i as u64, c.name.into(), c.country.into(), Some(Msg::PlacePick(i))))
+                        .collect();
+                    items.push(
+                        column(rows)
+                            .spacing(st.space(Space::S))
+                            .cross(Cross::Stretch)
+                            .scroll()
+                            .key(PLACE + 2)
+                            .grow(1.0),
+                    );
+                }
+            }
             Page::Health => items.push(self.health_page(s.health.as_ref())),
             Page::HealthItem(f) => items.push(self.health_item(*f, s.health.as_ref())),
         }
-        column(items)
-            .spacing(st.space(Space::M))
+        let page = column(items).spacing(st.space(Space::M)).cross(Cross::Stretch);
+        let Page::Place { text: typed, keyboard } = &s.page else {
+            return page.padding_each(18.0, 52.0, 18.0, 24.0).on_tap(Msg::Ignore).key(SETTINGS);
+        };
+        // The keyboard on its own raised sheet, as everywhere in the system; Enter takes the first city found.
+        let ready = !place::search(typed, 1).is_empty();
+        let keys = keyboard.view(st, &self.regular, &self.semibold, "Set", ready, Msg::Key);
+        let sheet = column(vec![keys])
             .cross(Cross::Stretch)
-            .padding_each(18.0, 52.0, 18.0, 24.0)
+            .padding_each(0.0, 10.0, 0.0, 10.0)
+            .fill(st.color(Role::SurfaceRaised), st.radius(Radius::Xl), st.elevation(style::Elevation::High))
+            .key(PLACE + 1);
+        column(vec![page.padding_each(18.0, 52.0, 18.0, 12.0).grow(1.0).key(PLACE + 4), sheet])
+            .cross(Cross::Stretch)
             .on_tap(Msg::Ignore)
             .key(SETTINGS)
+    }
+
+    /// A key of the Place page's keyboard: false when that page is not open (the key is another's).
+    pub(crate) fn place_key(&mut self, k: crate::keyboard::Key) -> bool {
+        let Some(Settings { page: Page::Place { text, keyboard }, .. }) = &mut self.settings else { return false };
+        if keyboard.press(k, text, 30) {
+            self.pick_place(0);
+        }
+        true
+    }
+
+    /// Takes the city at `i` among those found for what is typed, and goes back to Settings' first page. The
+    /// main loop sees the new city: it keeps it, and the clock and the sky follow.
+    fn pick_place(&mut self, i: usize) {
+        let Some(Settings { page, .. }) = &mut self.settings else { return };
+        let Page::Place { text, .. } = &*page else { return };
+        if let Some(c) = place::search(text, PLACE_MOST).get(i) {
+            self.city = Some(*c);
+            *page = Page::Main;
+        }
     }
 }
 

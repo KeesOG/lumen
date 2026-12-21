@@ -460,8 +460,9 @@ pub const TABLE: &[Spec] = &[
             syscalls: SHELL_CALLS,
             starts_programs: false,
             access: &[Access::Graphics, Access::Input, Access::Light, Access::Sleep, Access::CpuFloor, Access::Vibrate],
-            // Its `lum shot` socket, for root alone (shotproto).
-            dirs: &[("/dev/lumen/shell", 0o700)],
+            // Its `lum shot` socket, for root alone (shotproto); the owner's choices it keeps (D138: the city) on
+            // encrypted /data, its alone.
+            dirs: &[("/dev/lumen/shell", 0o700), ("/data/lumen/shell", 0o700)],
         }),
     },
 ];

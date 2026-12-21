@@ -984,3 +984,11 @@ second or in a touch's first 75 ms. A recorded slow scroll comes out under half 
 reports themselves, no panel is named. `lum swipe … fits` imitates such a panel. Not chosen: a low-pass or a
 speed-adaptive (one-euro) filter (30 to 90 px behind for the same evenness), a predictor (overshoots a finger
 that stops).
+
+**D138 · 2026-12-21 · The owner picks a city: it sets the clock's time zone and the sky's sun (completes D128).**
+Maintainer chose it as a prompt. Settings gets a Place page with a built-in, searchable list of cities (name,
+latitude, longitude, time zone with its summer-time rule). One pick gives the clock its local time and the sky
+the real sun there (D128). No network and no location permission; the list and the rules are Lumen's own data
+(D14), today's rules only (a rule that changes comes with an update). Until a city is picked the clock is UTC
+and the sky keeps its night. Not chosen: a time zone alone with the sun guessed from it (an hour off at a
+zone's edges); typed coordinates.

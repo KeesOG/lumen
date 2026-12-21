@@ -181,6 +181,8 @@ pub struct Home {
     pub style: style::Style,
     /// The same style, dark: what is drawn over the wallpaper, which is dark in both modes.
     pub night: style::Style,
+    /// The owner's city (D138): the clock's time zone and the sky's sun. None until picked: UTC and night.
+    pub city: Option<place::City>,
     pub regular: FontRef,
     pub semibold: FontRef,
     pub clock: String,
@@ -776,6 +778,8 @@ pub enum Msg {
     SettingsOpen,
     SettingsBack,
     SettingsRow(usize),
+    /// Settings' Place page (D138): a found city tapped (its place among those found).
+    PlacePick(usize),
     /// Phone health (D111): a protection's row tapped (its place in `health::Fact::ALL`).
     HealthRow(usize),
     /// About: the system's own line tapped (several in a row light it up).
@@ -943,6 +947,7 @@ impl App for Home {
                     self.join = Some(JoinSheet { name: n.name.clone(), ..Default::default() });
                 }
             }
+            Msg::Key(k) if self.place_key(k) => {}
             Msg::Key(k) if self.join.is_none() => {
                 let Some(s) = &mut self.search else { return };
                 // Enter opens the first app found.
@@ -994,6 +999,7 @@ impl App for Home {
             | Msg::SettingsOpen
             | Msg::SettingsBack
             | Msg::SettingsRow(_)
+            | Msg::PlacePick(_)
             | Msg::HealthRow(_)
             | Msg::AboutTap
             | Msg::Allow(_)
@@ -1362,6 +1368,7 @@ pub(crate) mod tests {
             choices: style::Choices::default(),
             style: style::Style::default(),
             night: style::Style::default(),
+            city: None,
             regular: f(),
             semibold: f(),
             clock: String::new(),
@@ -1606,6 +1613,47 @@ pub(crate) mod tests {
         assert!(h.shade() < 1.0);
         h.update(Msg::SettingsRow(4));
         assert_eq!((h.style.dark, h.style.color(Role::Background)), (true, dark));
+    }
+
+    /// The owner's city (D138): typed on the Place page, taken by its row or by Enter; the keys go to that page
+    /// alone while it is open, and a page with nothing found takes nothing.
+    #[test]
+    fn settings_place_takes_a_city_by_its_row_or_by_enter() {
+        use crate::keyboard::Key;
+        let mut h = home();
+        h.tiles = tiles(&[], &[], &[], false);
+        h.update(Msg::Open(h.tiles.len() - 1));
+        let kind = |h: &Home| h.settings.as_ref().map(|s| s.page.clone_kind());
+        let typed = |h: &mut Home, t: &str| t.chars().for_each(|c| h.update(Msg::Key(Key::Char(c))));
+        h.update(Msg::SettingsRow(6));
+        assert_eq!((kind(&h), h.city), (Some("place"), None));
+        // Nothing typed, or no such city: Enter and a row that is not there take nothing.
+        h.update(Msg::Key(Key::Enter));
+        typed(&mut h, "qqq");
+        h.update(Msg::Key(Key::Enter));
+        h.update(Msg::PlacePick(3));
+        assert_eq!((kind(&h), h.city), (Some("place"), None));
+        // The keys were the page's own: the library's search got none.
+        assert!(h.search.is_none());
+        (0..3).for_each(|_| h.update(Msg::Key(Key::Back)));
+        typed(&mut h, "tok");
+        h.update(Msg::Key(Key::Enter));
+        assert_eq!((kind(&h), h.city.map(|c| c.name)), (Some("main"), Some("Tokyo")));
+        // Again, by a row: the second city found for "san".
+        h.update(Msg::SettingsRow(6));
+        typed(&mut h, "san");
+        let second = place::search("san", 2)[1];
+        h.update(Msg::PlacePick(1));
+        assert_eq!((kind(&h), h.city), (Some("main"), Some(second)));
+        // Back leaves the city as it was.
+        h.update(Msg::SettingsRow(6));
+        typed(&mut h, "lim");
+        h.update(Msg::SettingsBack);
+        assert_eq!((kind(&h), h.city), (Some("main"), Some(second)));
+        // With Settings shut a row's message does nothing.
+        h.update(Msg::SettingsBack);
+        h.update(Msg::PlacePick(0));
+        assert_eq!(h.city, Some(second));
     }
 
     #[test]

@@ -29,6 +29,7 @@ text = { path = "../text" }
 wifiproto = { path = "../wifiproto" }
 health = { path = "../health" }
 pinproto = { path = "../pinproto" }
+place = { path = "../place" }
 lumicon = { path = "../lumicon" }
 style = { path = "../style" }
 ui = { path = "../ui" }

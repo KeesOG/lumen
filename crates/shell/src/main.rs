@@ -47,6 +47,8 @@ struct Args {
     /// `--place LAT,LON`: where the phone is, for the sky's sun (D128; dev, until the owner can give it in
     /// Settings).
     place: Option<shell::sun::Place>,
+    /// `--city NAME`: the owner's city as if picked in Settings (shots).
+    city: Option<place::City>,
     /// `--sun DEGREES[,rising]`: the sun at that height whatever the time (shots).
     sun: Option<shell::sun::Light>,
     apps: Vec<(String, String)>,
@@ -830,6 +832,7 @@ fn args() -> Result<Args, String> {
         glass_lite: false,
         tilt: None,
         place: None,
+        city: None,
         sun: None,
         apps: vec![],
         icons: vec![],
@@ -887,6 +890,10 @@ fn args() -> Result<Args, String> {
             }
             "--place" => {
                 a.place = Some(shell::sun::Place::parse(&next()?).ok_or("--place LAT,LON")?);
+                i += 1;
+            }
+            "--city" => {
+                a.city = Some(*place::search(&next()?, 1).first().ok_or("--city: no such city")?);
                 i += 1;
             }
             "--sun" => {
@@ -1051,7 +1058,7 @@ fn run(a: Args) -> Result<(), String> {
     };
     println!("input    {}", input.name());
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    println!("clock    {wall:.3} s since 1970 (UTC), {}", shell::clock().0);
+    println!("clock    {wall:.3} s since 1970 (UTC), {}", shell::clock(None).0);
     // The battery (D67): read now, again whenever the kernel reports a power supply change, and each minute.
     if let Some(choices) = a.look {
         ui.with(|h| h.set_look(&choices));
@@ -1204,6 +1211,16 @@ fn run(a: Args) -> Result<(), String> {
     // How long the pacer held the frame back (ns).
     let mut held_ns = 0u64;
     let mut minute = String::new();
+    // The owner's city (D138): the one kept from an earlier pick; kept again whenever Settings changes it.
+    let mut city = match a.host {
+        true => a.city,
+        false => a.city.or_else(|| place::City::from_saved(&std::fs::read_to_string(shell::PLACE_FILE).ok()?)),
+    };
+    ui.with(|h| h.city = city);
+    match &city {
+        Some(c) => println!("place    {} (clock {:+} s from UTC)", c.name, c.offset(wall as i64)),
+        None => println!("place    not set: the clock shows UTC, the sky night"),
+    }
     // The input stack says when it has opened the script's touchscreen; the script starts touching after that.
     let (seen_tx, seen_rx) = channel::<()>();
     let mut seen_rx = Some(seen_rx);
@@ -1263,12 +1280,26 @@ fn run(a: Args) -> Result<(), String> {
         // The wall clock: rebuilt when the minute changes.
         // A new minute: the battery is read again too (a driver that changes it without an event still shows).
         let ticked = shell::tick_clock(&mut ui, &mut minute);
+        let moved = ui.app.city != city;
+        if moved {
+            city = ui.app.city;
+            // One short write in place (the shell may not rename files): a torn one reads as no city.
+            if let (Some(c), false) = (&city, a.host)
+                && let Err(e) = std::fs::write(shell::PLACE_FILE, c.saved())
+            {
+                println!("place    not kept: {e}");
+            }
+            if let Some(c) = &city {
+                println!("place    {}", c.name);
+            }
+        }
         // The sky's sun (D128), once a minute: where it stands at the owner's place; with no place, night.
-        if (ticked || sun_light.is_none())
+        if (ticked || moved || sun_light.is_none())
             && let Some(b) = &mut sky
         {
             let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let l = a.sun.or(a.place.map(|p| shell::sun::light(unix as i64, p))).unwrap_or(shell::sun::NIGHT);
+            let at = a.place.or(city.map(|c| shell::sun::Place { lat: c.lat, lon: c.lon }));
+            let l = a.sun.or(at.map(|p| shell::sun::light(unix as i64, p))).unwrap_or(shell::sun::NIGHT);
             if sun_light != Some(l) {
                 sun_light = Some(l);
                 b.live.set_light(l);
@@ -1858,6 +1889,12 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
                     "change-pin" => h.update(Msg::SettingsRow(1)),
                     "developer" => h.update(Msg::SettingsRow(2)),
                     "about" => h.update(Msg::SettingsRow(3)),
+                    "place" | "place-found" => {
+                        h.update(Msg::SettingsRow(6));
+                        if what == "place-found" {
+                            "san".chars().for_each(|c| h.update(Msg::Key(shell::keyboard::Key::Char(c))));
+                        }
+                    }
                     "about-lit" => {
                         h.update(Msg::SettingsRow(3));
                         (0..8).for_each(|_| h.update(Msg::AboutTap));
@@ -1877,8 +1914,8 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
         h.pin_ask = None;
     });
     match what {
-        "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" | "about-lit" | "health"
-        | "health-item" | "first-wifi" | "first-ready" | "try" | "try-end" | "try-settings" => Ok(()),
+        "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" | "about-lit" | "health" | "place"
+        | "place-found" | "health-item" | "first-wifi" | "first-ready" | "try" | "try-end" | "try-settings" => Ok(()),
         w => Err(format!("--show: no screen {w}")),
     }
 }
