@@ -229,6 +229,9 @@ pub enum Paint {
     Sky(Box<Sky>),
     /// A rounded card: fill, corner radius, elevation (its soft shadow below it, Beautiful mode only).
     Card { color: [f32; 4], radius: f32, elevation: f32 },
+    /// A flat colour over the layer's box: no sheen and no lit rim, which belong to a thing (a card). What dims
+    /// the screen behind a sheet or the lock is a wash: as a card it had a bright frame at the screen's edges.
+    Wash { color: [f32; 4] },
     /// The soft shadow of a rounded box of the layer's size, as its own layer (Beautiful mode only): placed under
     /// a card, its offset and opacity animate elevation without repainting anything.
     Shadow { radius: f32, blur: f32 },

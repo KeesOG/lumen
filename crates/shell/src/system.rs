@@ -654,7 +654,7 @@ impl Home {
             .cross(Cross::Stretch)
             .padding_each(14.0, 44.0, 14.0, 26.0)
             // The wallpaper, dimmed (more behind the pad).
-            .fill(n.color_at(Role::Scrim, shade), 0.0, 0.0)
+            .wash(n.color_at(Role::Scrim, shade))
             .on_tap(Msg::LockTap)
             .on_drag(Msg::LockDrag)
             .key(LOCK)

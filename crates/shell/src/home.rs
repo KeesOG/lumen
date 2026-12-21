@@ -666,7 +666,7 @@ impl Home {
         column(vec![spacer().grow(1.0), sheet, spacer().grow(1.0)])
             .cross(Cross::Stretch)
             .padding_each(28.0, 0.0, 28.0, 0.0)
-            .fill(st.color(Role::Scrim), 0.0, 0.0)
+            .wash(st.color(Role::Scrim))
             .on_tap(Msg::Power(None))
             .key(POWER_SHADE)
     }

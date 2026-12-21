@@ -60,6 +60,12 @@ uniform vec2 u_org; uniform vec2 u_half; uniform float u_margin; uniform vec4 u_
 uniform vec3 u_lit;
 out vec4 o;
 float sd(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+// Half an 8-bit step of noise where the gloss is (as the sky has): a slow sheen on a big card shows no bands (the
+// lock screen's dimmed wallpaper had a faint line every 250 pixels).
+float nz(float fx) {
+  highp vec2 fc = gl_FragCoord.xy;
+  return (fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 * fx;
+}
 void main() {
   float r = u_re.x, e = u_re.y, fx = u_re.z;
   vec2 p = gl_FragCoord.xy - u_org - (u_half + u_margin);
@@ -71,7 +77,7 @@ void main() {
     // Light is added into the room a colour has left (a screen blend): a dark card gets its sheen, a light one
     // is not washed out to white.
     vec3 col = u_color.rgb + gloss * fx * (1.0 - u_color.rgb);
-    o = vec4(col * u_color.a, u_color.a);
+    o = vec4(col * u_color.a + nz(fx), u_color.a);
     return;
   }
   float d = sd(p, u_half, r);
@@ -85,7 +91,8 @@ void main() {
     float lit = (1.0 - smoothstep(0.0, 2.5, abs(d + 1.0))) * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0));
     float a = u_color.a;
     vec3 face = u_color.rgb + gloss * fx * (1.0 - u_color.rgb);
-    o = vec4(face * a * (1.0 - lit) + lit, a + lit - a * lit) * clamp(0.5 - d, 0.0, 1.0);
+    float cv = clamp(0.5 - d, 0.0, 1.0);
+    o = vec4(face * a * (1.0 - lit) + lit, a + lit - a * lit) * cv + vec4(vec3(nz(fx) * cv), 0.0);
     return;
   }
   float cov = clamp(0.5 - d, 0.0, 1.0) * u_color.a;
@@ -96,7 +103,7 @@ void main() {
   }
   float rim = 0.18 * (1.0 - smoothstep(0.0, 1.5, abs(d + 1.0)));
   vec3 col = u_color.rgb + (gloss + rim) * fx * (1.0 - u_color.rgb);
-  o = vec4(col * cov, cov) + vec4(0.0, 0.0, 0.0, sh) * (1.0 - cov);
+  o = vec4(col * cov + nz(fx) * clamp(0.5 - d, 0.0, 1.0), cov) + vec4(0.0, 0.0, 0.0, sh) * (1.0 - cov);
 }";
 
 /// A card's flat inside, painted apart from its edge: the face colour with its gloss, worked out per vertex (gloss is
@@ -114,9 +121,16 @@ void main() {
 
 const FS_FLAT: &str = "#version 300 es
 precision mediump float;
+uniform highp float u_fx;
 in vec4 v_col;
 out vec4 o;
-void main() { o = v_col; }";
+// Half an 8-bit step of noise where the gloss is (as the sky has): a slow sheen on a big card shows no bands (the
+// lock screen's dimmed wallpaper had a faint line every 250 pixels).
+float nz(float fx) {
+  highp vec2 fc = gl_FragCoord.xy;
+  return (fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 * fx;
+}
+void main() { o = vec4(v_col.rgb + nz(u_fx), v_col.a); }";
 
 const FS_SHADOW: &str = "#version 300 es
 precision mediump float;
@@ -1214,13 +1228,16 @@ impl Gles {
                         (gl.glUniform3f)(*bc, col[0], col[1], col[2]);
                     }
                 }
-                p @ (Paint::Card { .. } | Paint::Glass { .. }) => {
+                p @ (Paint::Card { .. } | Paint::Glass { .. } | Paint::Wash { .. }) => {
+                    // A wash is the card's flat face alone, with none of its effects.
+                    let fx = if matches!(p, Paint::Wash { .. }) { 0.0 } else { fx };
                     // A glass pane's cache is what it is where it cannot be glass. In Minimal mode: a card of its
                     // tint, opaque enough to read text on. In a group fading in or out (Beautiful mode): its tint as
                     // it is, see-through like the glass it stands for (an opaque one flashed near white while the
                     // home faded in after an unlock).
                     let (color, radius, elevation) = match p {
                         Paint::Card { color, radius, elevation } => (*color, *radius, *elevation),
+                        Paint::Wash { color } => (*color, 0.0, 0.0),
                         Paint::Glass { tint, radius, .. } => {
                             let a = if mode == Mode::Minimal { tint[3].max(0.85) } else { tint[3] };
                             ([tint[0], tint[1], tint[2], a], *radius, 0.0)

@@ -345,6 +345,44 @@ fn big_cards_painted_as_edge_ring_and_flat_inside_show_no_seam() {
     }
 }
 
+/// What dims the screen (the lock's wallpaper, the room behind a sheet) is a wash: the same everywhere, to the
+/// screen's edges. As a see-through card it had a lit frame 2 px wide at the edges and, from the card's sheen
+/// kept in 8 bits, a faint line every few hundred rows (seen on the phone's lock screen).
+#[test]
+fn a_wash_dims_evenly_to_its_edges_and_a_cards_sheen_shows_no_bands() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let grey = Paint::Backdrop { top: [0.5; 3], bottom: [0.5; 3], glows: vec![] };
+    let mut s = Scene::new(Mode::Beautiful);
+    s.add([0.0, 0.0], [W as f32, H as f32], grey.clone());
+    s.add([0.0, 0.0], [W as f32, H as f32], Paint::Wash { color: [0.0, 0.0, 0.0, 0.4] });
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    let mid = px(&shot, W / 2, H / 2);
+    assert!(near(mid, [77, 77, 77], 2), "{mid:?}");
+    for (x, y) in [(0, 0), (1, 300), (W - 1, 300), (180, 0), (180, 1), (180, H - 1), (W - 1, H - 1), (90, 500)] {
+        assert_eq!(px(&shot, x, y), mid, "a wash is one colour, at {x},{y} too");
+    }
+    // The same dimming as a card: its sheen runs from top to bottom. A row's mean never steps from the row
+    // above by more than the sheen itself climbs (well under one 8-bit level; unsmoothed it stepped by one).
+    let mut s = Scene::new(Mode::Beautiful);
+    s.add([0.0, 0.0], [W as f32, H as f32], grey);
+    s.add(
+        [-20.0, -20.0],
+        [W as f32 + 40.0, H as f32 + 40.0],
+        Paint::Card { color: [0.0, 0.0, 0.0, 0.4], radius: 0.0, elevation: 0.0 },
+    );
+    let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    let row = |y: u32| (0..W).map(|x| f64::from(px(&shot, x, y)[0])).sum::<f64>() / f64::from(W);
+    let rows: Vec<f64> = (0..H).map(row).collect();
+    assert!(rows[0] - rows[H as usize - 1] > 3.0, "the sheen is there: {} to {}", rows[0], rows[H as usize - 1]);
+    let step = rows.windows(2).map(|w| (w[0] - w[1]).abs()).fold(0.0, f64::max);
+    assert!(step < 0.35, "a band: rows step by {step}");
+}
+
 #[test]
 fn a_clipped_layer_shows_only_inside_its_clip() {
     let ctx = match Context::headless() {

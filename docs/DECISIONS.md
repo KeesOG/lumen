@@ -992,3 +992,20 @@ the real sun there (D128). No network and no location permission; the list and t
 (D14), today's rules only (a rule that changes comes with an update). Until a city is picked the clock is UTC
 and the sky keeps its night. Not chosen: a time zone alone with the sun guessed from it (an hour off at a
 zone's edges); typed coordinates.
+
+**D139 · 2026-12-21 · The app life cycle (settles D96; AUDIT FL5).** Maintainer chose each as a prompt.
+(1) *States.* An app is shown, hidden, frozen or ended. Leaving it hides it: it is told "you are hidden, save
+now", and a few seconds later it is frozen (no CPU, it can watch nothing). Coming back thaws it at once. When
+memory runs low the system ends the apps not used for longest; an ended app opens again from what it saved.
+(2) *Background work: named system jobs only.* An app asks the system for a kind of job (finish a transfer,
+play sound, an alarm at a time, stay connected for messages). The system runs and limits each job; there is no
+other way to run unseen. (3) *The open apps (the maintainer's addition: "a task manager when swiping up an app
+to close, so you can see all open apps").* The switcher is also the task manager: a swipe up from the bottom
+edge that pauses shows every open app as a card (its last picture; frozen ones too); a tap goes to it, a card
+swiped up ends that app, one control ends all. Each card says what the app is doing unseen (its job, by name)
+and lets the owner stop that job. Nothing runs that this screen does not show. (4) *Notices.* An app hands the
+system a notice (title, text, its icon, what a tap opens); the owner is asked once per app, at its first one;
+notices show on the lock screen (text hidden until unlocked) and in a list pulled from the top. No Lumen
+server: an app that needs messages from the internet holds a "stay connected" job. Attacker stopped (D90): an
+app that works, listens or drains the battery unseen. Not chosen: apps that keep running freely; ending an app
+on leave; notices allowed until turned off.

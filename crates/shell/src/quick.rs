@@ -279,8 +279,7 @@ impl Home {
         // The shade under the panel: one colour whose opacity follows the pull, so the background darkens with
         // the finger. (Its colour changed with the pull before: every step was a new paint, made ready behind
         // the old one and shown only once the finger stopped: the dark came all at once.)
-        let shade =
-            spacer().grow(1.0).fill(n.color(Role::Scrim), 0.0, 0.0).opacity(shown.clamp(0.0, 1.0)).key(QUICK_SHADE);
+        let shade = spacer().grow(1.0).wash(n.color(Role::Scrim)).opacity(shown.clamp(0.0, 1.0)).key(QUICK_SHADE);
         let over = column(vec![panel.offset(0.0, y), spacer().grow(1.0)])
             .cross(Cross::Stretch)
             .padding_each(10.0, 8.0, 10.0, 0.0)
