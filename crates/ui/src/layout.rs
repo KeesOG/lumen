@@ -22,8 +22,8 @@ pub fn layout_with<M>(root: &View<M>, frame: Rect, unit: f32, texts: &mut Texts)
 /// two layouts used, so it stays the size of what is on screen.
 #[derive(Default)]
 pub struct Texts {
-    now: HashMap<(usize, u32, u32, String), [f32; 2]>,
-    last: HashMap<(usize, u32, u32, String), [f32; 2]>,
+    now: HashMap<(render::FontKey, u32, u32, String), [f32; 2]>,
+    last: HashMap<(render::FontKey, u32, u32, String), [f32; 2]>,
     /// Text laid out (not found) since this was made: for tests and logs.
     pub misses: u64,
 }

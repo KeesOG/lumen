@@ -3,7 +3,9 @@
 //! `liga` (ligature substitution) and GPOS `kern` (pair adjustment). Hinting is not run: phone screens are dense
 //! enough that exact coverage of the true outline reads best. Malformed data never panics: a bad glyph is empty.
 
+use crate::var::{Axis, Coords, Var};
 use std::fmt;
+use std::sync::Arc;
 
 /// Font-wide vertical metrics, in font units (y up).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,8 +24,11 @@ pub trait Outline {
     fn close(&mut self);
 }
 
+/// A font file, or (a variable font, D127) one place in its design space: [`Font::with`] gives the same file at
+/// another weight or size for the cost of a reference.
+#[derive(Clone)]
 pub struct Font {
-    data: Vec<u8>,
+    data: Arc<[u8]>,
     pub metrics: Metrics,
     num_glyphs: u16,
     num_hmetrics: u16,
@@ -36,8 +41,11 @@ pub struct Font {
     cmap: (usize, u16),
     /// Per lookup of the GSUB `liga` / GPOS `kern` feature, in lookup order: its subtables' offsets (extensions
     /// resolved).
-    liga: Vec<Vec<usize>>,
-    kern: Vec<Vec<usize>>,
+    liga: Arc<[Vec<usize>]>,
+    kern: Arc<[Vec<usize>]>,
+    /// A variable font's tables, and where in its design space this font is (all zero: as its outlines are).
+    var: Option<Arc<Var>>,
+    coords: Coords,
 }
 
 impl fmt::Debug for Font {
@@ -46,14 +54,14 @@ impl fmt::Debug for Font {
     }
 }
 
-fn u16_(d: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(d.get(o..o + 2)?.try_into().ok()?))
+pub(crate) fn u16_(d: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(d.get(o..o.checked_add(2)?)?.try_into().ok()?))
 }
-fn i16_(d: &[u8], o: usize) -> Option<i16> {
+pub(crate) fn i16_(d: &[u8], o: usize) -> Option<i16> {
     u16_(d, o).map(|v| v as i16)
 }
-fn u32_(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?))
+pub(crate) fn u32_(d: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(d.get(o..o.checked_add(4)?)?.try_into().ok()?))
 }
 
 impl Font {
@@ -97,7 +105,60 @@ impl Font {
         let cmap = pick_cmap(d, cmap).ok_or("no Unicode cmap (format 4 or 12)")?;
         let liga = table(b"GSUB").map(|(o, _)| feature_subtables(d, o, b"liga", 4, 7)).unwrap_or_default();
         let kern = table(b"GPOS").map(|(o, _)| feature_subtables(d, o, b"kern", 2, 9)).unwrap_or_default();
-        Ok(Font { data, metrics, num_glyphs, num_hmetrics, loca_long, hmtx, loca, glyf, glyf_len, cmap, liga, kern })
+        let var = Var::read(d, |tag| table(tag).map(|t| t.0)).map(Arc::new);
+        let (liga, kern) = (Arc::from(liga), Arc::from(kern));
+        let (data, coords) = (Arc::from(data), Coords::default());
+        Ok(Font {
+            data,
+            metrics,
+            num_glyphs,
+            num_hmetrics,
+            loca_long,
+            hmtx,
+            loca,
+            glyf,
+            glyf_len,
+            cmap,
+            liga,
+            kern,
+            var,
+            coords,
+        })
+    }
+
+    /// The axes a variable font can move along (weight `wght`, optical size `opsz`…); none for a fixed font.
+    pub fn axes(&self) -> &[Axis] {
+        self.var.as_ref().map_or(&[], |v| &v.axes)
+    }
+
+    /// This font at other axis values, in the font's own scale (`(*b"wght", 520.0)`): an axis not named stays
+    /// where this font has it, a value past an axis's end is at that end. The file is shared, not copied. A
+    /// fixed font: itself.
+    pub fn with(&self, settings: &[([u8; 4], f32)]) -> Font {
+        let coords = self.var.as_ref().map_or(Coords::default(), |v| v.coords(&self.data, self.coords, settings));
+        Font { coords, ..self.clone() }
+    }
+
+    /// Where this font is on the axis `tag`, in the font's own scale (its weight); None: it has no such axis.
+    pub fn value(&self, tag: &[u8; 4]) -> Option<f32> {
+        let v = self.var.as_ref()?;
+        let i = v.axes.iter().position(|a| &a.tag == tag)?;
+        Some(v.value(&self.data, i, &self.coords))
+    }
+
+    /// Where in its design space this font is: with [`Font::file`], what tells two fonts apart.
+    pub fn coords(&self) -> Coords {
+        self.coords
+    }
+
+    /// The loaded file this font reads: the same number for every [`Font::with`] of one font, while it lives.
+    pub fn file(&self) -> usize {
+        self.data.as_ptr() as usize
+    }
+
+    /// The variable font's tables when this font is away from its default (else nothing varies).
+    fn varied(&self) -> Option<&Var> {
+        self.var.as_deref().filter(|_| !self.coords.is_default())
     }
 
     pub fn glyph_count(&self) -> u16 {
@@ -177,7 +238,11 @@ impl Font {
     /// Horizontal advance, font units.
     pub fn advance(&self, glyph: u16) -> u16 {
         let i = glyph.min(self.num_hmetrics - 1) as usize;
-        u16_(&self.data, self.hmtx + 4 * i).unwrap_or(0)
+        let a = u16_(&self.data, self.hmtx + 4 * i).unwrap_or(0);
+        match self.varied().and_then(|v| v.advance_delta(&self.data, glyph, &self.coords)) {
+            Some(d) => (a as f32 + d).round().clamp(0.0, u16::MAX as f32) as u16,
+            None => a,
+        }
     }
 
     /// The glyph's box (x_min, y_min, x_max, y_max) in font units; None for an empty glyph (a space).
@@ -185,6 +250,14 @@ impl Font {
         let (o, len) = self.glyph_data(glyph)?;
         if len < 10 {
             return None;
+        }
+        if self.varied().is_some() {
+            // The file's box is the default shape's: this one's is around its own points.
+            let mut b = Around { lo: (f32::MAX, f32::MAX), hi: (f32::MIN, f32::MIN) };
+            self.outline(glyph, &mut b);
+            let edge = |v: f32| v.clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            return (b.lo.0 <= b.hi.0)
+                .then(|| [edge(b.lo.0.floor()), edge(b.lo.1.floor()), edge(b.hi.0.ceil()), edge(b.hi.1.ceil())]);
         }
         let d = &self.data;
         Some([i16_(d, o + 2)?, i16_(d, o + 4)?, i16_(d, o + 6)?, i16_(d, o + 8)?])
@@ -219,6 +292,8 @@ impl Font {
             if depth > 8 {
                 return None;
             }
+            // Its parts first (a variable font moves each part's offset), then each part's outline.
+            let mut parts: Vec<(u16, [f32; 4], (f32, f32))> = vec![];
             let mut p = 10;
             loop {
                 let flags = u16_(d, p)?;
@@ -251,16 +326,29 @@ impl Font {
                 } else {
                     (1.0, 0.0, 0.0, 1.0)
                 };
+                parts.push((sub, [a, b, c, dd], (dx, dy)));
+                if flags & 0x20 == 0 || parts.len() >= MAX_PARTS {
+                    break;
+                }
+            }
+            if let Some(v) = self.varied() {
+                let mut at: Vec<(f32, f32)> = parts.iter().map(|p| p.2).collect();
+                at.extend([(0.0, 0.0); 4]);
+                if let Some(moved) = v.glyph_deltas(&self.data, glyph, &self.coords, &at, None) {
+                    for (part, by) in parts.iter_mut().zip(&moved) {
+                        part.2 = (part.2.0 + by.0, part.2.1 + by.1);
+                    }
+                }
+            }
+            for (sub, [a, b, c, dd], (dx, dy)) in parts {
                 let (ox, oy) = tf(dx, dy);
                 let mm = [m[0] * a + m[2] * b, m[1] * a + m[3] * b, m[0] * c + m[2] * dd, m[1] * c + m[3] * dd, ox, oy];
                 // An empty component (a space) is fine; a broken one ends the glyph.
                 if self.glyph_data(sub).is_some() {
                     self.outline_at(sub, mm, out, depth + 1)?;
                 }
-                if flags & 0x20 == 0 {
-                    return Some(());
-                }
             }
+            return Some(());
         }
         let n = contours as usize;
         let ends: Vec<usize> = (0..n).map(|i| u16_(d, 10 + 2 * i).map(|v| v as usize)).collect::<Option<_>>()?;
@@ -297,8 +385,18 @@ impl Font {
             }
             Some(out)
         };
-        let xs = coords(2, 16)?;
-        let ys = coords(4, 32)?;
+        let mut xs = coords(2, 16)?;
+        let mut ys = coords(4, 32)?;
+        if let Some(v) = self.varied() {
+            let mut at: Vec<(f32, f32)> = xs.iter().copied().zip(ys.iter().copied()).collect();
+            at.extend([(0.0, 0.0); 4]);
+            if let Some(moved) = v.glyph_deltas(&self.data, glyph, &self.coords, &at, Some(&ends)) {
+                for ((x, y), by) in xs.iter_mut().zip(ys.iter_mut()).zip(&moved) {
+                    *x += by.0;
+                    *y += by.1;
+                }
+            }
+        }
         let mut start = 0;
         for &end in &ends {
             if end < start || end >= points {
@@ -341,11 +439,47 @@ impl Font {
     /// Kerning between two glyphs (added to the first one's advance), font units.
     pub fn kerning(&self, a: u16, b: u16) -> i16 {
         // Each lookup applies once: its first subtable that covers the pair.
-        self.kern
-            .iter()
-            .filter_map(|l| l.iter().find_map(|&st| pair_x_advance(&self.data, st, a, b)))
-            .fold(0i16, |k, v| k.saturating_add(v))
+        let varied = self.varied();
+        let k = self.kern.iter().filter_map(|l| l.iter().find_map(|&st| pair_x_advance(&self.data, st, a, b))).fold(
+            0.0f32,
+            |k, (v, device)| {
+                // A variable font keeps how the pair's kerning changes in a table of its own.
+                let moved = varied.zip(device).map_or(0.0, |(var, o)| var.value_delta(&self.data, o, &self.coords));
+                k + v as f32 + moved
+            },
+        );
+        k.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16
     }
+}
+
+/// Parts of a composite glyph read (fonts use a handful).
+const MAX_PARTS: usize = 64;
+
+/// The box around an outline's points (its curves lie inside their control points).
+struct Around {
+    lo: (f32, f32),
+    hi: (f32, f32),
+}
+
+impl Around {
+    fn add(&mut self, x: f32, y: f32) {
+        self.lo = (self.lo.0.min(x), self.lo.1.min(y));
+        self.hi = (self.hi.0.max(x), self.hi.1.max(y));
+    }
+}
+
+impl Outline for Around {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.add(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.add(x, y);
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.add(cx, cy);
+        self.add(x, y);
+    }
+    fn close(&mut self) {}
 }
 
 /// TrueType contour points (quadratic; between two off-curve points an on-curve midpoint is implied) to commands.
@@ -518,15 +652,24 @@ fn class(d: &[u8], o: usize, g: u16) -> Option<u16> {
 fn value_size(format: u16) -> usize {
     2 * (format & 0xFF).count_ones() as usize
 }
-fn x_advance(d: &[u8], rec: usize, format: u16) -> Option<i16> {
+/// The XAdvance of the value record at `rec`, and where its device table is (how it varies), if it has one:
+/// that offset counts from `base`, the table the record is in.
+fn x_advance(d: &[u8], rec: usize, format: u16, base: usize) -> Option<(i16, Option<usize>)> {
     if format & 4 == 0 {
-        return Some(0);
+        return Some((0, None));
     }
-    i16_(d, rec + 2 * (format & 3).count_ones() as usize)
+    let value = i16_(d, rec + 2 * (format & 3).count_ones() as usize)?;
+    let device = if format & 0x40 != 0 {
+        let o = u16_(d, rec + 2 * (format & 0x3F).count_ones() as usize)? as usize;
+        (o != 0).then_some(base + o)
+    } else {
+        None
+    };
+    Some((value, device))
 }
 
 /// The XAdvance of the first glyph from one PairPos subtable; None if the subtable does not apply to the pair.
-fn pair_x_advance(d: &[u8], st: usize, a: u16, b: u16) -> Option<i16> {
+fn pair_x_advance(d: &[u8], st: usize, a: u16, b: u16) -> Option<(i16, Option<usize>)> {
     let format = u16_(d, st)?;
     let ci = coverage(d, st + u16_(d, st + 2)? as usize, a)?;
     let (vf1, vf2) = (u16_(d, st + 4)?, u16_(d, st + 6)?);
@@ -543,7 +686,7 @@ fn pair_x_advance(d: &[u8], st: usize, a: u16, b: u16) -> Option<i16> {
                 match second.cmp(&b) {
                     std::cmp::Ordering::Less => lo = mid + 1,
                     std::cmp::Ordering::Greater => hi = mid,
-                    std::cmp::Ordering::Equal => return x_advance(d, r + 2, vf1),
+                    std::cmp::Ordering::Equal => return x_advance(d, r + 2, vf1, set),
                 }
             }
             None
@@ -555,7 +698,7 @@ fn pair_x_advance(d: &[u8], st: usize, a: u16, b: u16) -> Option<i16> {
             if c1 >= n1 || c2 >= n2 {
                 return None;
             }
-            x_advance(d, st + 16 + rec * (c1 * n2 + c2), vf1)
+            x_advance(d, st + 16 + rec * (c1 * n2 + c2), vf1, st)
         }
         _ => None,
     }

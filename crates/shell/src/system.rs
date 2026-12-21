@@ -757,7 +757,7 @@ impl Home {
         .cross(Cross::Center);
         let line = |i: u64, title: String, sub: String, m: Option<Msg>| {
             let v = column(vec![
-                text(title, &self.semibold, size(TextRole::Subheading)).color(ink),
+                text(title, &self.semibold, size(TextRole::Subheading)).color(ink).firm(crate::quick::FIRM),
                 text(sub, &self.regular, size(TextRole::Caption)).color(dim),
             ])
             .spacing(st.space(Space::Xxs))
@@ -974,7 +974,9 @@ impl Home {
         }
         parts.push(
             column(vec![
-                text(title, &self.semibold, size(TextRole::Subheading)).color(st.color(Role::OnSurface)),
+                text(title, &self.semibold, size(TextRole::Subheading))
+                    .color(st.color(Role::OnSurface))
+                    .firm(crate::quick::FIRM),
                 text(sub, &self.regular, size(TextRole::Caption)).color(st.color(Role::OnSurfaceDim)),
             ])
             .spacing(st.space(Space::Xxs))

@@ -64,6 +64,10 @@ pub struct Label {
     pub size: f32,
     pub color: [f32; 4],
     pub align: Align,
+    /// Living type (D127): the weight it is set in (None: the font's own), and how much heavier it is while
+    /// the control it is in shows pressed. A change of either moves on a spring. Only a variable font moves.
+    pub weight: Option<f32>,
+    pub firm: f32,
 }
 
 /// A finger resting on a view with [`View::on_hold`] sends its message after this long (s)…
@@ -288,7 +292,15 @@ pub fn spacer<M>() -> View<M> {
 /// Text in `font` at `size` units; wraps to the width it is given.
 pub fn text<M>(s: impl Into<String>, font: &FontRef, size: f32) -> View<M> {
     let mut v = View::new(Axis::Stack, vec![]);
-    v.label = Some(Label { text: s.into(), font: font.clone(), size, color: [1.0; 4], align: Align::Start });
+    v.label = Some(Label {
+        text: s.into(),
+        font: font.clone(),
+        size,
+        color: [1.0; 4],
+        align: Align::Start,
+        weight: None,
+        firm: 0.0,
+    });
     v
 }
 
@@ -303,6 +315,22 @@ impl<M> View<M> {
     pub fn color(mut self, c: [f32; 4]) -> Self {
         if let Some(l) = &mut self.label {
             l.color = c;
+        }
+        self
+    }
+    /// The text's weight on the font's own scale (400 regular, 600 semibold): a change moves there on a spring
+    /// (living type, D127). A font that is not variable stays as it is.
+    pub fn weight(mut self, w: f32) -> Self {
+        if let Some(l) = &mut self.label {
+            l.weight = Some(w);
+        }
+        self
+    }
+    /// The text firms up by `by` of weight while the control it is in is pressed (D127: a label firms up under
+    /// the finger). For a label of one line with room: heavier text is a little wider.
+    pub fn firm(mut self, by: f32) -> Self {
+        if let Some(l) = &mut self.label {
+            l.firm = by;
         }
         self
     }

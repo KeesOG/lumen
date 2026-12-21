@@ -8,10 +8,12 @@
 mod font;
 pub mod layout;
 pub mod raster;
+mod var;
 
 pub use font::{Font, Metrics, Outline};
 pub use layout::{Glyph, Layout, Line, layout};
 pub use raster::{Bitmap, rasterize};
+pub use var::{Axis, Coords};
 
 #[cfg(test)]
 mod tests {
@@ -156,5 +158,181 @@ mod tests {
         let a = layout(&f, "A", 40.0, f32::INFINITY).width;
         let v = layout(&f, "V", 40.0, f32::INFINITY).width;
         assert!(av < a + v - 0.5, "{av} vs {a} + {v}");
+    }
+
+    fn file(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/../../data/fonts/inter/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    fn variable() -> Font {
+        Font::new(file("InterVariable.ttf")).unwrap()
+    }
+
+    /// The box around a glyph's points, as [`Font::bounds`] of a varied font gives it.
+    fn around(f: &Font, c: char) -> [i16; 4] {
+        f.bounds(f.glyph(c)).unwrap()
+    }
+
+    #[test]
+    fn the_variable_font_has_its_axes_and_is_the_regular_at_rest() {
+        let v = variable();
+        let axes: Vec<_> = v.axes().iter().map(|a| (&a.tag, a.min, a.default, a.max)).collect();
+        assert_eq!(axes, [(b"opsz", 14.0, 14.0, 32.0), (b"wght", 100.0, 400.0, 900.0)]);
+        assert!(inter().axes().is_empty(), "a fixed font has none");
+        assert!(v.coords().is_default() && v.with(&[(*b"wght", 400.0)]).coords().is_default());
+        // At its default it is the fixed Regular, glyph for glyph.
+        let r = inter();
+        for c in "aegBQ@%é&0Ж".chars() {
+            assert_eq!(v.advance(v.glyph(c)), r.advance(r.glyph(c)), "{c}");
+            assert_eq!(v.bounds(v.glyph(c)), r.bounds(r.glyph(c)), "{c}");
+        }
+    }
+
+    /// Advances and boxes at four places in the design space, from fontTools' instancer (the reference
+    /// implementation) on this file: light at a middle size, the far corner, and both ends of the weight axis.
+    #[test]
+    fn glyphs_move_with_the_axes_as_the_reference_says() {
+        type Row = (char, u16, [i16; 4]);
+        let places: [(f32, f32, [Row; 5]); 4] = [
+            (
+                250.0,
+                20.0,
+                [
+                    ('a', 1086, [92, -22, 924, 1113]),
+                    ('g', 1195, [101, -438, 1033, 1113]),
+                    ('@', 1983, [119, -395, 1864, 1440]),
+                    ('é', 1146, [101, -23, 1051, 1535]),
+                    ('%', 1807, [189, -22, 1618, 1510]),
+                ],
+            ),
+            (
+                900.0,
+                32.0,
+                [
+                    ('a', 1194, [50, -19, 1108, 1080]),
+                    ('g', 1280, [46, -432, 1194, 1080]),
+                    ('@', 2120, [40, -457, 2080, 1513]),
+                    ('é', 1194, [46, -24, 1152, 1507]),
+                    ('%', 2084, [124, -24, 1960, 1514]),
+                ],
+            ),
+            (
+                600.0,
+                14.0,
+                [
+                    ('a', 1176, [76, -23, 1038, 1132]),
+                    ('g', 1281, [89, -442, 1143, 1132]),
+                    ('@', 2046, [103, -417, 1943, 1465]),
+                    ('é', 1211, [89, -23, 1126, 1567]),
+                    ('%', 2057, [200, -27, 1856, 1514]),
+                ],
+            ),
+            (
+                100.0,
+                14.0,
+                [
+                    ('a', 1076, [110, -24, 878, 1134]),
+                    ('g', 1190, [130, -442, 992, 1134]),
+                    ('@', 2010, [148, -396, 1862, 1432]),
+                    ('é', 1172, [130, -24, 1050, 1557]),
+                    ('%', 1734, [200, -16, 1534, 1506]),
+                ],
+            ),
+        ];
+        let v = variable();
+        for (wght, opsz, rows) in places {
+            let f = v.with(&[(*b"wght", wght), (*b"opsz", opsz)]);
+            for (c, advance, bounds) in rows {
+                let got = f.advance(f.glyph(c));
+                assert!(got.abs_diff(advance) <= 1, "{c} at {wght}/{opsz}: advance {got}, not {advance}");
+                // The reference rounds each point; this keeps fractions and rounds the box outward.
+                let b = around(&f, c);
+                for (g, w) in b.iter().zip(&bounds) {
+                    assert!(g.abs_diff(*w) <= 2, "{c} at {wght}/{opsz}: box {b:?}, not {bounds:?}");
+                }
+            }
+        }
+        // Past an axis's end is its end; an axis the font does not have, or no number, changes nothing.
+        let heavy = v.with(&[(*b"wght", 5000.0)]);
+        assert_eq!(heavy.coords(), v.with(&[(*b"wght", 900.0)]).coords());
+        assert!(v.with(&[(*b"slnt", -10.0), (*b"wght", f32::NAN)]).coords().is_default());
+        // An axis not named stays: the weight set first is still there after the size is set, and reads back.
+        let both = v.with(&[(*b"wght", 250.0)]).with(&[(*b"opsz", 20.0)]);
+        assert_eq!(both.coords(), v.with(&[(*b"wght", 250.0), (*b"opsz", 20.0)]).coords());
+        for (tag, want) in [(b"wght", 250.0), (b"opsz", 20.0)] {
+            let got = both.value(tag).unwrap();
+            assert!((got - want).abs() < 0.1, "{got}, not {want}");
+        }
+        assert_eq!((v.value(b"wght"), v.value(b"slnt"), inter().value(b"wght")), (Some(400.0), None, None));
+    }
+
+    #[test]
+    fn at_600_it_is_the_fixed_semibold() {
+        let s = Font::new(file("Inter-SemiBold.ttf")).unwrap();
+        let v = variable().with(&[(*b"wght", 600.0)]);
+        for c in "aegBQ@%é&0".chars() {
+            assert!(v.advance(v.glyph(c)).abs_diff(s.advance(s.glyph(c))) <= 1, "{c}");
+            let (a, b) = (around(&v, c), s.bounds(s.glyph(c)).unwrap());
+            assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 2), "{c}: {a:?} {b:?}");
+        }
+        // Kerning changes with the weight too: the pair as the fixed file has it.
+        let pair = |f: &Font, a: char, b: char| f.kerning(f.glyph(a), f.glyph(b));
+        for (a, b) in [('A', 'V'), ('T', 'o'), ('L', 'T'), ('r', '.')] {
+            assert!(pair(&v, a, b).abs_diff(pair(&s, a, b)) <= 1, "{a}{b}: {} {}", pair(&v, a, b), pair(&s, a, b));
+        }
+        // The ink grows with the weight, and text set heavier is wider.
+        let ink = |f: &Font| rasterize(f, f.glyph('a'), 48.0, 0.0).data.iter().map(|&p| p as u32).sum::<u32>();
+        let thin = variable().with(&[(*b"wght", 100.0)]);
+        assert!(ink(&thin) < ink(&variable()) && ink(&variable()) < ink(&v));
+        let width = |f: &Font| layout(f, "Living type", 20.0, f32::INFINITY).width;
+        assert!(width(&variable()) < width(&v));
+    }
+
+    /// A font file is foreign bytes when an app brings its own: whatever its variation tables say, no panic,
+    /// no endless loop, no huge allocation.
+    #[test]
+    fn broken_variation_tables_never_panic() {
+        let good = file("InterVariable.ttf");
+        let table = |tag: &[u8; 4]| {
+            let n = u16::from_be_bytes([good[4], good[5]]) as usize;
+            (0..n).map(|i| 12 + 16 * i).find(|&r| &good[r..r + 4] == tag).map(|r| {
+                let at = |o: usize| u32::from_be_bytes(good[r + o..r + o + 4].try_into().unwrap()) as usize;
+                (at(8), at(12))
+            })
+        };
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let glyphs: Vec<char> = "aé@g%&Qfi".chars().collect();
+        for round in 0..300 {
+            let mut bad = good.clone();
+            // A few bytes changed in one of the tables that vary the font (headers and data alike).
+            let (o, len) = table([b"gvar", b"HVAR", b"fvar", b"avar", b"GDEF", b"glyf"][round % 6]).unwrap();
+            let head = if round % 2 == 0 { len.min(64) } else { len };
+            for _ in 0..1 + rnd() % 6 {
+                bad[o + rnd() as usize % head] = rnd() as u8;
+            }
+            let Ok(f) = Font::new(bad) else { continue };
+            let f = f.with(&[(*b"wght", 100.0 + (rnd() % 800) as f32), (*b"opsz", 14.0 + (rnd() % 18) as f32)]);
+            for &c in &glyphs {
+                let g = f.glyph(c);
+                let _ = (f.advance(g), f.bounds(g), f.kerning(g, f.glyph('V')));
+                let b = rasterize(&f, g, 24.0, 0.0);
+                assert!(b.data.len() < 1 << 20, "a glyph of {} bytes", b.data.len());
+            }
+            let _ = layout(&f, "Living type fi", 18.0, 200.0);
+        }
+        // Cut short anywhere in its variation tables.
+        let (o, len) = table(b"gvar").unwrap();
+        for cut in [o + 3, o + 20, o + len / 2, o + len - 1] {
+            if let Ok(f) = Font::new(good[..cut].to_vec()) {
+                let f = f.with(&[(*b"wght", 700.0)]);
+                let _ = rasterize(&f, f.glyph('a'), 24.0, 0.0);
+            }
+        }
     }
 }

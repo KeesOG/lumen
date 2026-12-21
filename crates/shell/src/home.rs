@@ -602,7 +602,9 @@ impl Home {
         // A choice: its fill, and the roles of its two lines of text.
         let choice = |label: &str, hint: &str, key: u64, (tint, ink, dim): (Role, Role, Role), m: Msg| {
             column(vec![
-                text(label.to_string(), &self.semibold, size(TextRole::Subheading)).color(st.color(ink)),
+                text(label.to_string(), &self.semibold, size(TextRole::Subheading))
+                    .color(st.color(ink))
+                    .firm(crate::quick::FIRM),
                 text(hint.to_string(), &self.regular, size(TextRole::Caption)).color(st.color(dim)),
             ])
             .spacing(st.space(Space::Xxs))

@@ -145,6 +145,18 @@ fn main() {
             format!("{:.1} us a glyph, {:.0} ns a pixel", t * 1e3 / 95.0, t * 1e6 / px as f64),
         );
     }
+    // Living type (D127): the same glyphs from the variable font, at rest and moved along both axes (each point
+    // moved by `gvar`, the untouched ones inferred). This is what a frame of a moving weight costs per glyph.
+    if let Ok(var) = text::Font::new(include_bytes!("../../../data/fonts/inter/InterVariable.ttf").to_vec()) {
+        let moved = var.with(&[(*b"wght", 650.0), (*b"opsz", 20.0)]);
+        for (name, f) in [("at rest", &var), ("moved", &moved)] {
+            let chars: Vec<u16> = (' '..='~').map(|c| f.glyph(c)).collect();
+            let t = best(10, || {
+                black_box(chars.iter().map(|g| text::rasterize(f, *g, 36.0, 0.0).data.len()).sum::<usize>());
+            });
+            line(&format!("variable font {name}, 95 at 36 px"), t, format!("{:.1} us a glyph", t * 1e3 / 95.0));
+        }
+    }
     // The glyph's running sum (D129): 64 x 64 cells, the reference and the NEON one.
     let acc: Vec<f32> = (0..64 * 64).map(|i| ((i * 7919) % 2001) as f32 / 1000.0 - 1.0).collect();
     let mut cov = vec![0u8; acc.len()];

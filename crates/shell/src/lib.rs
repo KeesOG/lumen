@@ -19,8 +19,8 @@ use home::Home;
 use render::{FontRef, Mode, Paint};
 use ui::Ui;
 
-const INTER: &[u8] = include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf");
-const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../data/fonts/inter/Inter-SemiBold.ttf");
+/// Inter as a variable font (D127): one file for every weight and size.
+const INTER: &[u8] = include_bytes!("../../../data/fonts/inter/InterVariable.ttf");
 
 /// Units per inch: one unit is 1/160 inch, the density phone UIs are usually laid out in.
 pub const UNITS_PER_INCH: f32 = 160.0;
@@ -28,7 +28,7 @@ pub const UNITS_PER_INCH: f32 = 160.0;
 /// The home screen on a `w` x `h` pixel screen at `unit` pixels per unit, with its backdrop behind every view.
 pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String> {
     let regular = FontRef::new(text::Font::new(INTER.to_vec())?);
-    let semibold = FontRef::new(text::Font::new(INTER_SEMIBOLD.to_vec())?);
+    let semibold = regular.with(&[(*b"wght", 600.0)]);
     let (time, date) = clock();
     // The user's choices are not kept yet (Settings gets Appearance in K1 step 7): Lumen's own, dark.
     let home = Home {

@@ -13,6 +13,9 @@ pub const QUICK_TILE: u64 = 4410;
 pub const QUICK_BRIGHT: u64 = 4420;
 pub const QUICK_BRIGHT_FILL: u64 = 4421;
 
+/// How much heavier a title gets under the finger (living type, D127), in weight units.
+pub const FIRM: f32 = 80.0;
+
 /// How far a pull must reach (units) to open the panel or a push to close it, unless flung.
 pub const PULL: f32 = 80.0;
 /// A fling this fast (units per second) opens or closes it whatever the distance.
@@ -197,7 +200,11 @@ impl Home {
             let i = Tile::ALL.iter().position(|x| *x == t).unwrap_or(0) as u64;
             let on = matches!(t, Tile::Wifi) && self.wifi.as_ref().is_some_and(|w| w.state == wifiproto::State::Online);
             let body = column(vec![
-                text(title, &self.semibold, size(TextRole::Subheading)).color(ink),
+                // Living type (D127): a tile that is on reads heavier; the title firms up under the finger.
+                text(title, &self.semibold, size(TextRole::Subheading))
+                    .color(ink)
+                    .weight(if on { 700.0 } else { 600.0 })
+                    .firm(FIRM),
                 text(sub, &self.regular, size(TextRole::Caption)).color(dim),
             ])
             .spacing(2.0)

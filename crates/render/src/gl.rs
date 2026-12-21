@@ -554,7 +554,7 @@ struct Atlas {
     y: i32,
     shelf: i32,
     /// (font, glyph, size bits, quarter-pixel x) -> where it sits, with its offsets; None for an empty glyph.
-    map: HashMap<(usize, u16, u32, u8), Option<Slot>>,
+    map: HashMap<(crate::FontKey, u16, u32, u8), Option<Slot>>,
     /// The texture's contents on the CPU: glyphs land here, and the changed rows go up in one upload per frame
     /// (an upload into a texture a pending draw reads makes tile-based drivers copy or wait).
     cpu: Vec<u8>,

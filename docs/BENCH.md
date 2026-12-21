@@ -473,4 +473,5 @@ both run in the first process's start-up frames; a 2x there needs the tables gon
 | renderer: what changed (record + damage) | 0.01 |
 | read 95 glyph outlines from the font | 0.38 |
 | draw 95 glyphs at 26 px / 58 px | 1.13 / 2.01 |
+| variable font (D127), 95 glyphs at 36 px: at rest / moved along weight and size | 1.41 / 3.06 |
 | draw an app icon, 104 px, 6 shapes | 1.13 (0.82 in NEON, above) |

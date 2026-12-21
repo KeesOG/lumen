@@ -127,23 +127,31 @@ pub struct Band {
     pub colors: [[f32; 3]; 2],
 }
 
-/// A font shared by text layers; two are the same font when they are the same loaded file.
+/// A font shared by text layers; two are the same font when they are the same loaded file at the same place in
+/// its design space (a variable font's weight and size, D127).
 #[derive(Clone)]
 pub struct FontRef(pub std::sync::Arc<text::Font>);
+
+/// What tells two fonts apart, for caches: stable while the font's file lives.
+pub type FontKey = (usize, text::Coords);
 
 impl FontRef {
     pub fn new(font: text::Font) -> FontRef {
         FontRef(std::sync::Arc::new(font))
     }
     /// A key for caches: stable while the font lives.
-    pub fn key(&self) -> usize {
-        std::sync::Arc::as_ptr(&self.0) as usize
+    pub fn key(&self) -> FontKey {
+        (self.0.file(), self.0.coords())
+    }
+    /// This font at other axis values (`(*b"wght", 520.0)`); a fixed font: itself.
+    pub fn with(&self, settings: &[([u8; 4], f32)]) -> FontRef {
+        if self.0.axes().is_empty() { self.clone() } else { FontRef::new(self.0.with(settings)) }
     }
 }
 
 impl PartialEq for FontRef {
     fn eq(&self, o: &FontRef) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &o.0)
+        self.key() == o.key()
     }
 }
 

@@ -221,6 +221,8 @@ pub struct Ui<A: App> {
     now: f64,
     /// The view a finger presses (its path), from when it shows pressed (s), and whether it does yet.
     press: Option<(u64, f64, bool)>,
+    /// Living type (D127): the weight each text view with one is at, by its path.
+    weights: HashMap<u64, Value>,
     /// The view a finger drags (its path): drawn over the others, with what it holds, until it is back at rest.
     lifted: Option<u64>,
     /// The view a finger drags now (path, from the drag's start to its end): it and what it holds follow the
@@ -290,6 +292,7 @@ impl<A: App> Ui<A> {
             fling: None,
             now: 0.0,
             press: None,
+            weights: HashMap::new(),
             lifted: None,
             dragging: None,
             following: false,
@@ -654,6 +657,10 @@ impl<A: App> Ui<A> {
             }
         }
         let mut moving = waiting || lit || self.light.iter().any(|v| !v.settled(t));
+        // A weight on its way: the text is set anew each frame until it is there.
+        if self.weights.values().any(|v| !v.settled(t)) {
+            (moving, self.dirty) = (true, true);
+        }
         for l in self.live.values().chain(self.dying.iter().map(|(_, l)| l)) {
             moving |= l.v.iter().any(|v| !v.settled(t));
         }
@@ -823,6 +830,11 @@ impl<A: App> Ui<A> {
         let before = self.scroll_fx(t);
         let near = |p: u64| self.scrolls.get(&p).map(|s| (s.s.at(t).0, s.s.view));
         expand(&mut view, 0, 0, &near, self.size, self.unit, &mut built);
+        // Living type (D127): each text at the weight it has reached; layout measures it there.
+        let pressed = self.press.and_then(|(p, _, shown)| shown.then_some(p));
+        let mut seen = std::collections::HashSet::new();
+        weigh(&mut view, 0, 0, false, &mut Weigh { t, pressed, weights: &mut self.weights, seen: &mut seen });
+        self.weights.retain(|p, _| seen.contains(p));
         let frames =
             layout::layout_with(&view, Rect::new(0.0, 0.0, self.size[0], self.size[1]), self.unit, &mut self.texts);
         let default = if self.scene.mode == Mode::Minimal { Spring::QUICK } else { Spring::SMOOTH };
@@ -1212,6 +1224,57 @@ fn expand<M>(
     }
     for (n, k) in v.children.iter_mut().enumerate() {
         expand(k, n, path, near, screen, unit, built);
+    }
+}
+
+/// Weights move in steps of this much (of 100 to 900): no eye sees one, and the glyphs of a step are kept.
+const WEIGHT_STEP: f32 = 2.0;
+/// How a weight moves: quick, no bounce (text that swings past its weight reads as a flicker).
+const WEIGHT_SPRING: Spring = Spring { response: 0.22, damping: 1.0 };
+
+struct Weigh<'a> {
+    t: f64,
+    pressed: Option<u64>,
+    weights: &'a mut HashMap<u64, Value>,
+    seen: &'a mut std::collections::HashSet<u64>,
+}
+
+/// Living type (D127): gives every text view with a weight (or one that firms up) its font at the weight it has
+/// reached on the way to the one it should have, `held`: inside the control that shows pressed.
+fn weigh<M>(v: &mut View<M>, sibling: usize, parent: u64, held: bool, w: &mut Weigh) {
+    let path = path_of(v, sibling, parent);
+    let held = held || w.pressed == Some(path);
+    // Sizes picked for the screen: large text in the font's cut for large text (its optical size axis counts
+    // in the units text sizes are given in, as on the web).
+    if let Some(l) = &mut v.label
+        && l.font.0.axes().iter().any(|a| &a.tag == b"opsz")
+    {
+        l.font = l.font.with(&[(*b"opsz", l.size)]);
+    }
+    if let Some(l) = &mut v.label
+        && (l.weight.is_some() || l.firm != 0.0)
+        && let Some(own) = l.font.0.value(b"wght")
+    {
+        let want = l.weight.unwrap_or(own) + if held { l.firm } else { 0.0 };
+        if want.is_finite() {
+            w.seen.insert(path);
+            let value = w.weights.entry(path).or_insert_with(|| Value::new(want));
+            if value.target() != want {
+                value.retarget(want, WEIGHT_SPRING, w.t);
+            }
+            // Arrived once no further step can show (the spring has no overshoot): its long tail would keep
+            // frames asked for that change nothing on screen.
+            if !value.settled(w.t) && (value.at(w.t).0 - want).abs() < WEIGHT_STEP * 0.5 {
+                value.set(want);
+            }
+            let now = if value.settled(w.t) { want } else { (value.at(w.t).0 / WEIGHT_STEP).round() * WEIGHT_STEP };
+            if now != own {
+                l.font = l.font.with(&[(*b"wght", now)]);
+            }
+        }
+    }
+    for (n, k) in v.children.iter_mut().enumerate() {
+        weigh(k, n, path, held, w);
     }
 }
 
@@ -1621,6 +1684,74 @@ mod tests {
         assert!((above[0] - at[0] + 0.45 * k).abs() < 0.01, "{at:?} -> {above:?}");
         assert!((right[0] - above[0] + k).abs() < 0.01 && (right[1] - above[1] + k).abs() < 0.01, "{right:?}");
         assert!(!u.dirty, "nothing was laid out again");
+    }
+
+    /// A button whose label is semibold while it is on, and firms up under the finger (D127).
+    struct Living(bool, FontRef);
+    impl App for Living {
+        type Msg = ();
+        fn update(&mut self, _: ()) {
+            self.0 = !self.0;
+        }
+        fn view(&self) -> View<()> {
+            let label = text("Wi-Fi", &self.1, 16.0).weight(if self.0 { 600.0 } else { 400.0 }).firm(80.0).key(3);
+            let button = column(vec![label]).size(200.0, 60.0).fill([0.2, 0.2, 0.2, 1.0], 12.0, 0.0).on_tap(()).key(2);
+            column(vec![button, text("Plain", &self.1, 30.0).key(4)]).padding(20.0).key(1)
+        }
+    }
+
+    #[test]
+    fn a_weight_moves_on_a_spring_and_a_label_firms_up_under_the_finger() {
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/inter/InterVariable.ttf");
+        let font = FontRef::new(text::Font::new(std::fs::read(p).unwrap()).unwrap());
+        let mut u = Ui::new(Living(false, font), [360.0, 640.0], 1.0, Mode::Beautiful);
+        let set = |u: &Ui<Living>, s: &str| {
+            let found = u.scene.layers().find_map(|(_, l)| match l.paint() {
+                Paint::Text { text, font, .. } if text == s => Some((font.0.value(b"wght").unwrap(), l.size[0])),
+                _ => None,
+            });
+            found.unwrap()
+        };
+        u.frame(0);
+        assert!((set(&u, "Wi-Fi").0 - 400.0).abs() < 0.1);
+        assert!(!u.frame(16 * MS), "at rest nothing moves");
+        // Large text is set in the font's cut for its size; text without a weight keeps the font's own.
+        let plain = u.scene.layers().find_map(|(_, l)| match l.paint() {
+            Paint::Text { text, font, .. } if text == "Plain" => Some(font.clone()),
+            _ => None,
+        });
+        let plain = plain.unwrap();
+        assert!(
+            (plain.0.value(b"opsz").unwrap() - 30.0).abs() < 0.1
+                && plain.0.value(b"wght").is_some_and(|w| (w - 400.0).abs() < 0.1)
+        );
+        // Switched on: the weight is on its way a frame later, and there within half a second.
+        u.send(());
+        u.frame(32 * MS);
+        assert!(u.frame(80 * MS), "frames keep coming while it moves");
+        let mid = set(&u, "Wi-Fi").0;
+        assert!(mid > 400.0 && mid < 600.0, "{mid}");
+        // It rests as soon as no step is left to show, not at the end of the spring's long tail.
+        u.frame(360 * MS);
+        u.frame(376 * MS);
+        assert!((set(&u, "Wi-Fi").0 - 600.0).abs() < 0.1);
+        assert!(!u.frame(392 * MS), "and rests");
+        // A finger on the button: its label firms up, and lets go again when the finger lifts off it.
+        u.touch(1000 * MS, &finger(100.0, 50.0));
+        u.frame(1000 * MS);
+        u.frame(1400 * MS);
+        u.frame(1416 * MS);
+        assert!((set(&u, "Wi-Fi").0 - 680.0).abs() < 0.1);
+        u.touch(1500 * MS, &finger(100.0, 400.0));
+        u.touch(1516 * MS, &[]);
+        u.frame(1520 * MS);
+        u.frame(2200 * MS);
+        u.frame(2216 * MS);
+        assert!((set(&u, "Wi-Fi").0 - 600.0).abs() < 0.1);
+        // A font that is not variable: weights ask nothing of it.
+        let mut fixed = Ui::new(Living(true, inter()), [360.0, 640.0], 1.0, Mode::Beautiful);
+        fixed.frame(0);
+        assert!(!fixed.frame(16 * MS) && fixed.weights.is_empty());
     }
 
     /// A pane of glass that comes and goes (D121).
