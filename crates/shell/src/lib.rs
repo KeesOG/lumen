@@ -12,6 +12,7 @@ pub use appd::launch;
 pub mod remote;
 pub mod sky;
 pub mod sleep;
+pub mod sun;
 pub mod surface;
 pub mod system;
 
@@ -75,7 +76,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
     };
     let mut ui = Ui::new(home, [w, h], unit, look);
     // The live sky sits behind every view (the toolkit leaves layers it does not own at the back); D74.
-    ui.scene.add([0.0, 0.0], [w, h], Paint::Sky(Box::new(sky::sky(0.0, 0.0))));
+    ui.scene.add([0.0, 0.0], [w, h], Paint::Sky(Box::new(sky::sky(0.0, 0.0, sun::NIGHT))));
     Ok(ui)
 }
 

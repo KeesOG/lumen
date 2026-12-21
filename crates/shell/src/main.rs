@@ -44,6 +44,11 @@ struct Args {
     glass_lite: bool,
     /// `--tilt X,Y`: the light's direction as the phone's tilt would set it (host shots, D121).
     tilt: Option<[f32; 2]>,
+    /// `--place LAT,LON`: where the phone is, for the sky's sun (D128; dev, until the owner can give it in
+    /// Settings).
+    place: Option<shell::sun::Place>,
+    /// `--sun DEGREES[,rising]`: the sun at that height whatever the time (shots).
+    sun: Option<shell::sun::Light>,
     apps: Vec<(String, String)>,
     /// `--icon NAME=FILE`: an icon file for an `--app` tile (dev, D86).
     icons: Vec<(String, std::rc::Rc<lumicon::Icon>)>,
@@ -824,6 +829,8 @@ fn args() -> Result<Args, String> {
         finish: false,
         glass_lite: false,
         tilt: None,
+        place: None,
+        sun: None,
         apps: vec![],
         icons: vec![],
         play: None,
@@ -876,6 +883,16 @@ fn args() -> Result<Args, String> {
                 let (x, y) = (p(x)?, p(y)?);
                 let n = (x * x + y * y).sqrt();
                 a.tilt = Some(if n > 0.0 { [x / n, y / n] } else { [0.0, 0.0] });
+                i += 1;
+            }
+            "--place" => {
+                a.place = Some(shell::sun::Place::parse(&next()?).ok_or("--place LAT,LON")?);
+                i += 1;
+            }
+            "--sun" => {
+                let v = next()?;
+                let (deg, rising) = v.split_once(',').map_or((v.as_str(), false), |(d, r)| (d, r == "rising"));
+                a.sun = Some(shell::sun::light_of(deg.parse().map_err(|_| "--sun DEGREES[,rising]")?, rising));
                 i += 1;
             }
             "--host" => {
@@ -1196,6 +1213,7 @@ fn run(a: Args) -> Result<(), String> {
     let nodes: NodeCentres = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
     let mut starts = 0u64;
     let mut sky = shell::sky::Background::find(&ui.scene);
+    let mut sun_light: Option<shell::sun::Light> = None;
     // Shown for the first time: it moves as if just woken.
     let mut was_off = true;
     let mut light_to: Option<[f32; 2]> = a.tilt;
@@ -1244,7 +1262,20 @@ fn run(a: Args) -> Result<(), String> {
         }
         // The wall clock: rebuilt when the minute changes.
         // A new minute: the battery is read again too (a driver that changes it without an event still shows).
-        if shell::tick_clock(&mut ui, &mut minute) && !a.host && a.battery.is_none() {
+        let ticked = shell::tick_clock(&mut ui, &mut minute);
+        // The sky's sun (D128), once a minute: where it stands at the owner's place; with no place, night.
+        if (ticked || sun_light.is_none())
+            && let Some(b) = &mut sky
+        {
+            let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let l = a.sun.or(a.place.map(|p| shell::sun::light(unix as i64, p))).unwrap_or(shell::sun::NIGHT);
+            if sun_light != Some(l) {
+                sun_light = Some(l);
+                b.live.set_light(l);
+                println!("sky      day {:.2}, low sun {:.2}{}", l.day, l.low, if l.rising { ", rising" } else { "" });
+            }
+        }
+        if ticked && !a.host && a.battery.is_none() {
             feed(&mut ui, Wake::Power, &seen_tx, &mut app, &mut gpu);
             if a.wifi.is_none() {
                 feed(&mut ui, Wake::Wifi, &seen_tx, &mut app, &mut gpu);
@@ -1313,7 +1344,8 @@ fn run(a: Args) -> Result<(), String> {
                 if was_off {
                     b.live.touch(now);
                 }
-                if now.saturating_sub(ui_moved) > QUIET && r.waiting().is_empty() {
+                // (A new light, once a minute, is drawn in a still moment whatever waits: nothing moves then.)
+                if now.saturating_sub(ui_moved) > QUIET && (r.waiting().is_empty() || b.live.due()) {
                     changed = b.step(&mut ui.scene, now, ui.app.sky_seen());
                 }
             }
@@ -1581,7 +1613,9 @@ fn run(a: Args) -> Result<(), String> {
                 wait = wait.min(n as f64 / 1e9);
             }
             // The sky's next step, once the UI has been still long enough.
-            if let Some(n) = sky.as_ref().and_then(|b| b.live.next_in(now)) {
+            // (Not while layers wait to be painted ahead: it does not step then, and waking for it would spin.)
+            let steps = |b: &shell::sky::Background| r.waiting().is_empty() || b.live.due();
+            if let Some(n) = sky.as_ref().filter(|b| steps(b)).and_then(|b| b.live.next_in(now)) {
                 let quiet = (ui_moved + QUIET + 1).saturating_sub(now);
                 wait = wait.min(n.max(quiet) as f64 / 1e9);
             }

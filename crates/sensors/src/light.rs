@@ -10,6 +10,16 @@
 /// The least turn worth sending (radians, about 1°): below it no frame is drawn for the light.
 pub const STEP: f32 = 0.017;
 
+/// The least turn worth sending for a phone held as gravity `g` says. The flatter it lies, the less of gravity
+/// lies in the screen and the more a reading's noise turns the direction of up: the step grows by as much (a
+/// phone resting on a table must send nothing; the shell glides between the lights it gets).
+pub fn step(g: crate::Gravity) -> f32 {
+    let [x, y, z] = g;
+    let len = (x * x + y * y + z * z).sqrt();
+    let upright = if len.is_finite() && len >= 1.0 { (x * x + y * y).sqrt() / len } else { 1.0 };
+    STEP / upright.clamp(0.05, 1.0)
+}
+
 /// How much the light runs ahead of the phone's roll near upright: it turns `1 + LEAD` times as far for a small
 /// roll (a hand tilts a phone 10-30°, and a light turned only that much barely moves along a rim).
 const LEAD: f32 = 2.0;
@@ -125,6 +135,11 @@ mod tests {
             assert!(turn(l, last) < 0.02, "laying it flat, z {z}: {last:?} -> {l:?}");
             last = l;
         }
+        // The step worth sending: a degree held up, more the flatter the phone lies (its noise turns up further).
+        assert_eq!(step([0.0, 9.8, 0.0]), STEP);
+        assert!((step([1.2, 0.0, 9.7]) - STEP / 0.1228).abs() < 0.01);
+        assert_eq!(step([0.0, 0.0, 9.8]), STEP / 0.05);
+        assert_eq!(step([f32::NAN, 0.0, 0.0]), STEP);
         // No reading worth the name: the design's light.
         assert!(near(from_gravity([0.0, 0.0, 0.0], REST), r));
         assert!(near(from_gravity([f32::NAN, 9.8, 0.0], REST), r));

@@ -3,6 +3,7 @@
 //! window covers it. [`sky`] shifts the shapes by depth (parallax) for when the home screen gets pages. It moves while the phone is used and for [`ALIVE`] after, eases to
 //! a stop, and then asks for no frames: a still sky costs nothing.
 
+use crate::sun::Light;
 use render::{Band, Glow, LayerId, Paint, Scene, Sky};
 
 /// How long the sky keeps moving after the last touch or wake (ns).
@@ -14,6 +15,8 @@ const MAX_STEP: f64 = 0.1;
 /// How often it moves (ns): its shapes travel a few pixels a second, so 20 steps a second are smooth, and the
 /// frames between them are left to whatever else moves (or to nothing).
 pub const STEP: u64 = 50_000_000;
+/// How soon a still sky is drawn in a new light (ns).
+const DUE: u64 = 5_000_000;
 
 /// A light shape: where it rests, its orbit (radius and period, s), depth (0 far .. 1 near) and look.
 struct Shape {
@@ -84,6 +87,9 @@ pub struct Live {
     /// When it was last drawn (ns).
     moved: u64,
     seen: bool,
+    /// The sun's light on it (D128), and whether a step is owed for a new light (the sky may be still).
+    light: Light,
+    due: bool,
 }
 
 impl Default for Live {
@@ -94,7 +100,26 @@ impl Default for Live {
 
 impl Live {
     pub fn new() -> Live {
-        Live { t: 0.0, speed: 0.0, last: None, until: 0, drawn: false, moved: 0, seen: true }
+        Live {
+            t: 0.0,
+            speed: 0.0,
+            last: None,
+            until: 0,
+            drawn: false,
+            moved: 0,
+            seen: true,
+            light: crate::sun::NIGHT,
+            due: false,
+        }
+    }
+
+    /// The sun has moved (D128): the sky is drawn in its light at the next step, moving or not.
+    pub fn set_light(&mut self, light: Light) {
+        if light != self.light {
+            self.light = light;
+            self.drawn = false;
+            self.due = true;
+        }
     }
 
     /// The phone is used (a touch, a key, the screen woken): the sky moves for [`ALIVE`] from `now` (ns).
@@ -107,6 +132,12 @@ impl Live {
         self.until = 0;
         self.speed = 0.0;
         self.last = None;
+        self.due = false;
+    }
+
+    /// A step is owed for a new light.
+    pub fn due(&self) -> bool {
+        self.due
     }
 
     /// Whether it moves (a frame is wanted).
@@ -116,12 +147,17 @@ impl Live {
 
     /// How long until it moves next (ns), while it moves.
     pub fn next_in(&self, now: u64) -> Option<u64> {
+        // A new light is drawn soon, moving or not (asked once: a sky nobody sees draws it when it is seen).
+        if self.due {
+            return Some(DUE);
+        }
         self.moving().then(|| self.moved.saturating_add(STEP).saturating_sub(now))
     }
 
     /// Advances to `now` (ns), `seen` whether it shows (no window over it): the sky to draw when it changed, None
     /// when it is still and unchanged.
     pub fn step(&mut self, now: u64, seen: bool) -> Option<Paint> {
+        self.due = false;
         if self.drawn && self.moving() && now < self.moved.saturating_add(STEP) {
             return None;
         }
@@ -155,7 +191,7 @@ impl Live {
         }
         self.drawn = true;
         self.moved = now;
-        Some(Paint::Sky(Box::new(sky(self.t as f32, 0.0))))
+        Some(Paint::Sky(Box::new(sky(self.t as f32, 0.0, self.light))))
     }
 }
 
@@ -184,10 +220,93 @@ impl Background {
     }
 }
 
+/// The sky's colours under one light: the gradient's ends, what the light shapes lean to and how far, and the
+/// band.
+struct Look {
+    top: [f32; 3],
+    bottom: [f32; 3],
+    glow: [f32; 3],
+    lean: f32,
+    band: f32,
+    band_colors: [[f32; 3]; 2],
+}
+
+/// Night: the shapes in their own colours, the aurora at its strongest.
+const NIGHT: Look = Look {
+    top: [0.020, 0.030, 0.090],
+    bottom: [0.060, 0.035, 0.150],
+    glow: [0.0; 3],
+    lean: 0.0,
+    band: 0.38,
+    band_colors: [[0.10, 0.85, 0.80], [0.60, 0.30, 1.0]],
+};
+/// Day: a deep blue (never a bright one: the home's ink is white on it, D110), the shapes paler and bluer, the
+/// band a faint haze.
+const DAY: Look = Look {
+    top: [0.035, 0.110, 0.340],
+    bottom: [0.090, 0.260, 0.500],
+    glow: [0.45, 0.70, 1.0],
+    lean: 0.55,
+    band: 0.16,
+    band_colors: [[0.50, 0.90, 1.0], [0.70, 0.80, 1.0]],
+};
+/// The sun rising: indigo over rose.
+const DAWN: Look = Look {
+    top: [0.100, 0.070, 0.260],
+    bottom: [0.460, 0.220, 0.300],
+    glow: [1.0, 0.55, 0.62],
+    lean: 0.6,
+    band: 0.26,
+    band_colors: [[1.0, 0.70, 0.55], [0.75, 0.45, 1.0]],
+};
+/// The sun setting: violet over amber.
+const DUSK: Look = Look {
+    top: [0.110, 0.050, 0.220],
+    bottom: [0.500, 0.200, 0.100],
+    glow: [1.0, 0.45, 0.18],
+    lean: 0.6,
+    band: 0.26,
+    band_colors: [[1.0, 0.55, 0.20], [0.85, 0.30, 0.70]],
+};
+
+fn mix(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
+    [mix(a[0], b[0], k), mix(a[1], b[1], k), mix(a[2], b[2], k)]
+}
+
+impl Look {
+    fn mix(&self, to: &Look, k: f32) -> Look {
+        // What the shapes lean to is a colour only where they lean at all: weighed by how far.
+        let (wa, wb) = (self.lean * (1.0 - k), to.lean * k);
+        let glow = if wa + wb > 0.0 { mix3(self.glow, to.glow, wb / (wa + wb)) } else { [0.0; 3] };
+        Look {
+            top: mix3(self.top, to.top, k),
+            bottom: mix3(self.bottom, to.bottom, k),
+            glow,
+            lean: mix(self.lean, to.lean, k),
+            band: mix(self.band, to.band, k),
+            band_colors: [
+                mix3(self.band_colors[0], to.band_colors[0], k),
+                mix3(self.band_colors[1], to.band_colors[1], k),
+            ],
+        }
+    }
+
+    /// Night to day by the sun's height, then the low sun's colour over it.
+    fn under(light: Light) -> Look {
+        let low = if light.rising { &DAWN } else { &DUSK };
+        NIGHT.mix(&DAY, light.day.clamp(0.0, 1.0)).mix(low, light.low.clamp(0.0, 1.0) * 0.85)
+    }
+}
+
 /// The sky at scene time `t` (s), shifted up by `shift` (a fraction of the height, for the nearest shapes; far ones
-/// move less).
-pub fn sky(t: f32, shift: f32) -> Sky {
+/// move less), under the sun's `light` (D128).
+pub fn sky(t: f32, shift: f32, light: Light) -> Sky {
     use std::f32::consts::TAU;
+    let look = Look::under(light);
     let glows = SHAPES.map(|s| {
         let a = TAU * t / s.period + s.phase;
         // Near shapes move more with the list than far ones: depth.
@@ -195,7 +314,7 @@ pub fn sky(t: f32, shift: f32) -> Sky {
         let breathe = 1.0 + 0.12 * (a * 2.0).sin();
         Glow {
             at: [s.at[0] + s.orbit[0] * a.cos(), s.at[1] + s.orbit[1] * (a * 1.3).sin() - par],
-            color: s.color,
+            color: mix3(s.color, look.glow, look.lean),
             strength: s.strength * breathe,
             falloff: s.falloff,
         }
@@ -203,10 +322,10 @@ pub fn sky(t: f32, shift: f32) -> Sky {
     let band = Band {
         y: 0.60 - shift * 0.10,
         phase: [(t * 0.17) % TAU, (t * 0.11) % TAU],
-        strength: 0.38,
-        colors: [[0.10, 0.85, 0.80], [0.60, 0.30, 1.0]],
+        strength: look.band,
+        colors: look.band_colors,
     };
-    Sky { top: [0.020, 0.030, 0.090], bottom: [0.060, 0.035, 0.150], glows, band }
+    Sky { top: look.top, bottom: look.bottom, glows, band }
 }
 
 #[cfg(test)]
@@ -263,8 +382,60 @@ mod tests {
     }
 
     #[test]
+    fn the_sky_takes_the_suns_light_and_white_ink_stays_readable_on_it() {
+        use crate::sun::{NIGHT, light_of};
+        // No place known: the sky as it always was.
+        let night = sky(3.0, 0.0, NIGHT);
+        assert_eq!(
+            (night.top, night.bottom, night.band.strength),
+            ([0.020, 0.030, 0.090], [0.060, 0.035, 0.150], 0.38)
+        );
+        assert_eq!(night.glows[0].color, SHAPES[0].color);
+        // Day is bluer and lighter, dawn and dusk are warm below, and they differ.
+        let (day, dawn, dusk) = (
+            sky(3.0, 0.0, light_of(40.0, false)),
+            sky(3.0, 0.0, light_of(0.0, true)),
+            sky(3.0, 0.0, light_of(0.0, false)),
+        );
+        assert!(day.bottom[2] > 3.0 * night.bottom[2] && day.bottom[2] > day.bottom[0]);
+        assert!(dawn.bottom[0] > dawn.bottom[2] && dusk.bottom[0] > 2.0 * dusk.bottom[2]);
+        assert!(dawn.bottom != dusk.bottom && day.glows[2].color != night.glows[2].color);
+        // Through a whole day no step shows, and the gradient never gets so light that white ink fails on it
+        // (4.5 to 1 needs a ground under 0.18 of white's light; the shapes add theirs, so well under).
+        let lum = |c: [f32; 3]| {
+            let lin = c.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+            0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+        };
+        for rising in [true, false] {
+            let mut last = sky(3.0, 0.0, light_of(-30.0, rising));
+            for i in -300..=900 {
+                let s = sky(3.0, 0.0, light_of(f64::from(i) / 10.0, rising));
+                assert!(lum(s.top) < 0.10 && lum(s.bottom) < 0.10, "{i}: {:?} {:?}", s.top, s.bottom);
+                let step = s.bottom.iter().zip(last.bottom).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(step < 0.01, "{i}: {step}");
+                last = s;
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_light_draws_the_sky_once_even_when_it_is_still() {
+        let mut l = Live::new();
+        assert!(l.step(0, true).is_some());
+        assert!(l.step(S, true).is_none(), "still");
+        assert_eq!(l.next_in(S), None);
+        l.set_light(crate::sun::light_of(30.0, false));
+        assert_eq!(l.next_in(S), Some(DUE), "a step is asked for");
+        assert!(l.step(2 * S, true).is_some(), "the new light");
+        assert_eq!(l.next_in(2 * S), None, "once");
+        assert!(l.step(3 * S, true).is_none());
+        l.set_light(crate::sun::light_of(30.0, false));
+        assert!(l.step(4 * S, true).is_none(), "the same light: nothing");
+    }
+
+    #[test]
     fn near_shapes_move_more_with_depth() {
-        let (a, b) = (sky(0.0, 0.0), sky(0.0, 0.2));
+        let (a, b) = (sky(0.0, 0.0, crate::sun::NIGHT), sky(0.0, 0.2, crate::sun::NIGHT));
         let moved = |i: usize| (a.glows[i].at[1] - b.glows[i].at[1]).abs();
         assert!(moved(3) > 3.0 * moved(0), "{} {}", moved(3), moved(0));
     }

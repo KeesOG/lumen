@@ -90,7 +90,7 @@ fn feed(m: &mut dyn sensors::Motion, mut client: UnixStream) -> Result<(), Strin
         let [x, y, z] = m.next()?;
         g = [g[0] + (x - g[0]) * SMOOTH, g[1] + (y - g[1]) * SMOOTH, g[2] + (z - g[2]) * SMOOTH];
         let l = light::from_gravity(g, REST);
-        if rest.is_empty() && sent.is_none_or(|s| light::turn(s, l) > light::STEP) {
+        if rest.is_empty() && sent.is_none_or(|s| light::turn(s, l) > light::step(g)) {
             rest = light::encode(l).to_vec();
             sent = Some(l);
         }
