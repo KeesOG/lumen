@@ -85,6 +85,9 @@ pub enum Access {
     Sleep,
     /// The CPU frequency floor files (cpufreq's, or the vendor's performance manager's), given to the service's uid.
     CpuFloor,
+    /// The vibrator's files where the kernel has it in a class (`power::vibrator`), given to the service's uid; a
+    /// force-feedback motor is an input node and comes with [`Access::Input`].
+    Vibrate,
     /// The motion sensors: the groups the vendor's sensor service runs with (its legacy module, loaded in-process,
     /// opens the same nodes, D130), and the groups owning the kernel's IIO nodes.
     Sensors,
@@ -456,7 +459,7 @@ pub const TABLE: &[Spec] = &[
             caps: SHELL_CAPS,
             syscalls: SHELL_CALLS,
             starts_programs: false,
-            access: &[Access::Graphics, Access::Input, Access::Light, Access::Sleep, Access::CpuFloor],
+            access: &[Access::Graphics, Access::Input, Access::Light, Access::Sleep, Access::CpuFloor, Access::Vibrate],
             // Its `lum shot` socket, for root alone (shotproto).
             dirs: &[("/dev/lumen/shell", 0o700)],
         }),
@@ -507,6 +510,7 @@ fn granted_files(l: &Limits) -> Vec<std::path::PathBuf> {
                     .flatten(),
             ),
             Access::CpuFloor => out.extend(power::floor_files()),
+            Access::Vibrate => out.extend(power::vibrator::Vibrator::files(std::path::Path::new("/sys/class"))),
             Access::WifiControl | Access::Graphics | Access::Input | Access::Sensors => {}
         }
     }
@@ -1164,7 +1168,7 @@ impl Supervisor {
                     out.extend(hal);
                     out.extend(iio_groups());
                 }
-                Access::Light | Access::Sleep | Access::CpuFloor => {}
+                Access::Light | Access::Sleep | Access::CpuFloor | Access::Vibrate => {}
             }
         }
         out.sort_unstable();

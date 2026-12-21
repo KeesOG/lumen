@@ -13,6 +13,7 @@ pub mod backlight;
 pub mod ctl;
 pub mod suspend;
 pub mod thermal_table;
+pub mod vibrator;
 
 use std::fs;
 use std::io;

@@ -257,3 +257,16 @@ fn token_names_and_numbers() {
     assert_eq!(Motion::from_name("effects_slow"), Some(Motion::EffectsSlow));
     assert!(Motion::Spatial.is_spatial() && !Motion::Effects.is_spatial());
 }
+
+#[test]
+fn a_motion_is_felt_as_its_spring_moves_and_effects_are_not() {
+    let s = Style::default();
+    let p = |m| s.pulse(m).map(|p| (p.ms, (p.strength * 100.0).round() as u32));
+    assert_eq!(p(Motion::SpatialFast), Some((13, 47)));
+    assert_eq!(p(Motion::Spatial), Some((19, 69)));
+    assert_eq!(p(Motion::SpatialSlow), Some((28, 100)));
+    assert_eq!((p(Motion::EffectsFast), p(Motion::Effects), p(Motion::EffectsSlow)), (None, None, None));
+    // Reduced motion: every spatial spring is the short one, and so is what is felt.
+    let calm = Theme::default().resolve(&Choices { reduced_motion: true, ..Choices::default() }, None);
+    assert_eq!(calm.pulse(Motion::SpatialSlow).map(|p| p.ms), Some(8));
+}

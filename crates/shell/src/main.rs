@@ -1095,6 +1095,14 @@ fn run(a: Args) -> Result<(), String> {
         }
     }
     let mut sleep = Power::new(&a);
+    // What is touched is felt (D124): the phone's motor, where the kernel has one, on its own thread.
+    let motor = if a.host {
+        None
+    } else {
+        power::vibrator::Vibrator::find(std::path::Path::new("/sys/class"), std::path::Path::new("/dev/input"))
+    };
+    println!("feel     motor {}", motor.as_ref().map_or("none", |m| m.kind()));
+    let motor = motor.map(|m| m.player());
     // The quick panel's slider starts where the backlight is (D131).
     if let Some(p) = &sleep
         && let Some(l) = &p.light
@@ -1284,6 +1292,14 @@ fn run(a: Args) -> Result<(), String> {
             ui.touch(t, &points);
         }
         let mut changed = ui.frame(now);
+        if let Some(m) = ui.take_feel()
+            && let Some(p) = ui.app().style.pulse(m)
+        {
+            println!("feel     {} ({} ms, {:.2})", m.name(), p.ms, p.strength);
+            if let Some(motor) = &motor {
+                motor.play(power::vibrator::Pulse { ms: p.ms, strength: p.strength });
+            }
+        }
         // The live sky (D74): moves while the phone is used and it is seen, and only once the UI has been still for
         // two frames with nothing left to paint ahead: its step recomposes the whole screen, and on top of the UI's
         // own motion (or its last frames still on the GPU) it costs frames on the GE8320.

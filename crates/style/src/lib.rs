@@ -212,6 +212,18 @@ pub struct TextStyle {
     pub line: f32,
 }
 
+/// What a motion feels like (D124): one short pulse of the phone's motor, made from the motion's own spring.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pulse {
+    /// How long (ms).
+    pub ms: u16,
+    /// How strong, 0 to 1 (a motor that is only on or off ignores it).
+    pub strength: f32,
+}
+
+/// The pulse of the slowest spring a theme may be expected to have (s of response): full strength.
+const PULSE_FULL: f32 = 0.55;
+
 /// A spring: the period of the undamped spring in seconds, and its damping ratio (1: no overshoot). The
 /// toolkit's own spring has the same two numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -611,6 +623,15 @@ impl Style {
     }
     pub fn spring(&self, m: Motion) -> Spring {
         self.spring.get(m as usize).copied().unwrap_or(Spring { response: 0.0, damping: 1.0 })
+    }
+    /// The pulse that goes with a motion (D124): a quick spring ticks, a slow one lands; longer and stronger with
+    /// the spring's response, so the hand feels what the eye sees. Effects (opacity, colour) are not felt.
+    pub fn pulse(&self, m: Motion) -> Option<Pulse> {
+        let r = self.spring(m).response;
+        m.is_spatial().then(|| Pulse {
+            ms: (r * 50.0).round().clamp(6.0, 40.0) as u16,
+            strength: (r / PULSE_FULL).clamp(0.3, 1.0),
+        })
     }
     /// The pairs of this style that are not readable (none, unless a caller's raw colours were put in).
     pub fn unreadable(&self) -> Vec<Unreadable> {

@@ -30,6 +30,11 @@ pub trait App {
     fn shade(&self) -> f32 {
         1.0
     }
+    /// What the last message should feel like, if it made something land that the toolkit cannot see as a tap or a
+    /// hold (a sheet let go past its mark): the motion token of what moves. Asked once after every message.
+    fn feel(&mut self) -> Option<style::Motion> {
+        None
+    }
 }
 
 /// The layers a view may have, back to front.
@@ -289,6 +294,8 @@ pub struct Ui<A: App> {
     fresh: HashMap<(u64, Role), Fresh>,
     /// What a resting finger sends ([`View::on_hold`]), when next (s), and whether it has sent it yet.
     hold: Option<(A::Msg, f64, bool)>,
+    /// What has happened since [`Ui::take_feel`] that is felt (D124): the heaviest of it.
+    feel: Option<style::Motion>,
 }
 
 /// Press feedback: a pressed view sinks in by this much on each side (units), at most [`PRESS_MOST`] of its size, so
@@ -351,7 +358,19 @@ impl<A: App> Ui<A> {
             ghosts: HashMap::new(),
             fresh: HashMap::new(),
             hold: None,
+            feel: None,
         }
+    }
+
+    /// What the hand should feel now (D124), once: the motion token of the heaviest thing that happened since the
+    /// last call (a control tapped, a hold that took, what the app said landed). The caller plays its pulse.
+    pub fn take_feel(&mut self) -> Option<style::Motion> {
+        self.feel.take()
+    }
+
+    fn felt(&mut self, m: style::Motion) {
+        // Motion's spatial tokens are in order of weight.
+        self.feel = Some(self.feel.map_or(m, |was| if (m as usize) > (was as usize) { m } else { was }));
     }
 
     /// How far the scrolling view with `key` is scrolled at its latest time (pixels), if it is in the tree.
@@ -488,6 +507,9 @@ impl<A: App> Ui<A> {
     /// Sends the app a message; the view is rebuilt on the next frame.
     pub fn send(&mut self, m: A::Msg) {
         self.app.update(m);
+        if let Some(m) = self.app.feel().filter(|m| m.is_spatial()) {
+            self.felt(m);
+        }
         self.dirty = true;
     }
 
@@ -533,10 +555,15 @@ impl<A: App> Ui<A> {
                     }
                 }
                 Gesture::Tap { .. } => {
+                    // A control (what shows a press) ticks when its tap is taken; a page that takes taps does not.
+                    let control = self.press.is_some();
                     self.release();
                     self.let_go();
                     let held = self.hold.take().is_some_and(|(_, _, sent)| sent);
                     if let Some(m) = self.tap.take().filter(|_| !held) {
+                        if control {
+                            self.felt(style::Motion::SpatialFast);
+                        }
                         self.send(m);
                     }
                 }
@@ -691,7 +718,12 @@ impl<A: App> Ui<A> {
             if self.now >= *next {
                 let m = m.clone();
                 // From the planned time (no drift with the frame rate); after a stall, not a burst.
+                let first = !*sent;
                 (*next, *sent) = ((*next + view::HOLD_REPEAT).max(self.now), true);
+                // The hold takes: felt once, not at every repeat.
+                if first {
+                    self.felt(style::Motion::Spatial);
+                }
                 self.send(m);
             }
             waiting = true;
@@ -2546,6 +2578,57 @@ mod tests {
         u.touch(3050 * MS, &[]);
         u.frame(3060 * MS);
         assert_eq!(u.app.0, [0], "the card itself still takes taps");
+    }
+
+    /// A key whose app says that message 9 made something big land.
+    struct Lands(Option<style::Motion>);
+
+    impl App for Lands {
+        type Msg = u8;
+        fn update(&mut self, m: u8) {
+            self.0 = (m == 9).then_some(style::Motion::SpatialSlow);
+        }
+        fn view(&self) -> View<u8> {
+            column(vec![row(vec![]).size(80.0, 60.0).fill([0.9; 4], 8.0, 0.0).on_tap(1).on_hold(2)])
+        }
+        fn feel(&mut self) -> Option<style::Motion> {
+            self.0.take()
+        }
+    }
+
+    #[test]
+    fn a_control_ticks_a_hold_is_felt_once_a_page_is_not_and_the_app_can_say_what_landed() {
+        use style::Motion;
+        let mut u = Ui::new(Sheet, [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        assert_eq!(u.take_feel(), None);
+        // The page takes the tap and is no control.
+        u.touch(10 * MS, &finger(300.0, 400.0));
+        u.touch(60 * MS, &[]);
+        u.frame(70 * MS);
+        assert_eq!(u.take_feel(), None, "a page");
+        u.touch(1000 * MS, &finger(60.0, 40.0));
+        assert_eq!(u.take_feel(), None, "not at the touch: when the tap is taken");
+        u.touch(1060 * MS, &[]);
+        assert_eq!(u.take_feel(), Some(Motion::SpatialFast), "the button");
+        assert_eq!(u.take_feel(), None, "once");
+
+        let mut u = Ui::new(Lands(None), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        u.touch(2000 * MS, &finger(40.0, 30.0));
+        let mut felt = vec![];
+        for t in (2016..2000 + 450 + 3 * 70).step_by(16) {
+            u.frame(t * MS);
+            felt.extend(u.take_feel());
+        }
+        u.touch(2700 * MS, &[]);
+        felt.extend(u.take_feel());
+        assert_eq!(felt, [Motion::Spatial], "the hold when it takes; not its repeats, not the lift");
+        // The heaviest of what happened between two frames is felt.
+        u.touch(4000 * MS, &finger(40.0, 30.0));
+        u.touch(4060 * MS, &[]);
+        u.send(9);
+        assert_eq!(u.take_feel(), Some(Motion::SpatialSlow));
     }
 
     /// A key that repeats: tap = one; held = one after the wait, then one per repeat, and no tap at the lift.

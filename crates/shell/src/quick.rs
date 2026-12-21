@@ -75,6 +75,7 @@ impl Home {
                     self.quick = open.then_some(Quick { open: true, pull: 0.0, bright_from: None, held: false });
                     if open {
                         self.taps += 1;
+                        self.feel = Some(style::Motion::Spatial);
                     }
                 } else if !q.open {
                     q.held = true;
@@ -85,6 +86,7 @@ impl Home {
                 let Some(q) = &mut self.quick else { return true };
                 if d.phase == Phase::End {
                     if q.pull < -PULL || d.vy < -FLING {
+                        self.feel = Some(style::Motion::Spatial);
                         self.quick = None;
                     } else {
                         q.pull = 0.0;
@@ -319,8 +321,12 @@ mod tests {
         h.update_msg(Msg::QuickPush(drag(Phase::Move, 0.0, -30.0, 0.0)));
         h.update_msg(Msg::QuickPush(drag(Phase::End, 0.0, -30.0, 0.0)));
         assert!(h.quick.as_ref().is_some_and(|q| q.open && q.pull == 0.0));
+        // The panel landing open was felt (D124); staying where it was is not; landing shut is.
+        assert_eq!(ui::App::feel(&mut h), Some(style::Motion::Spatial));
+        assert_eq!(ui::App::feel(&mut h), None);
         h.update_msg(Msg::QuickPush(drag(Phase::End, 0.0, -10.0, -2000.0)));
         assert!(h.quick.is_none());
+        assert_eq!(ui::App::feel(&mut h), Some(style::Motion::Spatial));
         // A short fast flick down opens it too.
         h.update_msg(Msg::QuickPull(drag(Phase::End, 0.0, 20.0, 2000.0)));
         assert!(h.quick.as_ref().is_some_and(|q| q.open));

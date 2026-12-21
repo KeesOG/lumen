@@ -189,6 +189,8 @@ pub struct Home {
     pub open: Option<usize>,
     /// The open window under a finger on its home bar: how far it has been pushed (units; up is negative).
     pub push: Option<(f32, f32)>,
+    /// What the last message made land (D124), until the toolkit asks.
+    pub feel: Option<style::Motion>,
     /// Taps handled (for logs).
     pub taps: u32,
     /// The library's apps (D123), in the order they came.
@@ -880,6 +882,10 @@ impl Home {
 impl App for Home {
     type Msg = Msg;
 
+    fn feel(&mut self) -> Option<style::Motion> {
+        self.feel.take()
+    }
+
     fn update(&mut self, m: Msg) {
         if self.system_update(&m) || self.quick_update(&m) {
             return;
@@ -901,7 +907,10 @@ impl App for Home {
             Msg::HomePush(d) => match d.phase {
                 Phase::Start | Phase::Move => self.push = Some((d.dx, d.dy)),
                 // Far enough or flicked up: home. Else the window springs back to where it was.
-                Phase::End if -d.dy > HOME_PUSH || d.vy < -HOME_FLICK => self.update(Msg::Close),
+                Phase::End if -d.dy > HOME_PUSH || d.vy < -HOME_FLICK => {
+                    self.feel = Some(style::Motion::SpatialSlow);
+                    self.update(Msg::Close)
+                }
                 Phase::End => self.push = None,
             },
             Msg::Pick(choice) => {
@@ -1354,6 +1363,7 @@ pub(crate) mod tests {
             date: String::new(),
             open: None,
             push: None,
+            feel: None,
             taps: 0,
             search: None,
             tiles: vec![],
@@ -1642,9 +1652,13 @@ pub(crate) mod tests {
         h.update(Msg::HomePush(drag(Phase::Move, -10.0, -900.0)));
         h.update(Msg::HomePush(drag(Phase::End, -10.0, -900.0)));
         assert_eq!(h.open, None);
+        // A window taken home by the hand lands and is felt (D124); one that springs back or is tapped shut is not.
+        assert_eq!(App::feel(&mut h), Some(style::Motion::SpatialSlow));
         h.update(Msg::Open(mail));
+        h.update(Msg::HomePush(drag(Phase::End, -40.0, 0.0)));
         h.update(Msg::Close);
         assert_eq!(h.open, None);
+        assert_eq!(App::feel(&mut h), None);
     }
 
     #[test]

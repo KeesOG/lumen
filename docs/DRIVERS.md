@@ -23,7 +23,7 @@ composer, the Wi-Fi HAL and supplicant, `wmt_loader`, `wmt_launcher`, `wlan_assi
 | ↳ D114 built 2026-12-19 | the calibration partitions carry a writable copy (overlay: the partition below, a directory on Lumen's encrypted data above); device: 5 of 5 mounted so, kernel "Save old_data fail" 1 → 0 a start, Wi-Fi online; `nvram_daemon` and `fuelgauged_nvram` themselves not started yet | | |
 | `pq-2-2` | picture-quality settings of the display driver | composer: "libpq_cust.so absent"; colours are the driver's defaults | low–medium |
 | `ccci_mdinit`, `ccci_fsd`, `ccci_rpcd`, RIL | start the modem | no modem: no calls or data (not built yet, ROADMAP) | later |
-| audio, camera, sensors, Bluetooth, GNSS, vibrator, light, health, power HALs | each block's HAL | blocks Lumen has no client for yet; light/battery/power use kernel-standard files instead | later / by design |
+| audio, camera, sensors, Bluetooth, GNSS, vibrator (kernel paths built: `power::vibrator`), light, health, power HALs | each block's HAL | blocks Lumen has no client for yet; light/battery/power use kernel-standard files instead | later / by design |
 | `aee_aedv*`, loggers (`emdlogger`, `connsyslogger`, `mnld` debug) | the maker's crash and log collectors | nothing | **keep off** (better than Android: less code, nothing collected) |
 
 ## 2. What Android's own start script sets up and Lumen does not
