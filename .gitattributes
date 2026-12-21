@@ -1,0 +1,2 @@
+# GitHub counts languages by file type: our hand-written NEON loops are in crates/*/src/neon/*.S.
+*.S linguist-language=Assembly

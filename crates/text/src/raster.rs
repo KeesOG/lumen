@@ -156,38 +156,7 @@ fn coverage_ref(acc: &[f32], out: &mut [u8]) {
 unsafe fn coverage_neon(acc: *const f32, out: *mut u8, n: usize) {
     // SAFETY: the caller's contract; the loop touches exactly `n` floats of `acc` and `n` bytes of `out`.
     unsafe {
-        core::arch::asm!(
-            "movi v3.4s, #0",            // zero, shifted in
-            "movi v4.4s, #0",            // the running sum, in every lane
-            "fmov v5.4s, #1.0",
-            "mov {t:w}, #0x437f0000",    // 255.0
-            "dup v6.4s, {t:w}",
-            "fmov v7.4s, #0.5",
-            "2:",
-            "ld1 {{v0.4s}}, [{acc}], #16",
-            "ext v1.16b, v3.16b, v0.16b, #12", // [0, a0, a1, a2]
-            "fadd v0.4s, v0.4s, v1.4s",
-            "ext v1.16b, v3.16b, v0.16b, #8",  // [0, 0, b0, b1]
-            "fadd v0.4s, v0.4s, v1.4s",        // the sums inside the group
-            "fadd v0.4s, v0.4s, v4.4s",        // and the sum before it
-            "dup v4.4s, v0.s[3]",
-            "fabs v1.4s, v0.4s",
-            "fminnm v1.4s, v1.4s, v5.4s",    // as Rust's `min`: a NaN gives the other side
-            "fmul v1.4s, v1.4s, v6.4s",
-            "fadd v1.4s, v1.4s, v7.4s",
-            "fcvtzu v1.4s, v1.4s",
-            "xtn v1.4h, v1.4s",
-            "xtn v1.8b, v1.8h",
-            "st1 {{v1.s}}[0], [{out}], #4",
-            "subs {n}, {n}, #4",
-            "b.ne 2b",
-            acc = inout(reg) acc => _,
-            out = inout(reg) out => _,
-            n = inout(reg) n => _,
-            t = out(reg) _,
-            out("v0") _, out("v1") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _,
-            options(nostack),
-        );
+        lumen_text_coverage_neon(acc as usize, out as usize, n as usize);
     }
 }
 
@@ -264,6 +233,47 @@ pub fn rasterize(font: &Font, glyph: u16, size: f32, x_frac: f32) -> Bitmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every assembly file of the system (`crates/*/src/neon/*.S`) keeps the rules that make it safe to call as
+    /// a plain function: it never touches the stack or a register its caller expects to keep (x18 to x30, the
+    /// low halves of v8 to v15), it calls nothing, and it returns once, at its end.
+    #[test]
+    fn assembly_files_keep_the_leaf_contract() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = vec![];
+        for c in std::fs::read_dir(crates).unwrap().flatten() {
+            let dir = c.path().join("src/neon");
+            files.extend(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
+        }
+        files.retain(|p| p.extension().is_some_and(|e| e == "S"));
+        assert!(files.len() >= 5, "the assembly files are found: {files:?}");
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let code: Vec<&str> = text.lines().map(|l| l.split("//").next().unwrap_or("").trim()).collect();
+            let code: Vec<&str> = code.into_iter().filter(|l| !l.is_empty()).collect();
+            assert_eq!(code.last(), Some(&"ret"), "{}: ends by returning", f.display());
+            assert_eq!(code.iter().filter(|l| **l == "ret").count(), 1, "{}: one return", f.display());
+            for line in code.iter().filter(|l| !l.starts_with('.') && !l.ends_with(':')) {
+                let op = line.split_whitespace().next().unwrap_or("");
+                let calls = ["bl", "blr", "br", "svc", "hvc", "smc", "brk"].contains(&op);
+                assert!(!calls, "{}: `{line}` leaves the function", f.display());
+                let words = line.split(|c: char| !c.is_ascii_alphanumeric());
+                for w in words.filter(|w| !w.is_empty()) {
+                    let (kind, number) = w.split_at(1);
+                    let Ok(n) = number.parse::<u32>() else {
+                        assert!(!["sp", "wsp", "lr", "fp"].contains(&w), "{}: `{line}` uses {w}", f.display());
+                        continue;
+                    };
+                    let kept = match kind {
+                        "x" | "w" => (18..=30).contains(&n),
+                        "v" | "q" | "d" | "s" | "h" | "b" => (8..=15).contains(&n),
+                        _ => false,
+                    };
+                    assert!(!kept, "{}: `{line}` uses {w}, which the caller keeps", f.display());
+                }
+            }
+        }
+    }
 
     /// D129: the NEON running sum gives the reference's coverage on random cells, broken cells (NaN, infinities,
     /// huge values) and every length. The sum inside a group of 4 is added in another order, so a level may differ
@@ -365,4 +375,11 @@ mod tests {
         rect(&mut r, -3.0, -3.0, 9.0, 9.0);
         assert!(r.finish().iter().all(|&v| v == 255));
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/coverage.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn lumen_text_coverage_neon(acc: usize, out: usize, n: usize);
 }

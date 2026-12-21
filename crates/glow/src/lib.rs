@@ -337,71 +337,23 @@ impl Halo<'_> {
         let [sr, sg, sb] = self.shifts;
         // SAFETY: the caller's contract; see the bounds named there for every load and store below.
         unsafe {
-            core::arch::asm!(
-                "ld1 {{v20.4s, v21.4s}}, [{consts}]", // the light's colour, the row's sky
-                "fmul s17, s17, s17",                 // dy * dy
-                "fmov v22.4s, #1.0",
-                "movi v23.4s, #0",
-                "mov {t:w}, #0xf000",                 // 4095.0 = 0x457ff000
-                "movk {t:w}, #0x457f, lsl #16",
-                "dup v24.4s, {t:w}",
-                "2:",
-                "ucvtf s0, {x}",
-                "add {x}, {x}, #1",
-                "fsub s0, s0, s16",              // dx
-                "fmul s0, s0, s0",
-                "fadd s0, s0, s17",
-                "fmul s0, s0, s18",              // the table step
-                "fcvtzu {i:w}, s0",
-                "frintz s1, s0",
-                "fsub s1, s0, s1",               // the share of the next step
-                "add {i}, {table}, {i}, lsl #2",
-                "ldp s2, s3, [{i}]",
-                "fsub s3, s3, s2",
-                "fmul s3, s3, s1",
-                "fadd s2, s2, s3",               // the halo here
-                "dup v2.4s, v2.s[0]",
-                "fmul v2.4s, v20.4s, v2.4s",
-                "fadd v2.4s, v21.4s, v2.4s",     // sky + light * halo
-                "fminnm v2.4s, v2.4s, v22.4s",
-                "fmaxnm v2.4s, v2.4s, v23.4s",
-                "fmul v2.4s, v2.4s, v24.4s",
-                "fcvtzu v2.4s, v2.4s",           // 0..=4095
-                "umov {c:w}, v2.s[0]",
-                "ldrb {c:w}, [{srgb}, {c}]",
-                "lsl {px:w}, {c:w}, {sr:w}",
-                "umov {c:w}, v2.s[1]",
-                "ldrb {c:w}, [{srgb}, {c}]",
-                "lsl {c:w}, {c:w}, {sg:w}",
-                "orr {px:w}, {px:w}, {c:w}",
-                "umov {c:w}, v2.s[2]",
-                "ldrb {c:w}, [{srgb}, {c}]",
-                "lsl {c:w}, {c:w}, {sb:w}",
-                "orr {px:w}, {px:w}, {c:w}",
-                "orr {px:w}, {px:w}, {alpha:w}",
-                "str {px:w}, [{dst}], #4",
-                "subs {n}, {n}, #1",
-                "b.ne 2b",
-                consts = in(reg) consts.as_ptr(),
-                table = in(reg) self.table.as_ptr(),
-                srgb = in(reg) self.g.to_srgb.as_ptr(),
-                dst = inout(reg) dst => _,
-                n = inout(reg) n => _,
-                x = inout(reg) a => _,
-                sr = in(reg) sr,
-                sg = in(reg) sg,
-                sb = in(reg) sb,
-                alpha = in(reg) self.alpha,
-                t = out(reg) _,
-                i = out(reg) _,
-                c = out(reg) _,
-                px = out(reg) _,
-                in("v16") cx,
-                inout("v17") dy => _,
-                in("v18") self.scale,
-                out("v0") _, out("v1") _, out("v2") _, out("v3") _,
-                out("v20") _, out("v21") _, out("v22") _, out("v23") _, out("v24") _,
-                options(nostack),
+            lumen_glow_sky_row_neon(
+                [
+                    consts.as_ptr() as usize,
+                    self.table.as_ptr() as usize,
+                    self.g.to_srgb.as_ptr() as usize,
+                    dst as usize,
+                    n as usize,
+                    a as usize,
+                    sr as usize,
+                    sg as usize,
+                    sb as usize,
+                    self.alpha as usize,
+                ]
+                .as_ptr(),
+                cx,
+                dy,
+                self.scale,
             );
         }
     }
@@ -544,86 +496,24 @@ impl Row<'_> {
         let [sr, sg, sb] = self.shifts;
         // SAFETY: the caller's contract; see the bounds named there for every load below.
         unsafe {
-            core::arch::asm!(
-                "ld1 {{v20.4s}}, [{light}]",     // the light's colour per channel lane
-                "fmul s17, s17, s17",            // dy * dy
-                "fmov v21.4s, #1.0",
-                "movi v22.4s, #0",
-                "mov {t:w}, #0xf000",            // 4095.0 = 0x457ff000
-                "movk {t:w}, #0x457f, lsl #16",
-                "dup v23.4s, {t:w}",
-                "2:",
-                "fmul s0, s16, s16",
-                "fadd s0, s0, s17",
-                "fsqrt s0, s0",                  // r
-                "fadd s16, s16, s18",            // dx += scale
-                "fcvtzu {i:w}, s0",              // the table step
-                "frintz s1, s0",
-                "fsub s1, s0, s1",               // the share of the next step
-                "add {i}, {table}, {i}, lsl #3",
-                "ldr q2, [{i}]",                 // [c0, w0, c1, w1]
-                "ext v3.16b, v2.16b, v2.16b, #8",
-                "fsub v3.4s, v3.4s, v2.4s",
-                "dup v1.4s, v1.s[0]",
-                "fmul v3.4s, v3.4s, v1.4s",
-                "fadd v2.4s, v2.4s, v3.4s",      // [c, w, ..]
-                "ldr {px:w}, [{src}], #4",
-                "lsr {a:w}, {px:w}, {sr:w}",
-                "and {a}, {a}, #0xff",
-                "ldr s4, [{lin}, {a}, lsl #2]",  // red, linear (the other lanes zero)
-                "lsr {a:w}, {px:w}, {sg:w}",
-                "and {a}, {a}, #0xff",
-                "add {a}, {lin}, {a}, lsl #2",
-                "ld1 {{v4.s}}[1], [{a}]",
-                "lsr {a:w}, {px:w}, {sb:w}",
-                "and {a}, {a}, #0xff",
-                "add {a}, {lin}, {a}, lsl #2",
-                "ld1 {{v4.s}}[2], [{a}]",
-                "dup v5.4s, v2.s[0]",
-                "fmul v5.4s, v5.4s, v20.4s",     // l * c
-                "fadd v4.4s, v4.4s, v5.4s",
-                "dup v6.4s, v2.s[1]",
-                "fadd v4.4s, v4.4s, v6.4s",      // + w
-                "fminnm v4.4s, v4.4s, v21.4s",
-                "fmaxnm v4.4s, v4.4s, v22.4s",
-                "fmul v4.4s, v4.4s, v23.4s",
-                "fcvtzu v4.4s, v4.4s",           // 0..=4095
-                "umov {a:w}, v4.s[0]",
-                "ldrb {a:w}, [{srgb}, {a}]",
-                "lsl {px:w}, {a:w}, {sr:w}",
-                "umov {a:w}, v4.s[1]",
-                "ldrb {a:w}, [{srgb}, {a}]",
-                "lsl {a:w}, {a:w}, {sg:w}",
-                "orr {px:w}, {px:w}, {a:w}",
-                "umov {a:w}, v4.s[2]",
-                "ldrb {a:w}, [{srgb}, {a}]",
-                "lsl {a:w}, {a:w}, {sb:w}",
-                "orr {px:w}, {px:w}, {a:w}",
-                "orr {px:w}, {px:w}, {alpha:w}",
-                "str {px:w}, [{dst}], #4",
-                "subs {n}, {n}, #1",
-                "b.ne 2b",
-                light = in(reg) light.as_ptr(),
-                table = in(reg) self.table.as_ptr(),
-                lin = in(reg) self.g.to_lin.as_ptr(),
-                srgb = in(reg) self.g.to_srgb.as_ptr(),
-                src = inout(reg) src => _,
-                dst = inout(reg) dst => _,
-                n = inout(reg) n => _,
-                sr = in(reg) sr,
-                sg = in(reg) sg,
-                sb = in(reg) sb,
-                alpha = in(reg) self.alpha,
-                t = out(reg) _,
-                i = out(reg) _,
-                a = out(reg) _,
-                px = out(reg) _,
-                inout("v16") dx => _,
-                inout("v17") dy => _,
-                in("v18") self.scale,
-                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
-                out("v20") _, out("v21") _, out("v22") _, out("v23") _,
-                options(nostack),
+            lumen_glow_lit_row_neon(
+                [
+                    light.as_ptr() as usize,
+                    self.table.as_ptr() as usize,
+                    self.g.to_lin.as_ptr() as usize,
+                    self.g.to_srgb.as_ptr() as usize,
+                    src as usize,
+                    dst as usize,
+                    n as usize,
+                    sr as usize,
+                    sg as usize,
+                    sb as usize,
+                    self.alpha as usize,
+                ]
+                .as_ptr(),
+                dx,
+                dy,
+                self.scale,
             );
         }
     }
@@ -946,4 +836,18 @@ mod tests {
         // A short screen keeps the light on it.
         assert_eq!(light_at(&display::Memory::new(360, 500).mode()).1, 40.0);
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/sky_row.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn lumen_glow_sky_row_neon(args: *const usize, f0: f32, f1: f32, f2: f32);
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/lit_row.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn lumen_glow_lit_row_neon(args: *const usize, f0: f32, f1: f32, f2: f32);
 }

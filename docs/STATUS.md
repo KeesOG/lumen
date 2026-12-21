@@ -22,7 +22,7 @@
    ARP) for 8+ min, until the power key; `wifid events` records it. A phone being debugged stays awake (D135).
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. D134: NEON glyphs 2.3x, icons 1.4x, light 1.3x, sky 1.2x, tested as arm64; security-audited (1 bound fixed).
+5. D134: NEON glyphs 2.3x, icons 1.4x, light 1.3x, sky 1.2x: `crates/*/src/neon/*.S`, tested as arm64, audited.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

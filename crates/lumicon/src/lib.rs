@@ -420,66 +420,7 @@ unsafe fn blend_neon(dst: *mut f32, cov: *const u8, n: usize, src: &[f32; 4]) {
     // SAFETY: the caller's contract; each step reads 4 bytes of `cov` and reads and writes 16 floats of `dst`,
     // `n / 4` steps; `src` is four floats.
     unsafe {
-        core::arch::asm!(
-            "ld1 {{v16.4s}}, [{src}]",        // the colour
-            "dup v17.4s, v16.s[3]",           // its alpha
-            "fmov v18.4s, #1.0",
-            "mov {c:w}, #0x437f0000",         // 255.0
-            "dup v19.4s, {c:w}",
-            "2:",
-            "ldr {c:w}, [{cov}], #4",
-            "cbz {c:w}, 3f",
-            "fmov s0, {c:w}",
-            "uxtl v0.8h, v0.8b",
-            "uxtl v0.4s, v0.4h",
-            "ucvtf v0.4s, v0.4s",
-            "fdiv v0.4s, v0.4s, v19.4s",      // k of the four pixels
-            "fmul v1.4s, v17.4s, v0.4s",      // a = alpha * k
-            "fsub v1.4s, v18.4s, v1.4s",      // 1 - a
-            "ld1 {{v4.4s, v5.4s, v6.4s, v7.4s}}, [{dst}]",
-            "fcmeq v20.4s, v0.4s, #0.0",      // the pixels of no coverage: they keep their value
-            "dup v2.4s, v0.s[0]",
-            "dup v3.4s, v1.s[0]",
-            "dup v21.4s, v20.s[0]",
-            "fmul v2.4s, v16.4s, v2.4s",      // src * k
-            "fmul v3.4s, v4.4s, v3.4s",       // dst * (1 - a)
-            "fadd v2.4s, v2.4s, v3.4s",
-            "bif v4.16b, v2.16b, v21.16b", // unless the pixel has no coverage
-            "dup v2.4s, v0.s[1]",
-            "dup v3.4s, v1.s[1]",
-            "dup v21.4s, v20.s[1]",
-            "fmul v2.4s, v16.4s, v2.4s",
-            "fmul v3.4s, v5.4s, v3.4s",
-            "fadd v2.4s, v2.4s, v3.4s",
-            "bif v5.16b, v2.16b, v21.16b",
-            "dup v2.4s, v0.s[2]",
-            "dup v3.4s, v1.s[2]",
-            "dup v21.4s, v20.s[2]",
-            "fmul v2.4s, v16.4s, v2.4s",
-            "fmul v3.4s, v6.4s, v3.4s",
-            "fadd v2.4s, v2.4s, v3.4s",
-            "bif v6.16b, v2.16b, v21.16b",
-            "dup v2.4s, v0.s[3]",
-            "dup v3.4s, v1.s[3]",
-            "dup v21.4s, v20.s[3]",
-            "fmul v2.4s, v16.4s, v2.4s",
-            "fmul v3.4s, v7.4s, v3.4s",
-            "fadd v2.4s, v2.4s, v3.4s",
-            "bif v7.16b, v2.16b, v21.16b",
-            "st1 {{v4.4s, v5.4s, v6.4s, v7.4s}}, [{dst}]",
-            "3:",
-            "add {dst}, {dst}, #64",
-            "subs {n}, {n}, #4",
-            "b.ne 2b",
-            src = in(reg) src.as_ptr(),
-            dst = inout(reg) dst => _,
-            cov = inout(reg) cov => _,
-            n = inout(reg) n => _,
-            c = out(reg) _,
-            out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
-            out("v7") _, out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _, out("v21") _,
-            options(nostack),
-        );
+        lumen_icon_blend_neon(src.as_ptr() as usize, dst as usize, cov as usize, n as usize);
     }
 }
 
@@ -524,65 +465,7 @@ unsafe fn pack_neon(acc: *const f32, mask: *const u8, out: *mut u8, n: usize) {
     // SAFETY: the caller's contract; each step reads 16 floats of `acc` and 4 bytes of `mask` and writes 16
     // bytes of `out`, `n / 4` steps.
     unsafe {
-        core::arch::asm!(
-            "movi v17.4s, #0",
-            "fmov v18.4s, #0.5",
-            "mov {c:w}, #0x437f0000",         // 255.0
-            "dup v19.4s, {c:w}",
-            "2:",
-            "ldr {c:w}, [{mask}], #4",
-            "fmov s0, {c:w}",
-            "uxtl v0.8h, v0.8b",
-            "uxtl v0.4s, v0.4h",
-            "ucvtf v0.4s, v0.4s",
-            "fdiv v0.4s, v0.4s, v19.4s",      // m of the four pixels
-            "ld1 {{v4.4s, v5.4s, v6.4s, v7.4s}}, [{acc}], #64",
-            "dup v1.4s, v0.s[0]",
-            "dup v2.4s, v0.s[1]",
-            "dup v3.4s, v0.s[2]",
-            "dup v0.4s, v0.s[3]",
-            "fmul v4.4s, v4.4s, v1.4s",       // v * m
-            "fmul v5.4s, v5.4s, v2.4s",
-            "fmul v6.4s, v6.4s, v3.4s",
-            "fmul v7.4s, v7.4s, v0.4s",
-            "fmul v4.4s, v4.4s, v19.4s",      // * 255
-            "fmul v5.4s, v5.4s, v19.4s",
-            "fmul v6.4s, v6.4s, v19.4s",
-            "fmul v7.4s, v7.4s, v19.4s",
-            "fadd v4.4s, v4.4s, v18.4s",      // + 0.5
-            "fadd v5.4s, v5.4s, v18.4s",
-            "fadd v6.4s, v6.4s, v18.4s",
-            "fadd v7.4s, v7.4s, v18.4s",
-            "fmax v4.4s, v4.4s, v17.4s",      // clamped as Rust's `clamp`: a NaN stays one, and becomes 0 below
-            "fmax v5.4s, v5.4s, v17.4s",
-            "fmax v6.4s, v6.4s, v17.4s",
-            "fmax v7.4s, v7.4s, v17.4s",
-            "fmin v4.4s, v4.4s, v19.4s",
-            "fmin v5.4s, v5.4s, v19.4s",
-            "fmin v6.4s, v6.4s, v19.4s",
-            "fmin v7.4s, v7.4s, v19.4s",
-            "fcvtzu v4.4s, v4.4s",
-            "fcvtzu v5.4s, v5.4s",
-            "fcvtzu v6.4s, v6.4s",
-            "fcvtzu v7.4s, v7.4s",
-            "xtn v4.4h, v4.4s",
-            "xtn2 v4.8h, v5.4s",
-            "xtn v6.4h, v6.4s",
-            "xtn2 v6.8h, v7.4s",
-            "xtn v4.8b, v4.8h",
-            "xtn2 v4.16b, v6.8h",
-            "st1 {{v4.16b}}, [{out}], #16",
-            "subs {n}, {n}, #4",
-            "b.ne 2b",
-            acc = inout(reg) acc => _,
-            mask = inout(reg) mask => _,
-            out = inout(reg) out => _,
-            n = inout(reg) n => _,
-            c = out(reg) _,
-            out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
-            out("v7") _, out("v17") _, out("v18") _, out("v19") _,
-            options(nostack),
-        );
+        lumen_icon_pack_neon(acc as usize, mask as usize, out as usize, n as usize);
     }
 }
 
@@ -823,4 +706,18 @@ mod tests {
         let want = (28.0 * 4.0 + std::f32::consts::PI * 4.0) * 4.0;
         assert!((line - want).abs() < want * 0.02, "{line} {want}");
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/blend.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn lumen_icon_blend_neon(src: usize, dst: usize, cov: usize, n: usize);
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/pack.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn lumen_icon_pack_neon(acc: usize, mask: usize, out: usize, n: usize);
 }
