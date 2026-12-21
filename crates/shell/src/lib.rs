@@ -38,6 +38,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         night: style::Style::default(),
         first: None,
         city: None,
+        sky_hue: None,
         regular,
         semibold,
         clock: time,

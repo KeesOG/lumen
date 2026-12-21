@@ -164,6 +164,10 @@ pub enum FirstStart {
 
 pub const FIRST: u64 = 5600;
 
+/// The sky's accent moves in steps of this many degrees of hue: too small to see as a step, and the system is
+/// not styled anew every minute of a long dusk.
+pub const SKY_HUE_STEP: f32 = 3.0;
+
 /// Keys of the system screens.
 pub const LOCK: u64 = 5000;
 pub const LOCK_PAD: u64 = 5100;
@@ -590,9 +594,25 @@ impl Home {
     pub fn set_look(&mut self, choices: &style::Choices) {
         let theme = style::Theme::default();
         self.choices = *choices;
-        self.style = theme.resolve(choices, None);
-        self.night = theme.resolve(&style::Choices { dark: true, ..*choices }, None);
+        // The accent: the one the user pinned, else the sky's (D128), else the theme's.
+        let with = style::Choices { accent: choices.accent.or(self.sky_hue), ..*choices };
+        self.style = theme.resolve(&with, None);
+        self.night = theme.resolve(&style::Choices { dark: true, ..with }, None);
         self.wifi_icons.borrow_mut().clear();
+    }
+
+    /// The accent the sky gives under `light` (D128), in whole steps of [`SKY_HUE_STEP`] degrees: what
+    /// [`Home::set_sky_hue`] takes.
+    pub fn sky_hue_under(light: crate::sun::Light) -> Option<f32> {
+        let h = crate::sky::accent(light, style::Theme::default().accent.hue)?;
+        Some(((h / SKY_HUE_STEP).round() * SKY_HUE_STEP).rem_euclid(360.0))
+    }
+
+    /// Takes the sky's accent: everything is styled anew, as after a choice in Appearance.
+    pub fn set_sky_hue(&mut self, hue: Option<f32>) {
+        self.sky_hue = hue;
+        let choices = self.choices;
+        self.set_look(&choices);
     }
 
     /// The lock screen: over everything, every tap its own.

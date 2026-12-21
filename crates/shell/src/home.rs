@@ -183,6 +183,8 @@ pub struct Home {
     pub night: style::Style,
     /// The owner's city (D138): the clock's time zone and the sky's sun. None until picked: UTC and night.
     pub city: Option<place::City>,
+    /// The accent's hue the sky gives now (D128); None at night, and never used over an accent the user pinned.
+    pub sky_hue: Option<f32>,
     pub regular: FontRef,
     pub semibold: FontRef,
     pub clock: String,
@@ -1369,6 +1371,7 @@ pub(crate) mod tests {
             style: style::Style::default(),
             night: style::Style::default(),
             city: None,
+            sky_hue: None,
             regular: f(),
             semibold: f(),
             clock: String::new(),
@@ -1613,6 +1616,36 @@ pub(crate) mod tests {
         assert!(h.shade() < 1.0);
         h.update(Msg::SettingsRow(4));
         assert_eq!((h.style.dark, h.style.color(Role::Background)), (true, dark));
+    }
+
+    /// The accent follows the sky (D128) and a pinned accent stays.
+    #[test]
+    fn the_skys_accent_styles_the_system_unless_one_is_pinned() {
+        use style::Role;
+        let mut h = home();
+        let own = h.style.color(Role::Accent);
+        let dusk = Home::sky_hue_under(crate::sun::light_of(0.0, false));
+        assert!(dusk.is_some_and(|d| d % crate::system::SKY_HUE_STEP == 0.0), "{dusk:?}");
+        assert_eq!(Home::sky_hue_under(crate::sun::NIGHT), None);
+        h.set_sky_hue(dusk);
+        let amber = h.style.color(Role::Accent);
+        assert!(amber != own && amber[0] > amber[2], "{amber:?}");
+        assert_eq!(h.night.color(Role::Accent), amber);
+        assert!(h.style.unreadable().is_empty());
+        // The user's own choices are kept as they were; the light look takes the same accent.
+        assert_eq!(h.choices.accent, None);
+        h.update(Msg::SettingsOpen);
+        h.update(Msg::SettingsRow(4));
+        assert!(!h.style.dark && h.sky_hue == dusk && h.style.unreadable().is_empty());
+        // Night again: the theme's own.
+        h.update(Msg::SettingsRow(4));
+        h.set_sky_hue(None);
+        assert_eq!(h.style.color(Role::Accent), own);
+        // Pinned: the sky changes nothing.
+        h.set_look(&style::Choices { accent: Some(140.0), ..h.choices });
+        let green = h.style.color(Role::Accent);
+        h.set_sky_hue(dusk);
+        assert_eq!(h.style.color(Role::Accent), green);
     }
 
     /// The owner's city (D138): typed on the Place page, taken by its row or by Enter; the keys go to that page

@@ -1303,6 +1303,11 @@ fn run(a: Args) -> Result<(), String> {
             if sun_light != Some(l) {
                 sun_light = Some(l);
                 b.live.set_light(l);
+                // The accent follows the sky (D128), unless the user pinned one.
+                let hue = Home::sky_hue_under(l);
+                if ui.app.sky_hue != hue {
+                    ui.with(|h| h.set_sky_hue(hue));
+                }
                 println!("sky      day {:.2}, low sun {:.2}{}", l.day, l.low, if l.rising { ", rising" } else { "" });
             }
         }

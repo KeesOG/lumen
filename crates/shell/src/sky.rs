@@ -302,6 +302,22 @@ impl Look {
     }
 }
 
+/// The accent the sky's light gives (D128): the hue (degrees) its shapes lean to under `light`, None at night
+/// (the theme's own accent then). `own` is that accent's hue: the sky's comes in as its light does, without a
+/// jump.
+pub fn accent(light: Light, own: f32) -> Option<f32> {
+    let look = Look::under(light);
+    let sky = style::color::hue([look.glow[0], look.glow[1], look.glow[2], 1.0])?;
+    // Wholly the sky's from where its shapes are half way to its colour.
+    let w = (look.lean / 0.3).clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return None;
+    }
+    // Round the hue circle the short way (from violet to the dusk's amber through rose, not through grey).
+    let turn = (sky - own + 180.0).rem_euclid(360.0) - 180.0;
+    Some((own + turn * w).rem_euclid(360.0))
+}
+
 /// The sky at scene time `t` (s), shifted up by `shift` (a fraction of the height, for the nearest shapes; far ones
 /// move less), under the sun's `light` (D128).
 pub fn sky(t: f32, shift: f32, light: Light) -> Sky {
@@ -438,5 +454,30 @@ mod tests {
         let (a, b) = (sky(0.0, 0.0, crate::sun::NIGHT), sky(0.0, 0.2, crate::sun::NIGHT));
         let moved = |i: usize| (a.glows[i].at[1] - b.glows[i].at[1]).abs();
         assert!(moved(3) > 3.0 * moved(0), "{} {}", moved(3), moved(0));
+    }
+
+    /// The accent follows the sky (D128): the theme's own at night, blue by day, rose at dawn, amber at dusk,
+    /// and never with a jump as the sun climbs or sinks.
+    #[test]
+    fn the_accent_is_the_skys_hue_and_comes_without_a_jump() {
+        use crate::sun::light_of;
+        const OWN: f32 = 262.0;
+        assert_eq!(accent(crate::sun::NIGHT, OWN), None);
+        assert_eq!(accent(light_of(-30.0, true), OWN), None);
+        let day = accent(light_of(40.0, false), OWN).unwrap();
+        assert!((225.0..270.0).contains(&day), "{day}");
+        let dawn = accent(light_of(0.0, true), OWN).unwrap();
+        assert!(!(40.0..320.0).contains(&dawn), "{dawn}");
+        let dusk = accent(light_of(0.0, false), OWN).unwrap();
+        assert!((30.0..85.0).contains(&dusk), "{dusk}");
+        for rising in [true, false] {
+            let mut last = OWN;
+            for i in -200..=600 {
+                let now = accent(light_of(f64::from(i) * 0.1, rising), OWN).unwrap_or(OWN);
+                let step = (now - last + 180.0).rem_euclid(360.0) - 180.0;
+                assert!(step.abs() < 6.0, "{step} degrees of hue at {} degrees of sun", f64::from(i) * 0.1);
+                last = now;
+            }
+        }
     }
 }

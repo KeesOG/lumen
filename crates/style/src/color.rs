@@ -53,6 +53,18 @@ pub fn oklch(l: f32, c: f32, h: f32) -> Color {
     [r, g, b, 1.0]
 }
 
+/// The hue of a colour in degrees (0 to 360, as [`oklch`] takes it); None for a grey, which has none.
+pub fn hue(c: Color) -> Option<f32> {
+    let [r, g, b] = [linear(c[0]), linear(c[1]), linear(c[2])];
+    // Linear sRGB to Oklab (the inverse of `oklch_linear`).
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    (a.hypot(b) > 0.005).then(|| b.atan2(a).to_degrees().rem_euclid(360.0))
+}
+
 /// WCAG relative luminance of an opaque colour (alpha is not looked at).
 pub fn luminance(c: Color) -> f32 {
     let [r, g, b, _] = c;

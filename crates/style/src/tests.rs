@@ -270,3 +270,16 @@ fn a_motion_is_felt_as_its_spring_moves_and_effects_are_not() {
     let calm = Theme::default().resolve(&Choices { reduced_motion: true, ..Choices::default() }, None);
     assert_eq!(calm.pulse(Motion::SpatialSlow).map(|p| p.ms), Some(8));
 }
+
+#[test]
+fn a_colours_hue_is_the_one_it_was_made_with() {
+    for h in (0..360).step_by(15) {
+        let got = color::hue(color::oklch(0.7, 0.1, h as f32)).unwrap();
+        let off = (got - h as f32 + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(off.abs() < 1.0, "{h}: {got}");
+    }
+    // A grey has no hue; nothing made of numbers that are not colours has one either.
+    for grey in [[0.0; 4], [0.5, 0.5, 0.5, 1.0], [1.0; 4], [f32::NAN; 4]] {
+        assert_eq!(color::hue(grey), None);
+    }
+}
