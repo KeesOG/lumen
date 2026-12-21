@@ -1361,6 +1361,7 @@ fn run(a: Args) -> Result<(), String> {
                     idle = Duration::from_nanos(ns);
                     // The next frame's gap is not a frame late: none was due.
                     last_drawn = None;
+                    run.still();
                     break 'draw;
                 }
                 redraw = false;

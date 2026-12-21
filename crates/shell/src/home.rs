@@ -1307,7 +1307,12 @@ impl App for Home {
         // The lock screen takes the place of all but the status bar and the power menu (D84): what is under it is
         // not in the tree at all (not seen through it, not tapped).
         if let Some(l) = &self.lock {
-            layers = vec![self.lock_screen(l)];
+            // A phone with no PIN opens at the lift, and what it opens to is ready by then (D133): the screens
+            // stay where they are, painted, unseen and out of reach, so the frame that takes the lock away paints
+            // nothing. With a PIN nothing waits under the lock.
+            let has_pin = self.pin_state.as_ref().is_none_or(|s| s.pin);
+            layers = if has_pin { vec![] } else { layers.into_iter().map(|v| v.opacity(0.0).disabled(true)).collect() };
+            layers.push(self.lock_screen(l));
         }
         // Pulled down, the bar draws down quick settings (D131); not over the lock screen (it says no there).
         layers.push(self.status_bar().on_drag(Msg::QuickPull).key(STATUS));
@@ -1513,6 +1518,37 @@ pub(crate) mod tests {
         h.lock_now();
         h.update(Msg::LockTap);
         assert!(h.lock.is_none());
+    }
+
+    /// D133 under the lock: a phone with no PIN opens at the lift, so its home waits there ready, unseen and out of
+    /// reach; with a PIN nothing waits under the lock (D84).
+    #[test]
+    fn with_no_pin_the_home_waits_ready_under_the_lock_and_takes_no_touch() {
+        let (w, hh) = (360.0, 780.0);
+        let mut h = home();
+        h.width = w;
+        h.tiles = tiles(&[], &[], &[], true);
+        h.pin_state = Some(pinproto::State::default());
+        h.lock_now();
+        let mut ui = ui::Ui::new(h, [w, hh], 1.0, render::Mode::Beautiful);
+        for f in 0..30 {
+            ui.frame(f * 16_666_667);
+        }
+        let tile = ui.rect(LIBRARY).expect("the home is in the tree under the lock");
+        // A touch on the library's first tile is the lock's: it opens the lock and nothing else.
+        let finger = |x: f32, y: f32| vec![input::Point { id: 1, x, y, pressure: 1.0 }];
+        ui.touch(1_000_000_000, &finger(tile.x + 60.0, tile.y + 70.0));
+        ui.touch(1_050_000_000, &[]);
+        ui.frame(1_060_000_000);
+        assert!(ui.app().lock.is_none(), "the lock took the tap");
+        assert!(ui.app().open.is_none() && ui.app().settings.is_none(), "no tile got it");
+        // With a PIN: not in the tree at all.
+        ui.with(|h| {
+            h.pin_state = Some(pinproto::State { pin: true, ..Default::default() });
+            h.lock_now();
+        });
+        ui.frame(1_100_000_000);
+        assert!(ui.rect(LIBRARY).is_none() && ui.rect(TODAY).is_none());
     }
 
     #[test]
