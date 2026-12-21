@@ -124,6 +124,9 @@ pub struct View<M> {
     /// Out of reach (a disabled control): a finger on it or on anything inside it taps, holds and presses
     /// nothing, and the touch ends there (it does not reach what is behind). Drags and scrolling still pass.
     pub disabled: bool,
+    /// The thing this view stands for (D122): a view that arrives with the id of one already there grows out of
+    /// that one, and shrinks back into it when it leaves, in place of fading where it is. See [`View::morph`].
+    pub morph: Option<u64>,
     /// Scrolls its children along its axis (Column: up and down, Row: sideways) inside its frame, which clips them.
     pub scroll: bool,
     /// Rows built on demand (a long list): only those near the viewport exist; see [`list`].
@@ -161,6 +164,7 @@ impl<M> View<M> {
             on_hold: None,
             on_drag: None,
             disabled: false,
+            morph: None,
             scroll: false,
             lazy: None,
             children,
@@ -244,6 +248,15 @@ impl<M> View<M> {
         self.disabled = yes;
         self
     }
+    /// Marks the view as "the thing" `id` (D122: what is tapped becomes what it opens). Give the same id to the
+    /// small view (an icon, a row) and to what it opens (a window, a page): the new one grows out of the one
+    /// that is there, on its spring, and shrinks back into it when it goes. With no other view of that id on
+    /// screen, the view comes and goes as any other.
+    pub fn morph(mut self, id: u64) -> Self {
+        self.morph = Some(id);
+        self
+    }
+
     pub fn on_tap(mut self, m: M) -> Self {
         self.on_tap = Some(m);
         self

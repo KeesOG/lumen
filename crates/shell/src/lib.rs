@@ -41,6 +41,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         clock: time,
         date,
         open: None,
+        push: None,
         taps: 0,
         search: None,
         tiles: home::tiles(&[], &[], &[], true),

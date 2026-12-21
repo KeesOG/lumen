@@ -59,6 +59,8 @@ struct Item<M> {
     on_drag: Option<OnDrag<M>>,
     /// Disabled, or inside a disabled view: takes no tap, hold or press, and stops them going further out.
     inert: bool,
+    /// The thing it stands for or is part of (D122): the id and the path of the view marked with it.
+    morph: Option<(u64, u64)>,
     /// Paths of this view and its ancestors (a fling moves all of them).
     line: Vec<u64>,
     /// The scrolling view it is in (innermost), and the lazy list it is a row of (or inside a row of).
@@ -98,6 +100,24 @@ struct Live {
     group: Option<LayerId>,
     /// Removed with the scrolling view it was in: that view's last offset and clip, kept while it fades out.
     kept: Option<([f32; 2], Rect)>,
+    /// Shrinking back into the thing it came from (D122): the frame it leaves, the frame it goes to, how much
+    /// smaller that is, and its own scale when it left. Its kept offset and clip shrink with it.
+    shrink: Option<([f32; 2], [f32; 2], f32, f32)>,
+    /// Its opacity when it began to shrink.
+    shrink_from: f32,
+    /// Growing out of the thing it came from: how much smaller that is, and the scale it grows to. It is solid
+    /// for most of the way (see [`solid`]), not see-through until it has arrived.
+    grow: Option<(f32, f32)>,
+}
+
+/// How solid a view is that grows out of (or shrinks into) a thing `k` times its size, at `r` of its full size:
+/// see-through only over the first third of the way from the small end, so the page reads as a page while it
+/// moves and never lies half-seen over the home.
+fn solid(r: f32, k: f32) -> f32 {
+    if k >= 1.0 {
+        return 1.0;
+    }
+    ((r - k) / ((1.0 - k) * 0.33)).clamp(0.0, 1.0)
 }
 
 /// How the light glides to each new reading: quick and without overshoot (a light swinging past where the phone
@@ -413,6 +433,12 @@ impl<A: App> Ui<A> {
             && !self.groups.iter().any(|g| g.rest.is_none() && it.line.contains(&g.root))
     }
 
+    /// Whether views taken out of the tree are still on screen, on their way out (fading, or shrinking back into
+    /// what they came from), or a change of state has yet to be built. What they show must stay alive that long.
+    pub fn leaving(&self) -> bool {
+        self.dirty || !self.dying.is_empty()
+    }
+
     /// Where the view with `key` will be on screen (its target frame), if it is in the tree.
     pub fn rect(&self, key: u64) -> Option<Rect> {
         let it = self.items.iter().find(|it| it.key == Some(key))?;
@@ -685,10 +711,27 @@ impl<A: App> Ui<A> {
             let [cx, cy, w, h, o, s] = l.v.map(|v| v.at(t).0);
             let Some(layer) = self.scene.place(l.id) else { continue };
             let (w, h) = if role == Role::Label { (layer.size[0], layer.size[1]) } else { (w.max(0.0), h.max(0.0)) };
-            let (off, clip) = match l.under.and_then(|p| fx.get(&p)).or(l.kept.as_ref()) {
+            let mut o = o;
+            if let Some((k, full)) = l.grow.filter(|g| g.1 > 0.0) {
+                o *= solid(s / full, k);
+            }
+            let (mut off, mut clip) = match l.under.and_then(|p| fx.get(&p)).or(l.kept.as_ref()) {
                 Some(&(o, c)) => (o, Some(c)),
                 None => ([0.0; 2], None),
             };
+            if let Some((from, to, k, scale)) = l.shrink.filter(|m| m.3 > 0.0 && m.2 < 1.0) {
+                // As far on its way as its own scale says: every point p of the frame it left is at
+                // c + (p - from) * r, the frame's centre c on the line to where it goes.
+                let r = (s / scale).clamp(k, 1.0);
+                // Its own opacity only says when it is gone (its spring ends with the others'); what is seen
+                // follows how far it has shrunk.
+                o = l.shrink_from * solid(r, k);
+                let f = (1.0 - r) / (1.0 - k);
+                let c = [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f];
+                off = [off[0] * r, off[1] * r];
+                clip =
+                    clip.map(|q| Rect::new(c[0] + (q.x - from[0]) * r, c[1] + (q.y - from[1]) * r, q.w * r, q.h * r));
+            }
             layer.at = [cx - w * 0.5 + off[0], cy - h * 0.5 + off[1]];
             layer.clip = clip;
             layer.scale = s;
@@ -849,6 +892,7 @@ impl<A: App> Ui<A> {
             under: None,
             list: None,
             inert: false,
+            morph: None,
         };
         flatten(&view, 0, root, &[], &mut cx);
         // Scrolling views: kept by path (new ones start at their start), their frames moved like layers.
@@ -901,6 +945,45 @@ impl<A: App> Ui<A> {
         for it in items.iter().filter(|it| !old_lines.contains_key(&it.path) && fades(it)) {
             // A new view is on its own line, so it has a top new path (its own at least).
             *sizes.entry(top_new(it).unwrap_or(it.path)).or_default() += layers_of(it);
+        }
+        // Morphs (D122): where each marked view is on screen, the old ones and the ones of this build (centre and
+        // size in pixels, with its scrolling view's offset).
+        let marked = |list: &[Item<A::Msg>]| -> Vec<(u64, u64, [f32; 2], [f32; 2])> {
+            let roots = list.iter().filter(|it| it.morph.is_some_and(|(_, root)| root == it.path));
+            roots
+                .filter_map(|it| {
+                    let off = it.under.and_then(|p| before.get(&p)).map_or([0.0; 2], |o| o.0);
+                    let c = [it.centre[0] + off[0], it.centre[1] + off[1]];
+                    Some((it.morph?.0, it.path, c, [it.size[0] * it.scale, it.size[1] * it.scale]))
+                })
+                .collect()
+        };
+        let (was, is) = (marked(&self.items), marked(&items));
+        let old_morph: HashMap<u64, (u64, u64)> =
+            self.items.iter().filter_map(|it| Some((it.path, it.morph?))).collect();
+        // From a view's own frame to the frame of the other view of its id: p -> to + (p - from) * k.
+        let carry = |(id, root): (u64, u64),
+                     own: &[(u64, u64, [f32; 2], [f32; 2])],
+                     other: &[(u64, u64, [f32; 2], [f32; 2])]| {
+            let (_, _, from, size) = own.iter().find(|m| m.1 == root)?;
+            let (_, _, to, small) = other.iter().find(|m| m.0 == id && m.1 != root)?;
+            let k = if size[0] > 0.0 { small[0] / size[0] } else { return None };
+            // Only the larger of the two moves: the small one (the icon) stays what it is.
+            (k.is_finite() && k > 0.0 && k < 1.0).then_some((*from, *to, k))
+        };
+        // A scrolling view new with the thing it is in: its frame (the clip of its rows) grows with it.
+        for it in items.iter().filter(|it| it.scroll.is_some() && !old.contains(&it.path)) {
+            let grows =
+                it.morph.filter(|m| fades(it) && !old_lines.contains_key(&m.1)).and_then(|m| carry(m, &is, &was));
+            let (Some((from, to, k)), Some(s)) = (grows, self.scrolls.get_mut(&it.path)) else { continue };
+            let start = [to[0] + (it.centre[0] - from[0]) * k, to[1] + (it.centre[1] - from[1]) * k, it.scale * k];
+            for (i, x) in [(0, start[0]), (1, start[1]), (5, start[2])] {
+                if let Some(v) = s.frame.get_mut(i) {
+                    let end = v.target();
+                    *v = Value::new(x);
+                    v.retarget(end, it.spring, t);
+                }
+            }
         }
         let mut grouped = std::collections::HashSet::new();
         let shade = self.app.shade().clamp(0.0, 1.0);
@@ -955,6 +1038,10 @@ impl<A: App> Ui<A> {
                 let target = [centre[0], centre[1], size[0], size[1], opacity, it.scale];
                 match self.live.get_mut(&key) {
                     Some(l) => {
+                        // Moved by something else now (a finger pushing it): it is here, solid.
+                        if l.v[5].target() != target[5] {
+                            l.grow = None;
+                        }
                         for (v, &x) in l.v.iter_mut().zip(&target) {
                             if v.target() != x {
                                 v.retarget(x, it.spring, t);
@@ -1014,9 +1101,27 @@ impl<A: App> Ui<A> {
                     None => {
                         let id = self.scene.add([centre[0] - size[0] * 0.5, centre[1] - size[1] * 0.5], size, paint);
                         let mut v = target.map(Value::new);
-                        let joins = it.line.iter().find_map(|p| arriving.get(p)).copied();
                         let new = !old_lines.contains_key(&it.path);
-                        let root = top_new(it).filter(|r| new && fades(it) && sizes.get(r).is_some_and(|&n| n > 1));
+                        // The thing it opens from is there: it grows out of it (each layer from its place in
+                        // the small frame), no group, since its layers move.
+                        let grows = it
+                            .morph
+                            .filter(|m| new && fades(it) && !old_lines.contains_key(&m.1))
+                            .and_then(|m| carry(m, &is, &was));
+                        if let Some((from, to, k)) = grows {
+                            let start =
+                                [to[0] + (target[0] - from[0]) * k, to[1] + (target[1] - from[1]) * k, target[5] * k];
+                            for (i, x) in [(0, start[0]), (1, start[1]), (5, start[2])] {
+                                if let (Some(v), Some(&end)) = (v.get_mut(i), target.get(i)) {
+                                    *v = Value::new(x);
+                                    v.retarget(end, it.spring, t);
+                                }
+                            }
+                        }
+                        let grow = grows.map(|(_, _, k)| (k, target[5]));
+                        let root = top_new(it)
+                            .filter(|r| new && fades(it) && grows.is_none() && sizes.get(r).is_some_and(|&n| n > 1));
+                        let joins = it.line.iter().find_map(|p| arriving.get(p)).copied().filter(|_| grows.is_none());
                         let group = joins.or_else(|| {
                             let root = root?;
                             let g = self.scene.add([0.0; 2], [1.0; 2], Paint::Group);
@@ -1046,12 +1151,25 @@ impl<A: App> Ui<A> {
                             if grouped.insert(g) {
                                 order.push(g);
                             }
-                        } else if fades(it) && new {
+                        } else if fades(it) && new && grows.is_none() {
                             // New views fade in (not on the first frame: the first screen is just there).
                             v[4] = Value::new(0.0);
                             v[4].retarget(target[4], it.spring, t);
                         }
-                        self.live.insert(key, Live { id, v, under: it.under, list: it.list, group, kept: None });
+                        self.live.insert(
+                            key,
+                            Live {
+                                id,
+                                v,
+                                under: it.under,
+                                list: it.list,
+                                group,
+                                kept: None,
+                                shrink: None,
+                                shrink_from: 1.0,
+                                grow,
+                            },
+                        );
                         order.push(id);
                     }
                 }
@@ -1084,6 +1202,24 @@ impl<A: App> Ui<A> {
             let list_stays = l.list.is_some_and(|p| self.scrolls.contains_key(&p));
             if mode != Mode::Beautiful || list_stays {
                 self.scene.remove(l.id);
+                continue;
+            }
+            // The thing it came from is still there: it shrinks back into it, from where it is now.
+            let shrinks = old_morph.get(&k.0).filter(|m| !now.contains(&m.1)).and_then(|m| carry(*m, &was, &is));
+            if let Some((from, to, s)) = shrinks {
+                l.group = None;
+                if let Some(layer) = self.scene.place(l.id) {
+                    layer.group = None;
+                }
+                let [x, y, _, _, _, scale] = l.v.each_ref().map(|v| v.target());
+                (l.shrink, l.shrink_from, l.grow) = (Some((from, to, s, scale)), l.v[4].at(t).0, None);
+                let end = [(0, to[0] + (x - from[0]) * s), (1, to[1] + (y - from[1]) * s), (4, 0.0), (5, scale * s)];
+                for (i, x) in end {
+                    if let Some(v) = l.v.get_mut(i) {
+                        v.retarget(x, default, t);
+                    }
+                }
+                self.dying.push((k.1, l));
                 continue;
             }
             let root = top_gone(k.0).unwrap_or(k.0);
@@ -1165,6 +1301,7 @@ struct Ctx {
     under: Option<u64>,
     list: Option<u64>,
     inert: bool,
+    morph: Option<(u64, u64)>,
 }
 
 /// The flattening's input (frames in pre-order) and output.
@@ -1306,6 +1443,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         let ch = (f.h - t - b).max(0.0);
         (lb, Rect::new(l - f.w * 0.5, t - f.h * 0.5, cw, ch))
     });
+    let morph = v.morph.map(|m| (m, path)).or(cx.morph);
     let me = fl.out.len();
     fl.out.push(Item {
         path,
@@ -1322,6 +1460,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         on_hold: v.on_hold.clone(),
         on_drag: v.on_drag.clone(),
         inert: cx.inert || v.disabled,
+        morph,
         line: line.clone(),
         under: cx.under,
         list: cx.list,
@@ -1338,6 +1477,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         under: if scrolls { Some(path) } else { cx.under },
         list: if v.lazy.is_some() { Some(path) } else { cx.list },
         inert: cx.inert || v.disabled,
+        morph,
     };
     // A scrolling view's content ends after its last child and its own padding.
     let a = (v.axis == Axis::Column) as usize;
@@ -1755,6 +1895,89 @@ mod tests {
     }
 
     /// A pane of glass that comes and goes (D121).
+    /// A small icon; a tap opens the window it stands for (the same morph id), another tap closes it.
+    struct Opens(bool, FontRef);
+    impl App for Opens {
+        type Msg = ();
+        fn update(&mut self, _: ()) {
+            self.0 = !self.0;
+        }
+        fn view(&self) -> View<()> {
+            let icon = column(vec![]).size(60.0, 60.0).fill([0.2, 0.4, 0.9, 1.0], 14.0, 0.0).morph(7).key(2);
+            let home = column(vec![icon]).padding_each(20.0, 500.0, 0.0, 0.0).key(1);
+            let mut layers = vec![home];
+            if self.0 {
+                let rows = column(vec![text("Mail", &self.1, 30.0).key(4)]).scroll().grow(1.0).key(5);
+                let window = column(vec![rows]).padding(20.0).fill([0.1, 0.1, 0.1, 1.0], 0.0, 0.0).morph(7).key(3);
+                layers.push(window);
+            }
+            stack(layers).key(9)
+        }
+    }
+
+    #[test]
+    fn a_window_grows_out_of_its_icon_and_shrinks_back_into_it() {
+        let mut u = Ui::new(Opens(false, inter()), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        let fill = |u: &Ui<Opens>| {
+            let dark = |l: &render::Layer| matches!(l.paint(), Paint::Card { color, .. } if color[0] < 0.15);
+            u.scene.layers().find(|(_, l)| dark(l)).map(|(_, l)| (l.at, l.size, l.scale, l.opacity))
+        };
+        let centre = |(at, size, ..): ([f32; 2], [f32; 2], f32, f32)| [at[0] + size[0] * 0.5, at[1] + size[1] * 0.5];
+        u.send(());
+        u.frame(16 * MS);
+        // It starts on the icon (centre 50, 530), at the icon's width (60 of 360), unseen; no group: it moves.
+        let w = fill(&u).unwrap();
+        assert!(!u.scene.layers().any(|(_, l)| matches!(l.paint(), Paint::Group)));
+        assert!((centre(w)[0] - 50.0).abs() < 1.0 && (centre(w)[1] - 530.0).abs() < 1.0, "{w:?}");
+        assert!((w.2 - 60.0 / 360.0).abs() < 0.01 && w.3 < 0.05, "{w:?}");
+        // What scrolls inside it is cut off where the small window ends, not where the full one will.
+        let clip = |u: &Ui<Opens>| {
+            u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Text { .. })).and_then(|(_, l)| l.clip)
+        };
+        let c = clip(&u).unwrap();
+        assert!(c.w < 60.0 && c.h < 110.0 && c.y > 470.0, "{c:?}");
+        // On its way it is in between, and catchable: its layers are live.
+        u.frame(120 * MS);
+        let mid = fill(&u).unwrap();
+        assert!(mid.2 > 0.2 && mid.2 < 1.0 && centre(mid)[1] < 530.0 && centre(mid)[1] > 320.0, "{mid:?}");
+        assert!(mid.2 < 0.44 || mid.3 == 1.0, "solid once it is a third of the way: {mid:?}");
+        u.frame(2000 * MS);
+        u.frame(2016 * MS);
+        let open = fill(&u).unwrap();
+        assert!(centre(open) == [180.0, 320.0] && open.2 == 1.0 && open.3 == 1.0, "{open:?}");
+        assert_eq!(clip(&u), Some(Rect::new(20.0, 20.0, 320.0, 600.0)));
+        assert!(!u.frame(2032 * MS));
+        // Closed: it goes back into the icon, fading, and is gone when it is there.
+        u.send(());
+        u.frame(2100 * MS);
+        u.frame(2200 * MS);
+        let back = fill(&u).unwrap();
+        let c = clip(&u).unwrap();
+        assert!(c.w < 319.0 && c.w > 50.0 && c.y > 20.5, "the clip shrinks with it: {c:?}");
+        assert!(u.leaving(), "what it shows is still needed");
+        // Still solid at half its size: a page on its way, not a ghost over the home.
+        assert!(back.2 < 1.0 && back.2 > 0.45 && back.3 == 1.0 && centre(back)[1] > 320.0, "{back:?}");
+        u.frame(2700 * MS);
+        if let Some(end) = fill(&u) {
+            assert!((centre(end)[1] - 530.0).abs() < 4.0 && end.2 < 0.2, "{end:?}");
+        }
+        u.frame(5000 * MS);
+        u.frame(5016 * MS);
+        assert!(fill(&u).is_none());
+        assert!(!u.leaving());
+        // The icon itself never moves into the window, also when it leaves as the window comes.
+        let icon = u.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Card { color, .. } if color[2] > 0.8));
+        assert!(icon.is_some_and(|(_, l)| l.scale == 1.0 && l.size == [60.0, 60.0]));
+        // In the plain look nothing moves: it is there, and then not.
+        let mut plain = Ui::new(Opens(false, inter()), [360.0, 640.0], 1.0, Mode::Minimal);
+        plain.frame(0);
+        plain.send(());
+        plain.frame(16 * MS);
+        let w = plain.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Card { color, .. } if color[0] < 0.15));
+        assert!(w.is_some_and(|(_, l)| l.scale == 1.0 && l.opacity == 1.0));
+    }
+
     struct Pane(bool, FontRef);
     impl App for Pane {
         type Msg = ();

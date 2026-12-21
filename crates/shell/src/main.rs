@@ -1523,7 +1523,10 @@ fn run(a: Args) -> Result<(), String> {
                     };
                     script = Some(match a.play.as_ref().or(a.apps.first().map(|p| &p.0)) {
                         None => play(&ui, finger, seen, (mode.width, mode.height))?,
-                        Some(tile) => play_app(&ui, finger, seen, tile, nodes.clone(), (a.keep, a.pick, a.watch))?,
+                        Some(tile) => {
+                            let flags = (a.keep, a.pick, a.watch);
+                            play_app(&ui, finger, seen, tile, nodes.clone(), flags, (mode.width, mode.height))?
+                        }
                     });
                 }
             }
@@ -2131,7 +2134,11 @@ fn tend_app(
         ui.with(|h| h.open = None);
     }
     let open = ui.app.open;
-    if let Some(r) = app.take_if(|r| open != Some(r.tile)) {
+    // Its window closed: the app is ended once the window has left the screen (D122: it shrinks back into its
+    // tile, showing the app's last picture; and ending a process, the kernel freeing its graphics memory, held
+    // a frame of that motion back on the reference phone). At once when another window takes its place.
+    let gone = open.is_some() || !ui.leaving();
+    if let Some(r) = app.take_if(|r| open != Some(r.tile) && gone) {
         let pid = r.proc.pid();
         if r.presents > 0 {
             println!("app      {}: {} surface frames presented", r.name, r.presents);
@@ -2420,6 +2427,11 @@ const SCRIPT_NODES: u32 = 32;
 /// The script's name for the picker's first file in the node map.
 const PICKER_FIRST: u32 = u32::MAX;
 
+/// The middle of an open window's home bar (D122), in pixels: where a script taps to go home.
+fn home_bar(size: (u32, u32), unit: f32) -> (f32, f32) {
+    (size.0 as f32 * 0.5, size.1 as f32 - shell::home::HOME_BAR_HEIGHT * 0.5 * unit)
+}
+
 /// Plays the app script (with `hello`): open the app's tile, tap node 5 (Add one) three times, node 7 (Reset) once (not with `--keep`),
 /// then close the window by tapping beside the app's UI.
 fn play_app(
@@ -2429,7 +2441,9 @@ fn play_app(
     tile: &str,
     nodes: NodeCentres,
     (keep, pick, watch): (bool, bool, bool),
+    size: (u32, u32),
 ) -> Result<std::thread::JoinHandle<Result<(), String>>, String> {
+    let home_bar = home_bar(size, ui.app.unit);
     let i = ui.app.tiles.iter().position(|t| t.name == tile).ok_or("no tile")?;
     let at = ui.rect(100 + i as u64).map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5)).ok_or("no tile view")?;
     let tile = tile.to_string();
@@ -2451,8 +2465,8 @@ fn play_app(
                 std::thread::sleep(ms(800));
             }
             std::thread::sleep(ms(4000));
-            println!("script   tap the window's title to close");
-            finger.tap(node(2).map(|(x, y)| (x, y - 90.0))?)?;
+            println!("script   tap the home bar to close");
+            finger.tap(home_bar)?;
             std::thread::sleep(ms(1500));
             return Ok(());
         }
@@ -2463,8 +2477,8 @@ fn play_app(
             println!("script   pick the first file");
             finger.tap(node(PICKER_FIRST)?)?;
             std::thread::sleep(ms(3000));
-            println!("script   tap the window's title to close");
-            finger.tap(node(2).map(|(x, y)| (x, y - 90.0))?)?;
+            println!("script   tap the home bar to close");
+            finger.tap(home_bar)?;
             std::thread::sleep(ms(1500));
             return Ok(());
         }
@@ -2479,9 +2493,8 @@ fn play_app(
             finger.tap(node(7)?)?;
             std::thread::sleep(ms(1500));
         }
-        println!("script   tap the window's title to close");
-        let close = node(2).map(|(x, y)| (x, y - 90.0))?;
-        finger.tap(close)?;
+        println!("script   tap the home bar to close");
+        finger.tap(home_bar)?;
         std::thread::sleep(ms(1500));
         Ok(())
     }))
@@ -2494,6 +2507,7 @@ fn play(
     seen: Option<Receiver<()>>,
     size: (u32, u32),
 ) -> Result<std::thread::JoinHandle<Result<(), String>>, String> {
+    let home_bar = home_bar(size, ui.app.unit);
     let centre = |key: u64| ui.rect(key).map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5)).ok_or(format!("no view {key}"));
     let mail = centre(100 + 6)?;
     let maps = centre(100 + 5)?;
@@ -2517,8 +2531,8 @@ fn play(
         println!("script   fling list");
         finger.swipe((x, y0), (x, y1), 120)?;
         std::thread::sleep(ms(5000));
-        println!("script   tap to close");
-        finger.tap((size.0 as f32 * 0.5, size.1 as f32 * 0.5))?;
+        println!("script   tap the home bar to close");
+        finger.tap(home_bar)?;
         std::thread::sleep(ms(1500));
         println!("script   fling Maps");
         finger.swipe(maps, (maps.0 + 120.0 * unit, maps.1 + 40.0 * unit), 140)?;

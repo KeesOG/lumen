@@ -6,7 +6,7 @@
 //! banner warns once when the battery runs low and again when it is nearly empty.
 
 use style::{Elevation, Radius, Role, Space, TextRole};
-use ui::{App, Cross, Drag, FontRef, Main, Size, View, column, list, row, spacer, stack, text};
+use ui::{App, Cross, Drag, FontRef, Main, Phase, Size, Spring, View, column, list, row, spacer, stack, text};
 
 /// The dev demo's built-in tiles (`--demo`): never on a phone's home (D85).
 pub const APPS: [(&str, [f32; 3]); 16] = [
@@ -187,6 +187,8 @@ pub struct Home {
     pub date: String,
     /// The open app window.
     pub open: Option<usize>,
+    /// The open window under a finger on its home bar: how far it has been pushed (units; up is negative).
+    pub push: Option<(f32, f32)>,
     /// Taps handled (for logs).
     pub taps: u32,
     /// The library's apps (D123), in the order they came.
@@ -365,6 +367,18 @@ pub const TODAY: u64 = 4300;
 pub const SEARCH: u64 = 4310;
 pub const SEARCH_KEYS: u64 = 4320;
 pub const LIBRARY: u64 = 4330;
+/// The bar at the foot of a window (D122): pushed up it takes the window back home, a tap does the same.
+pub const HOME_BAR: u64 = 4340;
+/// A tile and the window it opens are one thing (D122): this plus the tile's place is the id of both.
+pub const THING: u64 = 5000;
+/// The home bar's height, in units (the touch target; the bar drawn in it is thin).
+pub const HOME_BAR_HEIGHT: f32 = 28.0;
+/// Pushed up this far (units), or flicked up, a window goes home when let go.
+pub const HOME_PUSH: f32 = 90.0;
+/// Flicked up faster than this (units a second), it goes home from anywhere.
+pub const HOME_FLICK: f32 = 500.0;
+/// Pushed up this far (units) the window is at its smallest under the finger.
+pub const HOME_REACH: f32 = 400.0;
 
 /// The battery in words for the Today card: its charge, and whether it is charging.
 fn power_words(b: &battery::Battery) -> Option<String> {
@@ -407,7 +421,7 @@ impl Home {
     /// Whether the sky shows: no app window over it and no Settings page (opaque, the style's background) unless
     /// the lock screen has taken its place. Unseen, the sky rests: its steps would cost GPU time for nothing.
     pub fn sky_seen(&self) -> bool {
-        self.open.is_none() || self.settings.is_some()
+        self.open.is_none() || self.push.is_some() || self.settings.is_some()
     }
 
     /// The bar over everything: the time, Wi-Fi and the battery.
@@ -772,6 +786,8 @@ pub enum Msg {
     /// Quick settings (D131): pulled down from the status bar, pushed back up, closed by a tap beside it, a tile
     /// tapped, the brightness slider dragged.
     QuickPull(Drag),
+    /// The home bar under a finger.
+    HomePush(Drag),
     QuickPush(Drag),
     QuickClose,
     QuickTile(crate::quick::Tile),
@@ -880,8 +896,14 @@ impl App for Home {
             }
             Msg::Close => {
                 self.taps += 1;
-                self.open = None;
+                (self.open, self.push) = (None, None);
             }
+            Msg::HomePush(d) => match d.phase {
+                Phase::Start | Phase::Move => self.push = Some((d.dx, d.dy)),
+                // Far enough or flicked up: home. Else the window springs back to where it was.
+                Phase::End if -d.dy > HOME_PUSH || d.vy < -HOME_FLICK => self.update(Msg::Close),
+                Phase::End => self.push = None,
+            },
             Msg::Pick(choice) => {
                 self.taps += 1;
                 self.picker = None;
@@ -1010,11 +1032,12 @@ impl App for Home {
                 }
             };
             let c = t.colour;
-            let face = column(vec![inside]).cross(Cross::Center).main(Main::Center).size(ICON, ICON).fill(
-                [c[0], c[1], c[2], 1.0],
-                ICON_CORNER,
-                5.0,
-            );
+            let face = column(vec![inside])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .size(ICON, ICON)
+                .fill([c[0], c[1], c[2], 1.0], ICON_CORNER, 5.0)
+                .morph(THING + i as u64);
             let name = text(t.name.clone(), &self.regular, n.text(TextRole::Small).size)
                 .color(n.color(Role::OnGlass))
                 .align(ui::Align::Center)
@@ -1176,18 +1199,40 @@ impl App for Home {
             } else {
                 ([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], [1.0; 4], [1.0, 1.0, 1.0, 0.75])
             };
+            // The home bar: the whole strip takes the finger; pushed up the window follows it, getting smaller.
+            let bar = column(vec![row(vec![]).size(120.0, 5.0).fill(dim, 2.5, 0.0)])
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .height(Size::Fixed(HOME_BAR_HEIGHT))
+                .key(HOME_BAR)
+                .on_tap(Msg::Close)
+                .on_drag(Msg::HomePush);
+            // The window is the whole screen (D122): it grew out of its tile and goes back into it. Under the
+            // finger it is a card again, as far from full size as it has been pushed.
+            let pushed = self.push.map(|(dx, dy)| {
+                let far = (-dy / HOME_REACH).clamp(0.0, 1.0);
+                (1.0 - 0.6 * far, dx * 0.5, dy.min(0.0) * 0.5)
+            });
             let window = column(vec![
-                text(name, &self.semibold, st.text(TextRole::Display).size).color(ink),
-                text("Tap to go back, drag to scroll", &self.regular, st.text(TextRole::Body).size).color(dim),
-                body,
+                text(name, &self.semibold, st.text(TextRole::Display).size)
+                    .color(ink)
+                    .padding_each(24.0, 0.0, 24.0, 0.0),
+                body.padding_each(24.0, 0.0, 24.0, 0.0),
+                bar,
             ])
             .spacing(st.space(Space::S))
             .main(Main::Start)
             .cross(Cross::Stretch)
-            .fill(ground, st.radius(Radius::Xl), st.elevation(Elevation::High))
+            .padding_each(0.0, 58.0, 0.0, 0.0)
+            .fill(ground, if pushed.is_some() { st.radius(Radius::Xl) } else { 0.0 }, 0.0)
+            .morph(THING + i as u64)
             .key(1000 + i as u64)
-            .on_tap(Msg::Close);
-            layers.push(window.padding_each(24.0, 72.0, 24.0, 24.0));
+            // A tap on the page is the page's: it stops here (never the home under it).
+            .on_tap(Msg::Ignore);
+            layers.push(match pushed {
+                Some((k, dx, dy)) => window.scale(k).offset(dx, dy).spring(Spring::NONE),
+                None => window,
+            });
         }
         if let Some(p) = &self.picker {
             // The system's sheet over the app (D64): only what the user taps here is handed over.
@@ -1239,6 +1284,8 @@ impl App for Home {
         // Settings lies on the sky (D132) and takes the place of what was under it (the home's cards, a window):
         // not seen through its glass, not tapped.
         if let Some(s) = &self.settings {
+            // (No morph out of its tile yet: its glass rows would be made anew in every frame of the motion, 14 ms
+            // a frame on the reference phone. It fades as one picture until glass can move as one, V1 step 3.)
             layers = vec![self.settings_screen(s)];
         }
         if let Some(f) = &self.first {
@@ -1302,6 +1349,7 @@ pub(crate) mod tests {
             clock: String::new(),
             date: String::new(),
             open: None,
+            push: None,
             taps: 0,
             search: None,
             tiles: vec![],
@@ -1565,6 +1613,34 @@ pub(crate) mod tests {
         assert_eq!(h.warning, Some(5));
         h.set_battery(None);
         assert_eq!(h.warning, Some(5), "no reading changes nothing");
+    }
+
+    #[test]
+    fn the_home_bar_takes_a_window_home_when_pushed_far_or_flicked_and_lets_it_back_else() {
+        let drag = |phase, dy: f32, vy: f32| Drag { phase, dx: 0.0, dy, vx: 0.0, vy };
+        let mut h = home();
+        h.tiles = tiles(&[], &[], &[], true);
+        let mail = h.tiles.iter().position(|t| t.name == "Mail").unwrap();
+        h.update(Msg::Open(mail));
+        assert!(!h.sky_seen(), "the window covers the sky");
+        // Pushed a little and let go: it stays open; while pushed, the sky shows around it.
+        h.update(Msg::HomePush(drag(Phase::Start, 0.0, 0.0)));
+        h.update(Msg::HomePush(drag(Phase::Move, -40.0, 0.0)));
+        assert!(h.push.is_some() && h.sky_seen());
+        h.update(Msg::HomePush(drag(Phase::End, -40.0, 0.0)));
+        assert_eq!((h.open, h.push), (Some(mail), None));
+        // Pushed far: home.
+        h.update(Msg::HomePush(drag(Phase::Move, -(HOME_PUSH + 1.0), 0.0)));
+        h.update(Msg::HomePush(drag(Phase::End, -(HOME_PUSH + 1.0), 0.0)));
+        assert_eq!((h.open, h.push), (None, None));
+        // A flick from near the bottom: home too. A tap on the bar as well.
+        h.update(Msg::Open(mail));
+        h.update(Msg::HomePush(drag(Phase::Move, -10.0, -900.0)));
+        h.update(Msg::HomePush(drag(Phase::End, -10.0, -900.0)));
+        assert_eq!(h.open, None);
+        h.update(Msg::Open(mail));
+        h.update(Msg::Close);
+        assert_eq!(h.open, None);
     }
 
     #[test]
